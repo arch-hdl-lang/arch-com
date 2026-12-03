@@ -39,6 +39,14 @@ int main() {
     CHECK(dut.one_lo == 0xA5C3E1F00FABCDEFULL,
           "{1{w104}}[63:0] = 0x%llx (want a5c3e1f00fabcdef)", (unsigned long long)dut.one_lo);
 
+    // {1{w128}} = 128 bits, w128 = {b64, b64} (val_width == 128 — the #1186
+    // boundary where the shift-OR accumulator did `result << 128` (UB) and
+    // dropped the whole value). Both halves == b64.
+    CHECK(dut.one128_hi == 0x0123456789ABCDEFULL,
+          "{1{w128}}[127:64] = 0x%llx (want 123456789abcdef)", (unsigned long long)dut.one128_hi);
+    CHECK(dut.one128_lo == 0x0123456789ABCDEFULL,
+          "{1{w128}}[63:0] = 0x%llx (want 123456789abcdef)", (unsigned long long)dut.one128_lo);
+
     // {2{b24}} = 48 bits (<=64 control, unchanged uint64 path).
     CHECK(dut.c48 == 0xABCDEFABCDEFULL,
           "{2{b24}} = 0x%llx (want abcdefabcdef)", (unsigned long long)dut.c48);
