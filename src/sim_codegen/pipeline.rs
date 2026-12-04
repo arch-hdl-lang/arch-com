@@ -2118,9 +2118,23 @@ impl<'a> SimCodegen<'a> {
                 // Width-band carrier correctness (#1187): a 65..=128-bit
                 // result must be computed and masked in the `_arch_u128`
                 // carrier, otherwise the `uint64_t` lowering drops the high
-                // bits / loses the carry. The <=64 band keeps the legacy
-                // lowering byte-for-byte; a >128 (VlWide) result is a separate
-                // open gap (#1188) and is left unchanged.
+                // bits. The <=64 band keeps the legacy lowering byte-for-byte;
+                // a >128 (VlWide) result is a separate open gap (#1188).
+                //
+                // Only the *width-truncating* ops whose masked result is
+                // independent of operand signedness are handled here:
+                //   - `<<`      : result keeps W(lhs) bits.
+                //   - `+%`/`-%`/`*%`: result keeps max(W) bits — the low
+                //     `max(W)` bits of the two's-complement result are the same
+                //     whether the operands are signed or unsigned.
+                // The *widening* arithmetic ops (`+`/`-`/`*`, result wider than
+                // the operands) are deliberately NOT promoted: their extra high
+                // bit(s) are sign-dependent, and `pipeline_sim_expr` carries no
+                // signedness, so masking in an unsigned carrier would miscompile
+                // a signed widening op (a #952-class gap). They keep the legacy
+                // lowering (unchanged pre/post this fix). Same for a narrower
+                // signed operand mixed into a wider op — sign-extension of that
+                // operand needs signedness we don't track here.
                 let is_const_shift = *op == BinOp::Shl
                     && crate::width::is_const_int_expr(expr, &|n| {
                         params.iter().any(|p| p.name.name == n)
@@ -2139,35 +2153,28 @@ impl<'a> SimCodegen<'a> {
                             format!("({l} {os} {r})")
                         }
                     }
-                    BinOp::Mul | BinOp::MulWrap => {
+                    BinOp::MulWrap => {
                         let lw = self.pipeline_sim_expr_width(lhs, prefix, si, srn, w, pn, params);
                         let rw = self.pipeline_sim_expr_width(rhs, prefix, si, srn, w, pn, params);
-                        let bits = if *op == BinOp::MulWrap {
-                            lw.max(rw)
-                        } else {
-                            lw + rw
-                        };
+                        let bits = lw.max(rw);
                         if (65..=128).contains(&bits) {
-                            // Compute the product in the 128-bit carrier, then
-                            // mask to the ARCH result width.
+                            // Low `bits` of the product are signedness-agnostic.
                             let product = format!("((_arch_u128)({l}) * (_arch_u128)({r}))");
                             cast_to_unsigned_carrier(&product, bits)
                         } else {
                             format!("({l} {os} {r})")
                         }
                     }
-                    BinOp::Add | BinOp::Sub | BinOp::AddWrap | BinOp::SubWrap => {
+                    BinOp::AddWrap | BinOp::SubWrap => {
                         let lw = self.pipeline_sim_expr_width(lhs, prefix, si, srn, w, pn, params);
                         let rw = self.pipeline_sim_expr_width(rhs, prefix, si, srn, w, pn, params);
-                        let bits = if matches!(op, BinOp::Add | BinOp::Sub) {
-                            lw.max(rw).saturating_add(1)
-                        } else {
-                            lw.max(rw)
-                        };
+                        let bits = lw.max(rw);
                         if (65..=128).contains(&bits) {
                             // Promote each operand to the carrier *before* the
-                            // op so a carry/borrow into bits 64..127 is kept,
-                            // then mask the result to the ARCH width.
+                            // op so a carry/borrow into bits 64..max-1 is kept,
+                            // then mask the result to the ARCH width. The masked
+                            // result is signedness-agnostic (result width ==
+                            // operand width, no sign-dependent extra bit).
                             let lw2 = cast_to_unsigned_carrier(&l, bits);
                             let rw2 = cast_to_unsigned_carrier(&r, bits);
                             cast_to_unsigned_carrier(&format!("({lw2} {os} {rw2})"), bits)
@@ -2223,12 +2230,14 @@ impl<'a> SimCodegen<'a> {
                         // Zero-extend preserves the value; only the carrier
                         // width grows. A `uint64_t` cast truncates a source
                         // already wider than 64 bits, so widen to the
-                        // `_arch_u128` carrier when the target exceeds 64 (#1187).
+                        // `_arch_u128` carrier for a 65..=128-bit target (#1187).
+                        // <=64 keeps the legacy `uint64_t`; >128 (VlWide) is the
+                        // separate open gap (#1188) and is left unchanged.
                         let dst = args
                             .first()
                             .map(|a| eval_const_expr_with_params(a, params) as u32)
                             .unwrap_or(0);
-                        if dst > 64 {
+                        if (65..=128).contains(&dst) {
                             format!("(_arch_u128)({b})")
                         } else {
                             format!("(uint64_t)({b})")

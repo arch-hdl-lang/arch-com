@@ -5,6 +5,13 @@ end domain D
 // `pipeline` stage. Wide operands are built from narrow inputs (so everything
 // stays in the `_arch_u128` carrier, the band the issue is about) and each op
 // is registered, then a 32-bit slice is exposed for the testbench to check.
+//
+// Scope note: only the *width-truncating*, signedness-agnostic ops are covered
+// (concat, `+%`/`-%`/`*%`, `<<`, `~`, `.trunc`, `.zext`, `.sext`). The
+// *widening* `+`/`-`/`*` ops are intentionally left on the legacy lowering —
+// their extra high bit(s) are sign-dependent and `pipeline_sim_expr` carries no
+// signedness (a #952-class gap) — so they are not asserted here.
+//
 // Every expected value was cross-checked against the emitted SystemVerilog
 // under Verilator 5.048.
 pipeline PipeU128Band
@@ -17,8 +24,6 @@ pipeline PipeU128Band
   port sh: in UInt<8>;
   port x: in SInt<32>;
   port y: in SInt<32>;
-  port oa: in UInt<64>;
-  port ob: in UInt<64>;
   port o_concat: out UInt<32>;
   port o_concat2: out UInt<32>;
   port o_addw: out UInt<32>;
@@ -26,9 +31,9 @@ pipeline PipeU128Band
   port o_mulw: out UInt<32>;
   port o_shl: out UInt<32>;
   port o_not: out UInt<32>;
+  port o_neg: out UInt<32>;
   port o_trunc: out UInt<32>;
-  port o_add_bit64: out UInt<32>;
-  port o_add_mid: out UInt<32>;
+  port o_zext: out UInt<32>;
   port o_saddw_hi: out UInt<32>;
   port o_saddw_lo: out UInt<32>;
   port o_c128: out UInt<32>;
@@ -45,8 +50,9 @@ pipeline PipeU128Band
     reg r_mulw: UInt<96> reset rst => 0;
     reg r_shl: UInt<96> reset rst => 0;
     reg r_not: UInt<96> reset rst => 0;
+    reg r_neg: UInt<96> reset rst => 0;
     reg r_trunc: UInt<80> reset rst => 0;
-    reg r_add: UInt<65> reset rst => 0;
+    reg r_zext: UInt<96> reset rst => 0;
     reg r_saddw: SInt<96> reset rst => 0;
     reg r_c128: UInt<128> reset rst => 0;
     reg r_c127: UInt<127> reset rst => 0;
@@ -58,8 +64,9 @@ pipeline PipeU128Band
       r_mulw <= c *% d;
       r_shl <= c << sh;
       r_not <= ~c;
+      r_neg <= -c;
       r_trunc <= (c +% d).trunc<80>();
-      r_add <= oa + ob;
+      r_zext <= c.trunc<72>().zext<96>();
       r_saddw <= sc +% sd;
       r_c128 <= {a, e};
       r_c127 <= {a.trunc<63>(), e};
@@ -72,9 +79,9 @@ pipeline PipeU128Band
       o_mulw = r_mulw[95:64];
       o_shl = r_shl[95:64];
       o_not = r_not[95:64];
+      o_neg = r_neg[95:64];
       o_trunc = r_trunc[79:48];
-      o_add_bit64 = r_add[64:64].zext<32>();
-      o_add_mid = r_add[64:33];
+      o_zext = r_zext[71:40];
       o_saddw_hi = r_saddw[95:64];
       o_saddw_lo = r_saddw[31:0];
       o_c128 = r_c128[127:96];

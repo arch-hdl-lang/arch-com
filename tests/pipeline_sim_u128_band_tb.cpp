@@ -27,8 +27,6 @@ int main() {
   d.sh = 4;
   d.x = (uint32_t)(-5);
   d.y = (uint32_t)(-7);
-  d.oa = 0xFFFFFFFFFFFFFFFFULL;
-  d.ob = 3;
 
   d.rst = 1;
   d.clk = 0;
@@ -52,13 +50,13 @@ int main() {
   check("mulw", d.o_mulw, 0xf7e2441du);
   // Non-widening shift, masked in the carrier.
   check("shl", d.o_shl, 0x12345678u);
-  // Bitwise-not, masked in the carrier.
+  // Bitwise-not and unary negate, masked in the carrier.
   check("not", d.o_not, 0xfedcba98u);
+  check("neg", d.o_neg, 0xfedcba98u);
   // Wide truncation, masked in the carrier.
   check("trunc", d.o_trunc, 0x5678abcdu);
-  // Plain add whose carry lands in bit 64.
-  check("add_bit64", d.o_add_bit64, 0x00000001u);
-  check("add_mid", d.o_add_mid, 0x80000000u);
+  // Zero-extend of a >64-bit source (trunc<72>) — not truncated to 64.
+  check("zext", d.o_zext, 0x6789abcdu);
   // Signed wrap: sext<96> must sign-extend into bits 64..95.
   check("saddw_hi", d.o_saddw_hi, 0xffffffffu);
   check("saddw_lo", d.o_saddw_lo, 0xfffffff4u);
