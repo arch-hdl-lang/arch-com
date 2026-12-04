@@ -45,7 +45,7 @@ pub(super) fn cast_to_signed_bits(expr: &str, bits: u32) -> String {
 /// Cast an integer expression to the native simulator's unsigned carrier for
 /// an exact ARCH width. Scalar values through 128 bits use `_arch_u128` once
 /// they cross the 64-bit C++ carrier boundary.
-fn cast_to_unsigned_carrier(expr: &str, bits: u32) -> String {
+pub(super) fn cast_to_unsigned_carrier(expr: &str, bits: u32) -> String {
     if bits <= 64 {
         cast_to_bits(expr, bits)
     } else if bits < 128 {
@@ -59,7 +59,7 @@ fn cast_to_unsigned_carrier(expr: &str, bits: u32) -> String {
 /// Cast an integer expression to a sign-extended native simulator carrier for
 /// an exact ARCH width. This mirrors `cast_to_signed_bits` for 65–128-bit
 /// scalar values, which are stored as `_arch_u128` internally.
-fn cast_to_signed_carrier(expr: &str, bits: u32) -> String {
+pub(super) fn cast_to_signed_carrier(expr: &str, bits: u32) -> String {
     if bits <= 64 {
         cast_to_signed_bits(expr, bits)
     } else {

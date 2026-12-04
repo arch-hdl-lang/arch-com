@@ -758,6 +758,15 @@
       "tb_files": [
         "tests/sim_u128_band_mask_tb.cpp"
       ]
+    },
+    {
+      "name": "pipeline_sim_u128_band",
+      "arch_files": [
+        "tests/pipeline_sim_u128_band.arch"
+      ],
+      "tb_files": [
+        "tests/pipeline_sim_u128_band_tb.cpp"
+      ]
     }
   ]
 }
