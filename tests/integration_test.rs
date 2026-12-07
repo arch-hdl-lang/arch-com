@@ -5287,6 +5287,144 @@ fn test_module_reg_log_native_behavior() {
 }
 
 #[test]
+fn test_pipeline_log_seq_emits_prefixed_display() {
+    // Regression for #1131 (SV half): a `log` in a pipeline stage `seq` block
+    // emitted `$display` through the module-scope emitter, which left stage-reg
+    // args as bare module idents (`acc`) — undefined at module scope, so
+    // Verilator rejected the SV. The args must now be stage-prefixed (`s0_acc`),
+    // both logs must appear in the non-reset (`else`) branch of the control
+    // process, and neither may carry a bare `acc` argument.
+    let source = include_str!("pipeline_log_seq.arch");
+    let sv = compile_to_sv(source);
+    assert_eq!(
+        sv.matches("$display(").count(),
+        2,
+        "expected exactly 2 $display (top-level + nested-if log):\n{sv}"
+    );
+    assert!(
+        sv.contains("[ALWAYS][PLOG]"),
+        "PLOG display must be emitted:\n{sv}"
+    );
+    assert!(
+        sv.contains("s0_acc"),
+        "stage-reg arg must be stage-prefixed (s0_acc):\n{sv}"
+    );
+    // The #1131 bug: a bare `acc` passed as a display argument. The real net is
+    // `s0_acc`, so a bare `, acc,` / `, acc)` only appears if the arg was left
+    // unprefixed (it does not match inside `, s0_acc,`).
+    assert!(
+        !sv.contains(", acc,") && !sv.contains(", acc)"),
+        "no $display may pass a bare (unprefixed) `acc` arg:\n{sv}"
+    );
+    // Neither log may sit in the reset branch of the control process.
+    let rst_begin = sv.find("if (rst) begin").expect("reset branch present");
+    let else_begin = sv[rst_begin..]
+        .find("end else begin")
+        .map(|o| rst_begin + o)
+        .expect("else branch present");
+    assert!(
+        !sv[rst_begin..else_begin].contains("$display("),
+        "no $display may be emitted in the reset branch:\n{}",
+        &sv[rst_begin..else_begin]
+    );
+}
+
+#[test]
+fn test_pipeline_log_seq_native_behavior() {
+    // #1131 (sim half): the native pipeline sim dropped a stage `seq`-block
+    // `log` via a `_ => {}` catch-all. It must now print — gated by `!rst` and
+    // reading the register's pre-edge value, matching SV's NBA read. Expect 5
+    // PLOG lines across 3 data edges (bare log x3 + nested `odd` log x2 on the
+    // two odd inputs 0x11/0x33), none during the reset edge. Verilator prints
+    // the identical values (checked in the PR).
+    let td = tempfile::tempdir().expect("tempdir");
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_arch"))
+        .arg("sim")
+        .arg("tests/pipeline_log_seq.arch")
+        .arg("--tb")
+        .arg("tests/pipeline_log_seq_tb.cpp")
+        .arg("--outdir")
+        .arg(td.path())
+        .output()
+        .expect("run pipeline log-in-seq behavior probe");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success(),
+        "pipeline log-in-seq sim should pass\nstdout:\n{stdout}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        stdout.contains("PASS pipeline-log-seq behavior"),
+        "expected PASS marker in stdout:\n{stdout}"
+    );
+    assert_eq!(
+        stdout.matches("[PLOG]").count(),
+        5,
+        "expected 5 log lines (none during reset):\n{stdout}"
+    );
+    // Pre-edge values: acc is 0 on the first edge, 17 on the second.
+    assert!(
+        stdout.contains("acc=0 in=17") && stdout.contains("acc=17 in=34"),
+        "logs must read the pre-edge register value:\n{stdout}"
+    );
+}
+
+#[test]
+fn test_pipeline_log_wait_sv_arg_prefixed() {
+    // #1131 covers wait stages too on the SV side: the `$display` emitted inside
+    // the wait-stage FSM dispatch must reference the stage-prefixed
+    // `dataaccess_data`, not the bare `data` that Verilator rejected.
+    let source = include_str!("pipeline_log_wait.arch");
+    let sv = compile_to_sv(source);
+    assert!(
+        sv.contains("[ALWAYS][WLOG]"),
+        "WLOG display must be emitted:\n{sv}"
+    );
+    assert!(
+        sv.contains("dataaccess_data"),
+        "wait-stage reg arg must be stage-prefixed (dataaccess_data):\n{sv}"
+    );
+    assert!(
+        !sv.contains(", data,"),
+        "no $display may pass a bare (unprefixed) `data` arg:\n{sv}"
+    );
+}
+
+#[test]
+fn test_pipeline_log_wait_native_drops_log() {
+    // Pins the documented wait-stage sim gap (#1131): the SV now compiles and
+    // logs, but the native sim still drops the wait-stage `log` (its statement
+    // stream is coupled to the FSM lowering). Functional output is correct; the
+    // log is absent. When the wait-stage sim log is implemented, flip the count
+    // assertion and update #1131.
+    let td = tempfile::tempdir().expect("tempdir");
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_arch"))
+        .arg("sim")
+        .arg("tests/pipeline_log_wait.arch")
+        .arg("--tb")
+        .arg("tests/pipeline_log_wait_tb.cpp")
+        .arg("--outdir")
+        .arg(td.path())
+        .output()
+        .expect("run pipeline log-in-wait behavior probe");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success(),
+        "pipeline log-in-wait sim should pass\nstdout:\n{stdout}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        stdout.contains("PASS pipeline-log-wait behavior"),
+        "expected PASS marker in stdout:\n{stdout}"
+    );
+    assert_eq!(
+        stdout.matches("[WLOG]").count(),
+        0,
+        "wait-stage sim log is a known gap — expected 0 WLOG lines:\n{stdout}"
+    );
+}
+
+#[test]
 fn test_pipeline_comb_only_stage_error() {
     let source = r#"
 domain SysDomain
@@ -37454,6 +37592,97 @@ end module WidthUser
     assert!(String::from_utf8_lossy(&stale.stderr).contains("changed since indexing"));
 }
 
+/// Regression for the `--include-source` surface added in #1135: in compact
+/// text, `graph context --include-source` appends a verified source excerpt
+/// (after " | "); combined with `--json` it is rejected rather than silently
+/// ignored (the two output modes are mutually exclusive). The rejection path
+/// had no test coverage before this.
+#[test]
+fn test_graph_context_include_source_text_and_json_rejection() {
+    let td = tempfile::tempdir().expect("tempdir");
+    let src = td.path().join("IncludeSrcProbe.arch");
+    std::fs::write(
+        &src,
+        r#"
+module IncludeSrcProbe
+  port a: in UInt<8>;
+  port y: out UInt<8>;
+  comb
+    y = a;
+  end comb
+end module IncludeSrcProbe
+"#,
+    )
+    .expect("write source");
+    let graph = td.path().join("graph");
+    let arch_bin = env!("CARGO_BIN_EXE_arch");
+
+    let index = std::process::Command::new(arch_bin)
+        .args(["graph", "index"])
+        .arg(&src)
+        .args(["--out"])
+        .arg(&graph)
+        .arg("--clean")
+        .output()
+        .expect("graph index");
+    assert!(
+        index.status.success(),
+        "stderr:\n{}",
+        String::from_utf8_lossy(&index.stderr)
+    );
+
+    // Compact text + --include-source: succeeds and appends a source excerpt.
+    let sourced = std::process::Command::new(arch_bin)
+        .args([
+            "graph",
+            "context",
+            "IncludeSrcProbe module",
+            "--include-source",
+            "--index",
+        ])
+        .arg(&graph)
+        .output()
+        .expect("graph context --include-source");
+    assert!(
+        sourced.status.success(),
+        "stderr:\n{}",
+        String::from_utf8_lossy(&sourced.stderr)
+    );
+    let sourced_stdout = String::from_utf8_lossy(&sourced.stdout);
+    assert!(
+        sourced_stdout.contains("IncludeSrcProbe"),
+        "stdout:\n{sourced_stdout}"
+    );
+    assert!(
+        sourced_stdout.contains(" | "),
+        "--include-source should append a verified source excerpt after ' | ':\n{sourced_stdout}"
+    );
+
+    // --json + --include-source: rejected, not silently ignored.
+    let rejected = std::process::Command::new(arch_bin)
+        .args([
+            "graph",
+            "context",
+            "IncludeSrcProbe",
+            "--json",
+            "--include-source",
+            "--index",
+        ])
+        .arg(&graph)
+        .output()
+        .expect("graph context --json --include-source");
+    assert!(
+        !rejected.status.success(),
+        "--json with --include-source must be rejected; stdout:\n{}",
+        String::from_utf8_lossy(&rejected.stdout)
+    );
+    assert!(
+        String::from_utf8_lossy(&rejected.stderr).contains("only supported for compact text"),
+        "stderr:\n{}",
+        String::from_utf8_lossy(&rejected.stderr)
+    );
+}
+
 #[test]
 fn test_dev_graph_cli_query_and_stale_mapping() {
     let td = tempfile::tempdir().expect("tempdir");
@@ -37493,7 +37722,7 @@ fn test_dev_graph_cli_query_and_stale_mapping() {
         .args([
             "graph",
             "dev-query",
-            "ram AST parser emitter fixture",
+            "missing_construct_zz AST parser emitter fixture",
             "--root",
         ])
         .arg(root)
@@ -37510,6 +37739,38 @@ fn test_dev_graph_cli_query_and_stale_mapping() {
         String::from_utf8_lossy(&uncovered.stdout).trim(),
         "(no matches)"
     );
+    for (feature, symbol) in [
+        ("counter", "emit_counter"),
+        ("register file", "emit_regfile"),
+        ("ram", "Codegen::emit_ram"),
+    ] {
+        let queried = std::process::Command::new(arch_bin)
+            .args(["graph", "dev-query", feature, "--root"])
+            .arg(root)
+            .arg("--index")
+            .arg(&index)
+            .args([
+                "--role",
+                "backend",
+                "--include-source",
+                "--token-budget",
+                "200",
+            ])
+            .output()
+            .expect("expanded feature query");
+        let text = String::from_utf8_lossy(&queried.stdout);
+        assert!(
+            queried.status.success(),
+            "{}",
+            String::from_utf8_lossy(&queried.stderr)
+        );
+        assert!(
+            text.contains(&format!(" {symbol} [curated] |")),
+            "{feature}: {text}"
+        );
+        assert!(text.contains("[curated] |"), "{text}");
+        assert!(text.len() <= 800, "{text}");
+    }
     for (limit, budget) in [(1, 200), (30, 1), (30, 100)] {
         let bounded = std::process::Command::new(arch_bin)
             .args(["graph", "dev-query", "pipe_reg output-port reset", "--root"])
@@ -37537,6 +37798,80 @@ fn test_dev_graph_cli_query_and_stale_mapping() {
             "{text}"
         );
     }
+}
+
+#[test]
+fn test_dev_graph_cli_best_match_tie_and_unique() {
+    // End-to-end CLI contract for `arch graph dev-query --best-match` (landed in #1143).
+    // A top-rank tie must exit non-zero with an "ambiguous" diagnostic; a uniquely
+    // highest-ranked feature must exit 0 and return only that feature. The library unit
+    // test `best_match_rejects_ties_without_changing_ordinary_queries` covers the ranking
+    // logic in-process; this pins the process exit code and stderr that hosts (the
+    // compiler-context preflight, which always passes `--best-match`) depend on. A
+    // synthetic two-feature / one-shared-alias map forces a deterministic tie that the
+    // real bundled map (every feature name unique) cannot.
+    let td = tempfile::tempdir().expect("tempdir");
+    let root = td.path();
+    std::fs::write(root.join("owners.rs"), "struct Alpha;\nstruct Beta;\n").expect("owners");
+    std::fs::write(
+        root.join("map.json"),
+        r#"{"schema_version":1,"features":[{"name":"alpha","aliases":["shared"],"links":[{"role":"ast","path":"owners.rs","symbol":"Alpha"}]},{"name":"beta","aliases":["shared"],"links":[{"role":"ast","path":"owners.rs","symbol":"Beta"}]}]}"#,
+    )
+    .expect("map");
+    let index = root.join("devgraph");
+    let arch_bin = env!("CARGO_BIN_EXE_arch");
+    let built = std::process::Command::new(arch_bin)
+        .args(["graph", "dev-index", "--root"])
+        .arg(root)
+        .arg("--map")
+        .arg(root.join("map.json"))
+        .arg("--out")
+        .arg(&index)
+        .output()
+        .expect("developer graph index");
+    assert!(
+        built.status.success(),
+        "{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+
+    // Shared alias ranks both features equally -> ambiguous, non-zero exit.
+    let tie = std::process::Command::new(arch_bin)
+        .args(["graph", "dev-query", "shared", "--root"])
+        .arg(root)
+        .arg("--index")
+        .arg(&index)
+        .arg("--best-match")
+        .output()
+        .expect("tie query");
+    assert!(
+        !tie.status.success(),
+        "tie must fail: {}",
+        String::from_utf8_lossy(&tie.stdout)
+    );
+    assert!(
+        String::from_utf8_lossy(&tie.stderr).contains("ambiguous"),
+        "{}",
+        String::from_utf8_lossy(&tie.stderr)
+    );
+
+    // A uniquely highest-ranked feature succeeds and returns only that feature.
+    let unique = std::process::Command::new(arch_bin)
+        .args(["graph", "dev-query", "alpha", "--root"])
+        .arg(root)
+        .arg("--index")
+        .arg(&index)
+        .arg("--best-match")
+        .output()
+        .expect("unique query");
+    assert!(
+        unique.status.success(),
+        "{}",
+        String::from_utf8_lossy(&unique.stderr)
+    );
+    let text = String::from_utf8_lossy(&unique.stdout);
+    assert!(text.contains("feature alpha"), "{text}");
+    assert!(!text.contains("feature beta"), "{text}");
 }
 
 #[test]

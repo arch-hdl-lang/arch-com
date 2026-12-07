@@ -705,16 +705,16 @@ fn focused_import_target(
                 && tokenize(&task_lower.replace(&hit.node.file.to_ascii_lowercase(), " "))
                     .iter()
                     .any(|term| term == &hit.node.name.to_ascii_lowercase())
-                && index
-                    .edges
-                    .iter()
-                    .filter(|edge| {
-                        edge.src == hit.node.id
-                            && edge.kind == "imports"
-                            && by_id.contains_key(&edge.dst)
-                    })
-                    .count()
-                    == 1
+                && {
+                    let mut imports = index
+                        .edges
+                        .iter()
+                        .filter(|edge| edge.src == hit.node.id && edge.kind == "imports");
+                    imports
+                        .next()
+                        .is_some_and(|edge| by_id.contains_key(&edge.dst))
+                        && imports.next().is_none()
+                }
         })
         .cloned()
         .collect();
@@ -999,6 +999,12 @@ mod context_ranking_tests {
                 > 1
         );
         index.edges.push(index.edges[0].clone());
+        assert!(context_with_source(&index, task, 8).len() > 1);
+        index.edges.pop();
+        index.edges.push(EdgeRecord {
+            dst: "missing_package".into(),
+            ..index.edges[0].clone()
+        });
         assert!(context_with_source(&index, task, 8).len() > 1);
         index.edges.pop();
         index.edges.clear();

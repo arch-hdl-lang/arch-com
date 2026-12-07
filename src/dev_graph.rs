@@ -32,6 +32,8 @@ struct Feature {
     name: String,
     #[serde(default)]
     aliases: Vec<String>,
+    #[serde(default)]
+    covers: Vec<String>,
     links: Vec<Link>,
 }
 
@@ -50,6 +52,8 @@ pub struct DevNode {
     pub name: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub aliases: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub covers: Vec<String>,
     pub path: String,
     pub line: usize,
 }
@@ -100,12 +104,11 @@ fn revision(root: &Path) -> Option<String> {
         .then(|| String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
 
-fn symbol_line(path: &Path, symbol: &str) -> io::Result<usize> {
-    let source = fs::read_to_string(path)?;
-    let syntax = syn::parse_file(&source)
-        .map_err(|err| invalid(format!("{}: Rust parse failed: {err}", path.display())))?;
-    let mut symbols = BTreeMap::<String, Vec<usize>>::new();
-    collect_symbols(&syntax.items, &mut symbols);
+fn symbol_line(
+    path: &Path,
+    symbol: &str,
+    symbols: &BTreeMap<String, Vec<usize>>,
+) -> io::Result<usize> {
     match symbols.get(symbol).map(Vec::as_slice) {
         Some([line]) => Ok(*line),
         Some(lines) if !lines.is_empty() => Err(invalid(format!(
@@ -117,6 +120,52 @@ fn symbol_line(path: &Path, symbol: &str) -> io::Result<usize> {
             path.display()
         ))),
     }
+}
+
+fn ast_variants(source: &str) -> io::Result<BTreeMap<String, BTreeSet<String>>> {
+    let syntax =
+        syn::parse_file(source).map_err(|err| invalid(format!("AST Rust parse failed: {err}")))?;
+    let mut enums = BTreeMap::new();
+    for item in &syntax.items {
+        if let Item::Enum(value) = item {
+            let mut variants = BTreeSet::new();
+            for variant in &value.variants {
+                let name = format!("{}::{}", value.ident, variant.ident);
+                if !variants.insert(name.clone()) {
+                    return Err(invalid(format!("duplicate AST variant {name}")));
+                }
+            }
+            if enums.insert(value.ident.to_string(), variants).is_some() {
+                return Err(invalid(format!("ambiguous AST enum {}", value.ident)));
+            }
+        }
+    }
+    Ok(enums)
+}
+
+fn validate_coverage(
+    map: &FeatureMap,
+    variants: &BTreeMap<String, BTreeSet<String>>,
+) -> io::Result<()> {
+    let known: BTreeSet<_> = variants.values().flatten().collect();
+    let mut owners = BTreeMap::new();
+    for feature in &map.features {
+        for covered in &feature.covers {
+            if !known.contains(covered) {
+                return Err(invalid(format!(
+                    "{}: unknown AST coverage {covered}",
+                    feature.name
+                )));
+            }
+            if let Some(previous) = owners.insert(covered, &feature.name) {
+                return Err(invalid(format!(
+                    "duplicate AST coverage {covered}: {previous} and {}",
+                    feature.name
+                )));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn add_symbol(symbols: &mut BTreeMap<String, Vec<usize>>, name: String, span: Span) {
@@ -219,7 +268,21 @@ pub fn index(root: &Path, map_path: &Path, out: &Path) -> io::Result<DevStats> {
         .map_err(|_| invalid("feature map must be inside the repository"))?
         .to_string_lossy()
         .to_string();
+    let mut source_cache = BTreeMap::new();
+    source_cache.insert(map_relative.clone(), map_source.clone());
     sources.insert(map_relative, digest(&map_source));
+    if map
+        .features
+        .iter()
+        .any(|feature| !feature.covers.is_empty())
+    {
+        let path = source_path(&root, "src/ast.rs")?;
+        let bytes = fs::read(path)?;
+        let source = std::str::from_utf8(&bytes).map_err(|err| invalid(err.to_string()))?;
+        validate_coverage(&map, &ast_variants(source)?)?;
+        sources.insert("src/ast.rs".into(), digest(&bytes));
+        source_cache.insert("src/ast.rs".into(), bytes);
+    }
     let mut names = BTreeSet::new();
     let mut symbol_cache = BTreeMap::new();
     for feature in &map.features {
@@ -234,23 +297,30 @@ pub fn index(root: &Path, map_path: &Path, out: &Path) -> io::Result<DevStats> {
                 kind: "feature".into(),
                 name: feature.name.clone(),
                 aliases: feature.aliases.clone(),
+                covers: feature.covers.clone(),
                 path: String::new(),
                 line: 0,
             },
         );
         for link in feature.links.iter().chain(&map.common_links) {
             let path = source_path(&root, &link.path)?;
-            let bytes = fs::read(&path)?;
-            sources.insert(link.path.clone(), digest(&bytes));
+            if !source_cache.contains_key(&link.path) {
+                source_cache.insert(link.path.clone(), fs::read(&path)?);
+            }
+            let bytes = &source_cache[&link.path];
+            sources.insert(link.path.clone(), digest(bytes));
             let line = if let Some(symbol) = &link.symbol {
-                let key = (link.path.clone(), symbol.clone());
-                if let Some(line) = symbol_cache.get(&key) {
-                    *line
-                } else {
-                    let line = symbol_line(&path, symbol)?;
-                    symbol_cache.insert(key, line);
-                    line
+                if !symbol_cache.contains_key(&link.path) {
+                    let source =
+                        std::str::from_utf8(bytes).map_err(|err| invalid(err.to_string()))?;
+                    let syntax = syn::parse_file(source).map_err(|err| {
+                        invalid(format!("{}: Rust parse failed: {err}", path.display()))
+                    })?;
+                    let mut symbols = BTreeMap::new();
+                    collect_symbols(&syntax.items, &mut symbols);
+                    symbol_cache.insert(link.path.clone(), symbols);
                 }
+                symbol_line(&path, symbol, &symbol_cache[&link.path])?
             } else {
                 1
             };
@@ -265,6 +335,7 @@ pub fn index(root: &Path, map_path: &Path, out: &Path) -> io::Result<DevStats> {
                 kind: kind.into(),
                 name,
                 aliases: Vec::new(),
+                covers: Vec::new(),
                 path: link.path.clone(),
                 line,
             });
@@ -310,21 +381,32 @@ fn read_jsonl<T: for<'a> Deserialize<'a>>(path: &Path) -> io::Result<Vec<T>> {
 }
 
 fn terms(query: &str) -> Vec<String> {
-    query
-        .split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_')
-        .filter(|word| !word.is_empty())
-        .map(str::to_lowercase)
-        .filter(|word| {
-            ![
-                "the", "a", "for", "to", "in", "of", "how", "where", "change",
-            ]
-            .contains(&word.as_str())
+    let words: Vec<_> = query
+        .split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_' && ch != ':')
+        .flat_map(|token| {
+            token
+                .split(':')
+                .filter(|word| !word.is_empty())
+                .map(move |word| (word.to_lowercase(), token.contains("::")))
         })
+        .collect();
+    words
+        .iter()
+        .filter(|(word, qualified)| {
+            *qualified
+                || words.len() == 1
+                || ![
+                    "the", "a", "for", "to", "in", "of", "how", "where", "change",
+                ]
+                .contains(&word.as_str())
+        })
+        .map(|(word, _)| word.clone())
         .collect()
 }
 
 fn has_query_anchor(
     words: &[String],
+    query: &str,
     feature: &DevNode,
     related: &[&DevEdge],
     by_id: &BTreeMap<&str, &DevNode>,
@@ -341,7 +423,8 @@ fn has_query_anchor(
     if feature
         .aliases
         .iter()
-        .any(|alias| has_named_terms(words, alias))
+        .chain(&feature.covers)
+        .any(|alias| has_exact_query_phrase(query, alias))
     {
         return true;
     }
@@ -359,6 +442,180 @@ fn has_named_terms(words: &[String], name: &str) -> bool {
             .any(|window| window == name_terms)
 }
 
+fn phrase_words(text: &str) -> Vec<String> {
+    text.split(|ch: char| !ch.is_ascii_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .map(str::to_lowercase)
+        .collect()
+}
+
+fn has_exact_query_phrase(query: &str, phrase: &str) -> bool {
+    let query_words = phrase_words(query);
+    let phrase_words = phrase_words(phrase);
+    !phrase_words.is_empty()
+        && query_words
+            .windows(phrase_words.len())
+            .any(|window| window == phrase_words)
+}
+
+fn exact_phrase_specificity(query: &str, name: &str, aliases: &[String]) -> usize {
+    std::iter::once(name)
+        .chain(aliases.iter().map(String::as_str))
+        .filter(|phrase| has_exact_query_phrase(query, phrase))
+        .map(|phrase| phrase_words(phrase).len())
+        .max()
+        .unwrap_or(0)
+}
+
+fn requests_multiple_generate_variants(query: &str) -> bool {
+    let conditional = [
+        "generate if",
+        "conditional generate",
+        "conditional generation",
+        "GenerateDecl::If",
+    ]
+    .iter()
+    .any(|phrase| has_exact_query_phrase(query, phrase));
+    let iterative = [
+        "generate for",
+        "iterative generate",
+        "iterative generation",
+        "GenerateDecl::For",
+    ]
+    .iter()
+    .any(|phrase| has_exact_query_phrase(query, phrase));
+    if conditional && iterative {
+        return true;
+    }
+    [
+        "generate if and for",
+        "generate for and if",
+        "generate if or for",
+        "generate for or if",
+        "generate if for",
+        "generate for if",
+        "conditional and iterative generate",
+        "iterative and conditional generate",
+        "conditional or iterative generate",
+        "iterative or conditional generate",
+        "conditional iterative generate",
+        "iterative conditional generate",
+    ]
+    .iter()
+    .any(|phrase| has_exact_query_phrase(query, phrase))
+}
+
+fn credit_query_scope(query: &str) -> io::Result<Option<&'static str>> {
+    if !has_exact_query_phrase(query, "credit channel")
+        && !has_exact_query_phrase(query, "CreditChannelMeta")
+        && !has_exact_query_phrase(query, "credit state")
+        && !has_exact_query_phrase(query, "credit sender state")
+        && !has_exact_query_phrase(query, "credit receiver state")
+        && !has_exact_query_phrase(query, "credit protocol assertions")
+    {
+        return Ok(None);
+    }
+    if [
+        "handshake",
+        "handshakes",
+        "clock domain",
+        "clock domains",
+        "tlm method",
+        "tlm methods",
+        "transaction method",
+        "transaction methods",
+        "transaction level method",
+        "transaction level methods",
+    ]
+    .iter()
+    .any(|subject| has_exact_query_phrase(query, subject))
+    {
+        return Err(invalid(
+            "multiple public feature subjects; refine the query",
+        ));
+    }
+    let mut scopes = BTreeSet::new();
+    for sentence in query.to_lowercase().split(['.', ';', '!', '?', '\n']) {
+        // Bounded exclusion clauses do not request the excluded implementation.
+        // Other negation is left for clarification rather than guessed away.
+        let exclusion = ["rather than", "instead of", "but not"]
+            .iter()
+            .filter_map(|marker| sentence.find(marker))
+            .min();
+        if exclusion.is_some_and(|start| {
+            sentence[start..].contains(',')
+                || phrase_words(&sentence[start..]).iter().any(|word| {
+                    [
+                        "and",
+                        "or",
+                        "also",
+                        "then",
+                        "plus",
+                        "without",
+                        "except",
+                        "excluding",
+                    ]
+                    .contains(&word.as_str())
+                })
+        }) {
+            return Err(invalid(
+                "complex credit channel exclusion; refine the query",
+            ));
+        }
+        let positive = exclusion.map_or(sentence, |end| &sentence[..end]);
+        let words = phrase_words(positive);
+        if words.iter().any(|word| {
+            [
+                "not",
+                "without",
+                "excluding",
+                "except",
+                "unless",
+                "never",
+                "no",
+                "non",
+            ]
+            .contains(&word.as_str())
+        }) || positive.contains("n't")
+            || has_exact_query_phrase(positive, "other than")
+        {
+            return Err(invalid("negated credit channel scope; refine the query"));
+        }
+        let assertions = words.iter().any(|word| {
+            ["assert", "asserts", "assertion", "assertions", "sva"].contains(&word.as_str())
+        });
+        let state = words.iter().any(|word| word == "state");
+        let fifo = words.iter().any(|word| word == "fifo");
+        let sender = words.iter().any(|word| word == "sender");
+        if sender && fifo {
+            return Err(invalid("unsupported sender FIFO scope; refine the query"));
+        }
+        if sender && state || has_exact_query_phrase(positive, "emit_credit_channel_state") {
+            scopes.insert("credit channel sender state");
+        }
+        if words.iter().any(|word| word == "receiver") && (state || fifo) {
+            scopes.insert("credit channel receiver state");
+        }
+        if assertions {
+            scopes.insert("credit channel protocol assertions");
+        }
+    }
+    if scopes.len() > 1 {
+        return Err(invalid(
+            "ambiguous credit channel scope; query one operation at a time",
+        ));
+    }
+    Ok(scopes.into_iter().next())
+}
+
+pub struct QueryOptions<'a> {
+    pub limit: usize,
+    pub token_budget: usize,
+    pub roles: &'a [String],
+    pub include_source: bool,
+    pub best_match: bool,
+}
+
 pub fn query(
     root: &Path,
     index_dir: &Path,
@@ -368,6 +625,33 @@ pub fn query(
     roles: &[String],
     include_source: bool,
 ) -> io::Result<String> {
+    query_with_options(
+        root,
+        index_dir,
+        query,
+        QueryOptions {
+            limit,
+            token_budget,
+            roles,
+            include_source,
+            best_match: false,
+        },
+    )
+}
+
+pub fn query_with_options(
+    root: &Path,
+    index_dir: &Path,
+    query: &str,
+    options: QueryOptions<'_>,
+) -> io::Result<String> {
+    let QueryOptions {
+        limit,
+        token_budget,
+        roles,
+        include_source,
+        best_match,
+    } = options;
     let manifest: Manifest = serde_json::from_slice(&fs::read(index_dir.join("manifest.json"))?)?;
     if manifest.schema_version != SCHEMA_VERSION || manifest.generator != generator_id() {
         return Err(invalid(
@@ -395,21 +679,55 @@ pub fn query(
     if words.is_empty() {
         return Err(invalid("developer graph query requires a search term"));
     }
+    if best_match && requests_multiple_generate_variants(query) {
+        return Err(invalid(
+            "ambiguous developer graph best match; query names multiple generate variants",
+        ));
+    }
+    let credit_scope = if best_match
+        && nodes
+            .iter()
+            .any(|node| node.kind == "feature" && node.name == "bus credit channel metadata")
+    {
+        credit_query_scope(query)?
+    } else {
+        None
+    };
     let lowered_query = query.to_lowercase();
     let mut hits = Vec::new();
     for feature in nodes.iter().filter(|node| node.kind == "feature") {
+        if credit_scope.is_some_and(|scope| feature.name != scope) {
+            continue;
+        }
         let mut related: Vec<_> = edges
             .iter()
             .filter(|edge| edge.from == feature.id)
             .collect();
-        if !has_query_anchor(&words, feature, &related, &by_id) {
+        if !has_query_anchor(&words, query, feature, &related, &by_id) {
             continue;
         }
-        related.sort_by_key(|edge| (role_priority(&edge.role), edge.to.as_str()));
+        related.sort_by_key(|edge| {
+            let exact_symbol = by_id
+                .get(edge.to.as_str())
+                .is_some_and(|node| has_named_terms(&words, &node.name));
+            let named_matches = by_id.get(edge.to.as_str()).map_or(0, |node| {
+                node.name
+                    .split(|ch: char| !ch.is_ascii_alphanumeric())
+                    .filter(|word| !word.is_empty() && words.contains(&word.to_lowercase()))
+                    .count()
+            });
+            (
+                role_priority(&edge.role),
+                std::cmp::Reverse(exact_symbol),
+                std::cmp::Reverse(named_matches),
+                edge.to.as_str(),
+            )
+        });
         let hay = format!(
-            "{} {} {}",
+            "{} {} {} {}",
             feature.name,
             feature.aliases.join(" "),
+            feature.covers.join(" "),
             related
                 .iter()
                 .filter_map(|edge| by_id
@@ -427,14 +745,21 @@ pub fn query(
             continue;
         }
         let feature_name = feature.name.to_lowercase();
-        let feature_terms = terms(&feature.name);
-        let exact_feature_mention = !feature_terms.is_empty()
-            && words
-                .windows(feature_terms.len())
-                .any(|window| window == feature_terms.as_slice());
+        let exact_feature_mention = has_exact_query_phrase(query, &feature.name)
+            || feature
+                .aliases
+                .iter()
+                .any(|alias| has_exact_query_phrase(query, alias));
+        let exact_coverage_mention = feature
+            .covers
+            .iter()
+            .any(|covered| has_exact_query_phrase(query, covered));
+        let phrase_specificity = exact_phrase_specificity(query, &feature.name, &feature.aliases);
         let score = matched * 10
             + usize::from(feature_name.contains(&lowered_query)) * 100
             + usize::from(exact_feature_mention) * 100
+            + usize::from(exact_coverage_mention) * 200
+            + phrase_specificity * 40
             + usize::from(matched == words.len()) * 30;
         related.retain(|edge| roles.is_empty() || roles.iter().any(|role| role == &edge.role));
         if related.is_empty() {
@@ -446,6 +771,36 @@ pub fn query(
         hits.retain(|hit| hit.1 == words.len());
     }
     hits.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.2.name.cmp(&b.2.name)));
+    if best_match {
+        if hits.len() > 1 && hits[0].0 == hits[1].0 {
+            return Err(invalid(
+                "ambiguous developer graph best match; refine the query",
+            ));
+        }
+        if let Some((_, _, _, related)) = hits.first() {
+            let mut owners_by_role = BTreeMap::<&str, BTreeSet<&str>>::new();
+            for edge in related
+                .iter()
+                .filter(|edge| matches!(edge.role.as_str(), "ast" | "parser" | "backend"))
+            {
+                if let Some(node) = by_id
+                    .get(edge.to.as_str())
+                    .filter(|node| node.kind == "rust_symbol")
+                {
+                    owners_by_role
+                        .entry(edge.role.as_str())
+                        .or_default()
+                        .insert(node.id.as_str());
+                }
+            }
+            if let Some((role, _)) = owners_by_role.iter().find(|(_, owners)| owners.len() > 1) {
+                return Err(invalid(format!(
+                    "ambiguous developer graph best match; multiple {role} owners, refine the query"
+                )));
+            }
+        }
+        hits.truncate(1);
+    }
     let total_lines: usize = hits
         .iter()
         .map(|hit| {
@@ -458,6 +813,7 @@ pub fn query(
         .sum();
     let mut lines = Vec::new();
     let mut source_lines: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+    let mut symbol_cache = BTreeMap::new();
     let mut remaining = limit.max(1);
     for (_, _, feature, related) in hits {
         if remaining == 0 {
@@ -470,6 +826,38 @@ pub fn query(
                 break;
             }
             if let Some(node) = by_id.get(edge.to.as_str()) {
+                if best_match && node.kind == "rust_symbol" {
+                    if !symbol_cache.contains_key(node.path.as_str()) {
+                        let path = source_path(root, &node.path)?;
+                        let bytes = fs::read(&path)?;
+                        if manifest.sources.get(&node.path) != Some(&digest(&bytes)) {
+                            return Err(invalid("selected source changed during graph retrieval"));
+                        }
+                        let source =
+                            std::str::from_utf8(&bytes).map_err(|err| invalid(err.to_string()))?;
+                        let syntax = syn::parse_file(source).map_err(|err| {
+                            invalid(format!("{}: Rust parse failed: {err}", path.display()))
+                        })?;
+                        let mut symbols = BTreeMap::new();
+                        collect_symbols(&syntax.items, &mut symbols);
+                        symbol_cache.insert(node.path.as_str(), symbols);
+                        source_lines.insert(
+                            node.path.as_str(),
+                            source.lines().map(str::to_string).collect(),
+                        );
+                    }
+                    let declaration = symbol_line(
+                        Path::new(&node.path),
+                        &node.name,
+                        &symbol_cache[node.path.as_str()],
+                    )?;
+                    if declaration != node.line {
+                        return Err(invalid(format!(
+                            "{}:{} does not identify the declaration of {}",
+                            node.path, node.line, node.name
+                        )));
+                    }
+                }
                 let mut line = format!(
                     "  {} {}:{} {} [{}]",
                     edge.role, node.path, node.line, node.name, edge.provenance
@@ -551,10 +939,10 @@ fn role_priority(role: &str) -> usize {
     match role {
         "ast" => 0,
         "parser" => 1,
-        "semantic_check" => 2,
-        "lowerer" => 3,
-        "ir" => 4,
-        "backend" => 5,
+        "backend" => 2,
+        "semantic_check" => 3,
+        "lowerer" => 4,
+        "ir" => 5,
         "fixture" | "dut" => 6,
         "spec" => 7,
         "skill" => 8,
@@ -566,6 +954,247 @@ fn role_priority(role: &str) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const COVERED_ENUMS: &[&str] = &[
+        "Item",
+        "ModuleBodyItem",
+        "GenItem",
+        "Stmt",
+        "ThreadStmt",
+        "FunctionBodyItem",
+        "TypeExpr",
+        "ExprKind",
+        "BinOp",
+        "UnaryOp",
+        "GenerateDecl",
+    ];
+
+    #[test]
+    fn qualified_variant_names_preserve_language_keywords() {
+        assert_eq!(
+            terms("Find Stmt::For in source"),
+            ["find", "stmt", "for", "source"]
+        );
+        assert_eq!(terms("for"), ["for"]);
+        assert_eq!(terms("for ARCH counter"), ["arch", "counter"]);
+        assert!(has_named_terms(&terms("Locate Stmt::For"), "Stmt::For"));
+        assert!(!has_named_terms(&terms("Locate Stmt"), "Stmt::For"));
+    }
+
+    fn complete_coverage(map: &FeatureMap, source: &str, required: &[&str]) -> io::Result<()> {
+        let variants = ast_variants(source)?;
+        validate_coverage(map, &variants)?;
+        let mut expected = BTreeSet::new();
+        for name in required {
+            expected.extend(
+                variants
+                    .get(*name)
+                    .ok_or_else(|| invalid(format!("missing AST inventory enum {name}")))?
+                    .iter()
+                    .cloned(),
+            );
+        }
+        let covered: BTreeSet<_> = map
+            .features
+            .iter()
+            .flat_map(|feature| &feature.covers)
+            .cloned()
+            .collect();
+        if covered != expected {
+            return Err(invalid(format!(
+                "AST coverage drift: missing {:?}, unexpected {:?}",
+                expected.difference(&covered).collect::<Vec<_>>(),
+                covered.difference(&expected).collect::<Vec<_>>()
+            )));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn bundled_map_covers_every_core_ast_variant() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let map: FeatureMap =
+            serde_json::from_slice(&fs::read(root.join("doc/codegraph_feature_map.json")).unwrap())
+                .unwrap();
+        complete_coverage(
+            &map,
+            &fs::read_to_string(root.join("src/ast.rs")).unwrap(),
+            COVERED_ENUMS,
+        )
+        .unwrap();
+        for feature in &map.features {
+            if !feature.covers.is_empty() {
+                assert!(
+                    feature.links.iter().any(|link| link.role == "ast"
+                        && link.path == "src/ast.rs"
+                        && link.symbol.is_some()),
+                    "{} needs a source-bound AST owner",
+                    feature.name
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn coverage_drift_controls_reject_added_removed_renamed_and_duplicate_variants() {
+        let data =
+            r#"{"schema_version":1,"features":[{"name":"old","covers":["Item::Old"],"links":[]}]}"#;
+        let map: FeatureMap = serde_json::from_str(data).unwrap();
+        complete_coverage(&map, "enum Item { Old }", &["Item"]).unwrap();
+        for source in [
+            "enum Item { Old, New }",
+            "enum Item {}",
+            "enum Item { Renamed }",
+            "enum Other { Old }",
+            "enum Item { Old } enum Item { New }",
+            "enum Item { Old, Old }",
+        ] {
+            assert!(
+                complete_coverage(&map, source, &["Item"]).is_err(),
+                "{source}"
+            );
+        }
+        for data in [
+            r#"{"schema_version":1,"features":[{"name":"old","covers":[],"links":[]}]}"#,
+            r#"{"schema_version":1,"features":[{"name":"old","covers":["Item::Old","Item::Old"],"links":[]}]}"#,
+            r#"{"schema_version":1,"features":[{"name":"old","covers":["Item::Old"],"links":[]},{"name":"other","covers":["Item::Old"],"links":[]}]}"#,
+        ] {
+            let map = serde_json::from_str(data).unwrap();
+            assert!(
+                complete_coverage(&map, "enum Item { Old }", &["Item"]).is_err(),
+                "{data}"
+            );
+        }
+    }
+
+    #[test]
+    fn custom_partial_coverage_is_validated_and_pinned_without_requiring_completeness() {
+        let root = std::env::temp_dir().join(format!("arch-dev-coverage-{}", std::process::id()));
+        fs::create_dir_all(root.join("src")).unwrap();
+        let ast = root.join("src/ast.rs");
+        fs::write(&ast, "enum Feature { Present, Other }\n").unwrap();
+        let map_path = root.join("map.json");
+        let out = root.join("index");
+        let data = r#"{"schema_version":1,"features":[{"name":"sample","covers":["Feature::Present"],"links":[{"role":"ast","path":"src/ast.rs","symbol":"Feature::Present"}]}]}"#;
+        fs::write(&map_path, data).unwrap();
+        index(&root, &map_path, &out).unwrap();
+        let result = query(&root, &out, "Feature::Present", 10, 100, &[], true).unwrap();
+        assert!(result.contains("feature sample"));
+        assert!(result.contains("Feature::Present [curated]"));
+        assert_eq!(
+            query(&root, &out, "sample", 10, 100, &["backend".into()], false)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidData
+        );
+        for coverage in ["Feature::Absent", "Feature::Present\",\"Feature::Present"] {
+            fs::write(&map_path, data.replacen("Feature::Present", coverage, 1)).unwrap();
+            assert!(index(&root, &map_path, &out).is_err());
+        }
+        fs::write(root.join("owners.rs"), "fn parse_feature() {}\n").unwrap();
+        let without_ast_link = r#"{"schema_version":1,"features":[{"name":"sample","covers":["Feature::Present"],"links":[{"role":"parser","path":"owners.rs","symbol":"parse_feature"}]}]}"#;
+        fs::write(&map_path, without_ast_link).unwrap();
+        index(&root, &map_path, &out).unwrap();
+        let covered = query(&root, &out, "Feature::Present", 10, 100, &[], false).unwrap();
+        assert!(covered.contains("feature sample"));
+        assert!(covered.contains("parse_feature"));
+        fs::write(&ast, "enum Feature { Present, Other, New }\n").unwrap();
+        assert!(query(&root, &out, "sample", 10, 100, &[], false)
+            .unwrap_err()
+            .to_string()
+            .contains("changed since indexing"));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn best_match_rejects_ties_without_changing_ordinary_queries() {
+        let root = std::env::temp_dir().join(format!("arch-dev-best-match-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        fs::write(
+            root.join("owners.rs"),
+            "struct Alpha;\nstruct Beta;\nfn use_alpha(_: Alpha) {}\n",
+        )
+        .unwrap();
+        let map = root.join("map.json");
+        let out = root.join("index");
+        fs::write(&map, r#"{"schema_version":1,"features":[{"name":"alpha","aliases":["shared"],"links":[{"role":"ast","path":"owners.rs","symbol":"Alpha"}]},{"name":"beta","aliases":["shared"],"links":[{"role":"ast","path":"owners.rs","symbol":"Beta"}]}]}"#).unwrap();
+        index(&root, &map, &out).unwrap();
+        let best = |text, budget| {
+            query_with_options(
+                &root,
+                &out,
+                text,
+                QueryOptions {
+                    limit: 30,
+                    token_budget: budget,
+                    roles: &[],
+                    include_source: true,
+                    best_match: true,
+                },
+            )
+        };
+        assert!(best("shared", 200)
+            .unwrap_err()
+            .to_string()
+            .contains("ambiguous"));
+        let ordinary = query(&root, &out, "shared", 30, 200, &[], true).unwrap();
+        assert!(ordinary.contains("feature alpha") && ordinary.contains("feature beta"));
+        let unique = best("alpha", 200).unwrap();
+        assert!(unique.contains("feature alpha") && !unique.contains("feature beta"));
+        assert!(!unique.contains("truncated"));
+        assert_eq!(best("unknown_zqx", 200).unwrap(), "(no matches)");
+        assert_eq!(best("alpha", 1).unwrap().trim(), "...");
+        let mut nodes: Vec<DevNode> = read_jsonl(&out.join("nodes.jsonl")).unwrap();
+        nodes
+            .iter_mut()
+            .find(|node| node.name == "Alpha")
+            .unwrap()
+            .line = 3;
+        write_jsonl(&out.join("nodes.jsonl"), &nodes).unwrap();
+        assert!(best("alpha", 200)
+            .unwrap_err()
+            .to_string()
+            .contains("does not identify the declaration"));
+        index(&root, &map, &out).unwrap();
+        fs::write(
+            root.join("owners.rs"),
+            "struct Alpha;\nstruct Beta;\n// changed\n",
+        )
+        .unwrap();
+        assert!(best("alpha", 200)
+            .unwrap_err()
+            .to_string()
+            .contains("changed since indexing"));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn cached_symbols_keep_ambiguity_and_missing_role_checks() {
+        let root =
+            std::env::temp_dir().join(format!("arch-dev-cached-symbols-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("owners.rs"), "struct Alpha; struct Beta;\nimpl Alpha { fn shared() {} }\nimpl Beta { fn shared() {} }\n").unwrap();
+        let map_path = root.join("map.json");
+        let out = root.join("index");
+        let data = r#"{"schema_version":1,"features":[{"name":"alpha","links":[{"role":"ast","path":"owners.rs","symbol":"Alpha"},{"role":"parser","path":"owners.rs","symbol":"Alpha::shared"}]},{"name":"beta","links":[{"role":"backend","path":"owners.rs","symbol":"Beta::shared"}]}]}"#;
+        fs::write(&map_path, data).unwrap();
+        index(&root, &map_path, &out).unwrap();
+        assert_eq!(
+            query(&root, &out, "alpha", 20, 200, &["backend".into()], false).unwrap(),
+            "(no matches)"
+        );
+        assert!(query(&root, &out, "Beta::shared", 20, 200, &[], true)
+            .unwrap()
+            .contains("owners.rs:3"));
+        for (symbol, error) in [("shared", "ambiguous"), ("Absent", "was not found")] {
+            fs::write(&map_path, data.replace("Alpha::shared", symbol)).unwrap();
+            assert!(index(&root, &map_path, &out)
+                .unwrap_err()
+                .to_string()
+                .contains(error));
+        }
+        let _ = fs::remove_dir_all(root);
+    }
 
     #[test]
     fn bounded_output_marks_omissions_without_splitting_rows() {
@@ -599,6 +1228,68 @@ mod tests {
         let out = std::env::temp_dir().join(format!("arch-dev-graph-test-{}", std::process::id()));
         let stats = index(root, &root.join("doc/codegraph_feature_map.json"), &out).unwrap();
         assert!(stats.features >= 8);
+        let map: FeatureMap =
+            serde_json::from_slice(&fs::read(root.join("doc/codegraph_feature_map.json")).unwrap())
+                .unwrap();
+        for feature in &map.features {
+            for variant in &feature.covers {
+                let result = query(root, &out, variant, 20, 200, &[], true).unwrap();
+                assert_eq!(
+                    result.lines().next(),
+                    Some(format!("feature {}", feature.name).as_str()),
+                    "{variant}: {result}"
+                );
+                assert!(result.contains("[curated] |"), "{variant}: {result}");
+                assert!(result.len() < 800, "{variant}: {result}");
+            }
+        }
+        for feature in ["counter", "register-file"] {
+            let question = format!(
+                "For ARCH {feature} declarations, locate the AST declaration type, parser function and SystemVerilog emitter."
+            );
+            let result = query(root, &out, &question, 20, 200, &[], true).unwrap();
+            let roles: Vec<_> = result
+                .lines()
+                .skip(1)
+                .take(3)
+                .filter_map(|line| line.split_whitespace().next())
+                .collect();
+            assert_eq!(roles, ["ast", "parser", "backend"], "{result}");
+        }
+        let arbiter_question = "For ARCH round-robin arbitration, identify the AST type, parser function, and SystemVerilog backend function with their source paths.";
+        for symbol in ["emit_fifo_sync_body", "emit_arbiter_round_robin"] {
+            let result = query(root, &out, symbol, 2, 200, &["backend".into()], true).unwrap();
+            assert!(
+                result
+                    .lines()
+                    .nth(1)
+                    .unwrap()
+                    .contains(&format!(" {symbol} [curated] |")),
+                "{result}"
+            );
+        }
+        for (include_source, budget) in [(false, 100), (true, 200)] {
+            let result = query(
+                root,
+                &out,
+                arbiter_question,
+                20,
+                budget,
+                &[],
+                include_source,
+            )
+            .unwrap();
+            let first_roles: Vec<_> = result.lines().take(4).collect();
+            assert_eq!(first_roles[0], "feature arbiter", "{result}");
+            for (line, symbol) in first_roles[1..].iter().zip([
+                "ArbiterDecl",
+                "parse_arbiter",
+                "emit_arbiter_round_robin",
+            ]) {
+                assert!(line.contains(symbol), "{result}");
+            }
+            assert_eq!(first_roles.len(), 4, "{result}");
+        }
         let result = query(root, &out, "pipe_reg declaration", 30, 600, &[], false).unwrap();
         assert!(result.contains("emit_pipe_reg"));
         assert!(result.contains("pipe_reg_test.arch"));
@@ -643,8 +1334,8 @@ mod tests {
         assert!(tight.ends_with("(truncated)"));
         assert!(tight.len() + 1 <= 400);
         for unsupported in [
-            "For ARCH ram, identify its AST type, parser owner, SystemVerilog emitter, and shipped fixture with source paths.",
-            "ram output-port reset AST parser backend fixture",
+            "For ARCH missing_construct_zz, identify its AST type, parser owner, SystemVerilog emitter, and shipped fixture with source paths.",
+            "missing_construct_zz AST parser backend fixture",
             "AST parser backend fixture src/parser.rs src/ast.rs",
             "pipelines parser",
         ] {
@@ -689,6 +1380,404 @@ mod tests {
             .to_string()
             .contains("generator changed"));
         let _ = fs::remove_dir_all(out);
+    }
+
+    #[test]
+    fn consumed_ownership_questions_and_paraphrases_return_exact_role_owners() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let out =
+            std::env::temp_dir().join(format!("arch-dev-ownership-queries-{}", std::process::id()));
+        let stats = index(root, &root.join("doc/codegraph_feature_map.json"), &out).unwrap();
+        assert_eq!(stats.features, 73);
+        let roles = ["ast".into(), "parser".into(), "backend".into()];
+        let cases = [
+            (
+                "module",
+                [
+                    "Trace an ARCH module declaration through its AST, parser, and SystemVerilog generation. Identify the declaration node, parser routine, and top-level emitter, citing one source location for each role.",
+                    "Locate the ARCH module AST, parser and SystemVerilog backend owners.",
+                ],
+                "module",
+                [
+                    ("ast", "src/ast.rs", "ModuleDecl"),
+                    ("parser", "src/parser.rs", "parse_module"),
+                    ("backend", "src/codegen/module.rs", "emit_module"),
+                ],
+            ),
+            (
+                "parameter",
+                [
+                    "Where are ARCH `param` and `local param` declarations represented and parsed, and which SystemVerilog codegen routine renders them as parameter declarations? Cite the AST, parser, and backend owner for each role.",
+                    "Locate the local parameter AST, parser and SystemVerilog emitter.",
+                ],
+                "parameters and local parameters",
+                [
+                    ("ast", "src/ast.rs", "ParamDecl"),
+                    ("parser", "src/parser.rs", "parse_param_decl"),
+                    ("backend", "src/codegen/mod.rs", "emit_param_decl"),
+                ],
+            ),
+            (
+                "conditional generate",
+                [
+                    "Trace a conditional generate block in an ARCH module from its AST representation and parser routine to the SystemVerilog codegen routine that handles generate declarations. Cite one source location for each role.",
+                    "Locate the ARCH generate if AST, parser and SystemVerilog backend owners.",
+                ],
+                "conditional generate",
+                [
+                    ("ast", "src/ast.rs", "GenerateDecl"),
+                    ("parser", "src/parser.rs", "parse_generate_if"),
+                    ("backend", "src/codegen/mod.rs", "emit_generate"),
+                ],
+            ),
+            (
+                "assertion and coverage",
+                [
+                    "Trace module-level assertion, cover, and assume declarations from their AST representation and parser to the SystemVerilog Assertions emission routine. Identify and cite the owner for each role.",
+                    "Locate the assertion and coverage AST, parser and SystemVerilog backend owners.",
+                ],
+                "assertion and coverage",
+                [
+                    ("ast", "src/ast.rs", "AssertDecl"),
+                    ("parser", "src/parser.rs", "parse_assert_decl"),
+                    ("backend", "src/codegen/mod.rs", "emit_assert_sva"),
+                ],
+            ),
+        ];
+
+        for (case, queries, expected_feature, expected_roles) in cases {
+            for question in queries {
+                let result = query_with_options(
+                    root,
+                    &out,
+                    question,
+                    QueryOptions {
+                        limit: 30,
+                        token_budget: 200,
+                        roles: &roles,
+                        include_source: true,
+                        best_match: true,
+                    },
+                )
+                .unwrap_or_else(|error| panic!("{case}: {error}"));
+                let mut lines = result.lines();
+                assert_eq!(
+                    lines.next(),
+                    Some(format!("feature {expected_feature}").as_str()),
+                    "{case}: {question}\n{result}"
+                );
+                for (role, path, symbol) in expected_roles {
+                    let line = lines.next().unwrap_or_else(|| panic!("{case}: {result}"));
+                    let terminal_symbol = symbol.rsplit("::").next().unwrap();
+                    assert!(
+                        line.starts_with(&format!("  {role} {path}:"))
+                            && line
+                                .split_whitespace()
+                                .nth(2)
+                                .and_then(|symbol| symbol.rsplit("::").next())
+                                == Some(terminal_symbol),
+                        "{case}: {question}\n{result}"
+                    );
+                }
+                assert!(lines.next().is_none(), "{case}: {result}");
+            }
+        }
+        let _ = fs::remove_dir_all(out);
+    }
+
+    #[test]
+    fn credit_scopes_preserve_exclusions_and_reject_compound_requests() {
+        for (question, expected) in [
+            (
+                "credit channel sender state rather than receiver FIFO",
+                "credit channel sender state",
+            ),
+            (
+                "receiver-side credit state instead of sender state",
+                "credit channel receiver state",
+            ),
+            (
+                "credit channel sender assertions",
+                "credit channel protocol assertions",
+            ),
+            ("emit_credit_channel_state", "credit channel sender state"),
+            (
+                "emit_credit_channel_receiver_state",
+                "credit channel receiver state",
+            ),
+            (
+                "emit_credit_channel_asserts",
+                "credit channel protocol assertions",
+            ),
+        ] {
+            assert_eq!(
+                credit_query_scope(question).unwrap(),
+                Some(expected),
+                "{question}"
+            );
+        }
+        for question in [
+            "credit channel sender and receiver state",
+            "credit channel receiver state and sender state",
+            "credit channel sender state and protocol assertions",
+            "credit channel sender state rather than receiver FIFO. Also receiver state.",
+            "credit channel sender state rather than receiver FIFO; also receiver state",
+            "credit channel sender state rather than receiver FIFO, then receiver state",
+            "credit channel sender state rather than receiver FIFO and protocol assertions",
+            "credit channel state excluding sender",
+            "credit channel not receiver state",
+            "credit channel sender FIFO",
+            "credit channel no sender state",
+            "credit channel never receiver state",
+            "credit channel other than sender state",
+            "credit channel sender state and handshake channel owners",
+            "credit channel sender state. Also clock-domain owners",
+            "credit channel assertions and transaction methods",
+            "credit channel receiver state and TLM methods",
+        ] {
+            assert!(credit_query_scope(question).is_err(), "{question}");
+        }
+        assert_eq!(credit_query_scope("credit channel owners").unwrap(), None);
+        assert_eq!(credit_query_scope("credit channel sender").unwrap(), None);
+        assert_eq!(credit_query_scope("credit channel receiver").unwrap(), None);
+        assert_eq!(credit_query_scope("module assertions").unwrap(), None);
+    }
+
+    #[test]
+    fn every_generate_variant_alias_combination_requires_disambiguation() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let map: FeatureMap =
+            serde_json::from_slice(&fs::read(root.join("doc/codegraph_feature_map.json")).unwrap())
+                .unwrap();
+        let names = |variant: &str| {
+            let feature = map
+                .features
+                .iter()
+                .find(|feature| feature.covers.iter().any(|covered| covered == variant))
+                .unwrap();
+            std::iter::once(feature.name.as_str())
+                .chain(feature.aliases.iter().map(String::as_str))
+                .chain(feature.covers.iter().map(String::as_str))
+                .collect::<Vec<_>>()
+        };
+        for conditional in names("GenerateDecl::If") {
+            for iterative in names("GenerateDecl::For") {
+                for connector in ["and", "or", "/"] {
+                    for (left, right) in [(conditional, iterative), (iterative, conditional)] {
+                        let query = format!("Locate {left} {connector} {right} owners.");
+                        assert!(requests_multiple_generate_variants(&query), "{query}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn generic_generate_is_ambiguous_and_bus_conditional_generation_routes_to_bus() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let out =
+            std::env::temp_dir().join(format!("arch-dev-generate-routing-{}", std::process::id()));
+        index(root, &root.join("doc/codegraph_feature_map.json"), &out).unwrap();
+        let all_roles = ["ast".into(), "parser".into(), "backend".into()];
+        let generic = query_with_options(
+            root,
+            &out,
+            "generate",
+            QueryOptions {
+                limit: 30,
+                token_budget: 200,
+                roles: &all_roles,
+                include_source: true,
+                best_match: true,
+            },
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            generic.contains("multiple ast owners") || generic.contains("multiple parser owners")
+        );
+
+        let default_query = query(root, &out, "generate", 30, 800, &all_roles, false).unwrap();
+        assert!(default_query.contains("feature generate"));
+
+        for phrase in [
+            "generate if and for",
+            "generate if or for",
+            "generate if/for",
+            "conditional and iterative generate",
+            "conditional or iterative generate",
+            "generate if or generate for",
+            "conditional generate and generate for",
+        ] {
+            let compound = query_with_options(
+                root,
+                &out,
+                &format!("Locate {phrase} AST parser backend owners."),
+                QueryOptions {
+                    limit: 30,
+                    token_budget: 200,
+                    roles: &all_roles,
+                    include_source: true,
+                    best_match: true,
+                },
+            )
+            .unwrap_err()
+            .to_string();
+            assert!(
+                compound.contains("multiple generate variants"),
+                "{phrase}: {compound}"
+            );
+        }
+
+        let ordinary_compound = query_with_options(
+            root,
+            &out,
+            "Locate generate if AST and parser owners for each role.",
+            QueryOptions {
+                limit: 30,
+                token_budget: 200,
+                roles: &all_roles,
+                include_source: true,
+                best_match: true,
+            },
+        )
+        .unwrap();
+        assert!(ordinary_compound.starts_with("feature conditional generate\n"));
+
+        let bus_roles = ["ast".into(), "parser".into()];
+        let bus = query_with_options(
+            root,
+            &out,
+            "Locate bus conditional generate AST parser backend owners.",
+            QueryOptions {
+                limit: 20,
+                token_budget: 200,
+                roles: &bus_roles,
+                include_source: true,
+                best_match: true,
+            },
+        )
+        .unwrap();
+        assert!(
+            bus.starts_with("feature bus conditional generation\n"),
+            "{bus}"
+        );
+        assert!(bus.contains("BusGenerateIf [curated]"), "{bus}");
+        assert!(bus.contains("parse_bus_generate_if [curated]"), "{bus}");
+        assert!(!bus.contains("feature conditional generate"), "{bus}");
+
+        let iterative = query_with_options(
+            root,
+            &out,
+            "Locate the ARCH generate for AST, parser and backend owners.",
+            QueryOptions {
+                limit: 30,
+                token_budget: 200,
+                roles: &all_roles,
+                include_source: true,
+                best_match: true,
+            },
+        )
+        .unwrap();
+        assert!(
+            iterative.starts_with("feature iterative generate\n"),
+            "{iterative}"
+        );
+        assert!(
+            iterative.contains("parse_generate_for [curated]"),
+            "{iterative}"
+        );
+        let _ = fs::remove_dir_all(out);
+    }
+
+    #[test]
+    fn all_feature_ast_parser_backend_links_are_audited_by_cardinality() {
+        fn status(feature: &Feature, role: &str) -> String {
+            let links: Vec<_> = feature
+                .links
+                .iter()
+                .filter(|link| link.role == role)
+                .collect();
+            match links.as_slice() {
+                [] => "missing".into(),
+                [link] if link.symbol.is_none() => "file-only".into(),
+                [_] => "one-symbol".into(),
+                _ => format!("multiple({})", links.len()),
+            }
+        }
+
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let map: FeatureMap =
+            serde_json::from_slice(&fs::read(root.join("doc/codegraph_feature_map.json")).unwrap())
+                .unwrap();
+        let variants = ast_variants(&fs::read_to_string(root.join("src/ast.rs")).unwrap()).unwrap();
+        let mut variant_total = 0;
+        eprintln!("AST enum inventory:");
+        for name in COVERED_ENUMS {
+            let count = variants[*name].len();
+            variant_total += count;
+            eprintln!("  {name}: {count}");
+        }
+        eprintln!(
+            "  total: {} enums, {variant_total} variants",
+            COVERED_ENUMS.len()
+        );
+        let mut categories = BTreeSet::new();
+        let mut category_counts = BTreeMap::<String, usize>::new();
+        let mut audited = 0;
+        let mut expected_rows = Vec::new();
+        for feature in &map.features {
+            let row = ["ast", "parser", "backend"].map(|role| status(feature, role));
+            expected_rows.push(format!(
+                "| {} | {} | {} | {} |",
+                feature.name, row[0], row[1], row[2]
+            ));
+            for category in &row {
+                categories.insert(category.clone());
+                *category_counts.entry(category.clone()).or_default() += 1;
+                audited += 1;
+            }
+            eprintln!(
+                "{}: ast={}, parser={}, backend={}",
+                feature.name, row[0], row[1], row[2]
+            );
+        }
+        let inventory =
+            fs::read_to_string(root.join("doc/codegraph_ownership_coverage.md")).unwrap();
+        let documented_rows: Vec<_> = inventory
+            .lines()
+            .filter(|line| line.starts_with("| "))
+            .skip(2)
+            .collect();
+        assert_eq!(documented_rows, expected_rows, "ownership inventory drift");
+        assert_eq!(audited, map.features.len() * 3);
+        assert!(categories.contains("missing"));
+        assert!(categories.contains("file-only"));
+        assert!(categories.contains("one-symbol"));
+        assert!(categories
+            .iter()
+            .any(|category| category.starts_with("multiple(")));
+        eprintln!("Role-link audit across {} features:", map.features.len());
+        for (category, count) in category_counts {
+            eprintln!("  {category}: {count}");
+        }
+        let by_name: BTreeMap<_, _> = map
+            .features
+            .iter()
+            .map(|feature| (feature.name.as_str(), feature))
+            .collect();
+        assert_eq!(status(by_name["module"], "backend"), "one-symbol");
+        assert_eq!(
+            status(by_name["parameters and local parameters"], "backend"),
+            "one-symbol"
+        );
+        assert_eq!(
+            status(by_name["assertion and coverage"], "backend"),
+            "one-symbol"
+        );
+        assert_eq!(status(by_name["bus"], "backend"), "file-only");
+        assert_eq!(status(by_name["module hooks"], "backend"), "missing");
+        assert_eq!(status(by_name["generate"], "parser"), "multiple(2)");
     }
 
     #[test]

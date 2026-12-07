@@ -171,7 +171,16 @@ stale source files or a changed generator; rebuild the user index with
 `arch graph index ... --clean`. The separate `.archdevgraph/` maps reviewed
 language features to Rust symbols, tests, the specification, skill, and MCP
 guidance. Its mappings are curated ownership links, not inferred call edges;
-`dev-query` validates indexed source fingerprints and accepts `--role` filters.
+`dev-query` validates indexed source fingerprints and accepts `--role` filters
+and `--best-match` (return only the uniquely highest-ranked feature, rejecting
+a top-rank tie).
+The bundled map tracks every variant in the core declaration, statement,
+thread, type, expression, and operator AST inventories; CI rejects unmapped
+new variants. See [developer graph coverage](doc/codegraph_feature_coverage.md)
+for the exact boundary and ownership limitations.
+Hosts can opt into [compiler context preflight](doc/compiler_context_preflight.md)
+to retrieve verified owner evidence before invoking an agent; known-file reads
+bypass graph, and incomplete evidence explicitly requests targeted search.
 For text responses, `context` and `dev-query` accept `--include-source` to
 append a short, freshness-checked source line. Context hits for imports and
 instances also show the indexed target declaration.
