@@ -98,6 +98,17 @@ pub struct SimCodegen<'a> {
     /// float-op dispatch in `pipeline_sim_expr` (RefCell because the
     /// pipeline emitter methods take `&self`).
     pipeline_float_names: std::cell::RefCell<HashMap<String, FpFmt>>,
+    /// Single-dimension `Vec<scalar, N>` **input** ports of the pipeline
+    /// currently being emitted: name → (element C++ type, element bits,
+    /// element count). Populated at `gen_pipeline` entry; drives array-port
+    /// member emission and element-access lowering of `v[i]` in
+    /// `pipeline_sim_expr`/`pipeline_sim_expr_width` so a vector input port
+    /// is read as an element array rather than a scalar bit-select
+    /// (arch-com#1194). RefCell because the pipeline emitter methods take
+    /// `&self`. Scope is deliberately narrow: scalar element types ≤64b;
+    /// nested `Vec`, struct/named elements, wide (>64b) elements, and output
+    /// Vec ports are left on the legacy scalar path.
+    pipeline_vec_ports: std::cell::RefCell<HashMap<String, (String, u32, u64)>>,
 }
 
 /// Maps byte offsets in the concatenated source (as produced by
