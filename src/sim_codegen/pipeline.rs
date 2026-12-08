@@ -221,12 +221,20 @@ impl<'a> SimCodegen<'a> {
                 widths.insert(format!("{}_fsm_state", prefix), 32);
             }
         }
-        // Add port widths
-        for pt in &p.ports {
-            widths.insert(
-                pt.name.name.clone(),
-                pipeline_scalar_bits(&pt.ty, &p.common.params),
-            );
+        // Add port widths. A `Vec<scalar, N>` input port is registered at its
+        // packed total (`elem_bits * N`) so the shared `cpp_expr` width
+        // inference recovers the element width as total/count; all other
+        // ports keep the scalar width (0 for aggregates). arch-com#1194.
+        {
+            let vp = self.pipeline_vec_ports.borrow();
+            for pt in &p.ports {
+                let bits = if let Some((_, elem_bits, count)) = vp.get(&pt.name.name) {
+                    (*elem_bits as u64 * *count) as u32
+                } else {
+                    pipeline_scalar_bits(&pt.ty, &p.common.params)
+                };
+                widths.insert(pt.name.name.clone(), bits);
+            }
         }
 
         // ── Collect implicit wires (comb-block LHS targets + inst output
@@ -504,7 +512,10 @@ impl<'a> SimCodegen<'a> {
             let mut body = String::new();
             for pt in &p.ports {
                 if vp.contains_key(&pt.name.name) {
-                    body.push_str(&format!(" memset({n}, 0, sizeof({n}));", n = pt.name.name));
+                    body.push_str(&format!(
+                        " memset({n}, 0, sizeof({n})); memset(_{n}, 0, sizeof(_{n}));",
+                        n = pt.name.name
+                    ));
                 }
             }
             body
@@ -522,6 +533,18 @@ impl<'a> SimCodegen<'a> {
         }
         h.push_str("\nprivate:\n");
         h.push_str("  uint8_t _clk_prev;\n");
+        // Internal backing array for each Vec input port. Body reads resolve
+        // to `_name[i]` (via `resolve_name`'s port∩vec branch); `eval_comb`
+        // refreshes it from the public `name[]` array each pass. Mirrors the
+        // module emitter (arch-com#1194).
+        {
+            let vp = self.pipeline_vec_ports.borrow();
+            for pt in &p.ports {
+                if let Some((elem_cpp, _bits, count)) = vp.get(&pt.name.name) {
+                    h.push_str(&format!("  {elem_cpp} _{}[{count}];\n", pt.name.name));
+                }
+            }
+        }
         for sr in &all_regs {
             if !sr.is_let {
                 h.push_str(&format!("  {} _{};\n", sr.ty, sr.prefixed));
@@ -880,6 +903,20 @@ impl<'a> SimCodegen<'a> {
 
         // eval_comb()
         cpp.push_str(&format!("void {class}::eval_comb() {{\n"));
+        // Public → internal bridge for Vec input ports: refresh `_name[]` from
+        // the testbench-facing `name[]` array before any body read. Runs at
+        // the top of eval_comb, which precedes eval_posedge in eval()
+        // (arch-com#1194).
+        {
+            let vp = self.pipeline_vec_ports.borrow();
+            for pt in &p.ports {
+                if let Some((_elem_cpp, _bits, count)) = vp.get(&pt.name.name) {
+                    for i in 0..*count {
+                        cpp.push_str(&format!("  _{n}[{i}] = {n}[{i}];\n", n = pt.name.name));
+                    }
+                }
+            }
+        }
         for (si, stage) in p.stages.iter().enumerate() {
             let prefix = &stage_prefixes[si];
             for item in &stage.body {
@@ -2023,6 +2060,18 @@ impl<'a> SimCodegen<'a> {
         let empty = HashSet::new();
         let empty_rl: HashMap<String, ResetLevel> = HashMap::new();
         let empty_fn: HashMap<String, FpFmt> = HashMap::new();
+        // Vec<scalar, N> input ports (arch-com#1194): expose them to the
+        // shared `cpp_expr` catch-all so any expression containing `v[i]`
+        // (part-selects, call arguments, concat, …) lowers to element access
+        // with the always-on runtime bounds check, not a scalar bit-select.
+        let vec_port_names: HashSet<String> =
+            self.pipeline_vec_ports.borrow().keys().cloned().collect();
+        let vec_port_sizes: HashMap<String, u64> = self
+            .pipeline_vec_ports
+            .borrow()
+            .iter()
+            .map(|(k, (_, _, c))| (k.clone(), *c))
+            .collect();
         let ctx = Ctx {
             reg_names: rn,
             port_names: pn,
@@ -2038,9 +2087,9 @@ impl<'a> SimCodegen<'a> {
             enum_map: em,
             bus_ports: &empty,
             reset_levels: &empty_rl,
-            vec_names: None,
+            vec_names: Some(&vec_port_names),
             vec_2d_names: None,
-            vec_sizes: None,
+            vec_sizes: Some(&vec_port_sizes),
             fsm_vec_port_regs: None,
             ident_subst: None,
             loop_var_subst: None,
@@ -2259,26 +2308,14 @@ impl<'a> SimCodegen<'a> {
                 }
             }
             ExprKind::Index(base, idx) => {
-                // Vec input port: index is element access `name[i]`, not a
-                // scalar bit-select (arch-com#1194). Resolve the element
-                // width before recursing (dropping the RefCell borrow first,
-                // since the recursive call re-borrows it).
+                // Scalar bit-select. Vec input-port element access is handled
+                // by the shared `cpp_expr` path (via `ctx.vec_names`), which
+                // also emits the runtime bounds check — so route a Vec-port
+                // index there instead of bit-selecting on the C array
+                // (arch-com#1194).
                 if let ExprKind::Ident(bn) = &base.kind {
-                    let elem_bits = self
-                        .pipeline_vec_ports
-                        .borrow()
-                        .get(bn)
-                        .map(|(_, bits, _)| *bits);
-                    if let Some(elem_bits) = elem_bits {
-                        let i = self.pipeline_sim_expr(
-                            idx, prefix, si, sn, sp, srn, pn, rn, ln, w, em, params,
-                        );
-                        let mask = if elem_bits < 64 {
-                            format!(" & 0x{:X}ULL", (1u64 << elem_bits) - 1)
-                        } else {
-                            String::new()
-                        };
-                        return format!("({bn}[{i}]){mask}");
+                    if self.pipeline_vec_ports.borrow().contains_key(bn) {
+                        return cpp_expr(expr, &ctx);
                     }
                 }
                 let b = self
