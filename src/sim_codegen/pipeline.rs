@@ -2308,14 +2308,25 @@ impl<'a> SimCodegen<'a> {
                 }
             }
             ExprKind::Index(base, idx) => {
-                // Scalar bit-select. Vec input-port element access is handled
-                // by the shared `cpp_expr` path (via `ctx.vec_names`), which
-                // also emits the runtime bounds check — so route a Vec-port
-                // index there instead of bit-selecting on the C array
-                // (arch-com#1194).
+                // Vec input-port element access `v[i]` → `_v[i]` (the internal
+                // backing array), with the always-on runtime bounds check for
+                // a non-constant index. The index is lowered by
+                // `pipeline_sim_expr` (not `cpp_expr`) so a stage reg/let index
+                // keeps its `_<stage>_` prefix (arch-com#1194). `ctx.vec_names`
+                // still handles a `v[i]` nested inside a catch-all expression
+                // (part-select, concat) with a constant or port index.
                 if let ExprKind::Ident(bn) = &base.kind {
-                    if self.pipeline_vec_ports.borrow().contains_key(bn) {
-                        return cpp_expr(expr, &ctx);
+                    let count = self.pipeline_vec_ports.borrow().get(bn).map(|(_, _, c)| *c);
+                    if let Some(count) = count {
+                        let i = self.pipeline_sim_expr(
+                            idx, prefix, si, sn, sp, srn, pn, rn, ln, w, em, params,
+                        );
+                        let idx_is_const = matches!(&idx.kind, ExprKind::Literal(_));
+                        if idx_is_const {
+                            return format!("_{bn}[{i}]");
+                        } else {
+                            return format!("(_ARCH_BCHK(({i}), {count}, \"{bn}\"), _{bn}[{i}])");
+                        }
                     }
                 }
                 let b = self
