@@ -45117,3 +45117,39 @@ end module TFall
         "uncovered reset block must use negedge clk:\n{sv}"
     );
 }
+
+/// #1104's own reproducer form: a `generate_for` emitting one `seq` block per
+/// element. After unrolling each block writes a literal index, so the
+/// per-element reset split must apply (the hand-written-block tests above don't
+/// exercise the unroll path). Literal `Vec` size → eligible.
+#[test]
+fn test_generate_for_per_element_reset_split_1104() {
+    let src = r#"
+module TGenFor
+  param N: const = 4;
+  port clk: in Clock<Sys>;
+  port rst: in Reset<Sync, High>;
+  port d: in Vec<UInt<8>, 4>;
+  port q: out Vec<UInt<8>, 4>;
+  reg v: Vec<UInt<8>, 4> reset rst => 0;
+  generate_for i in 0..N-1
+    seq on clk rising
+      v[i] <= d[i];
+    end seq
+  end generate_for
+  let q = v;
+end module TGenFor
+"#;
+    let sv = compile_to_sv(src);
+    assert!(
+        !sv.contains("__ri0"),
+        "generate_for-unrolled per-element writes must split (no whole-vector loop):\n{sv}"
+    );
+    for i in 0..4 {
+        assert_eq!(
+            sv.matches(&format!("v[{i}] <= 0;")).count(),
+            1,
+            "element {i} reset exactly once:\n{sv}"
+        );
+    }
+}
