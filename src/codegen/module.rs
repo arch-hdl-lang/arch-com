@@ -6,6 +6,17 @@
 
 use super::*;
 
+/// #1104: per-reg metadata for the per-element reset split of a 1-D Vec reg
+/// written per-element across multiple seq blocks. `clk_name`/`clk_edge` are
+/// the clock and edge shared by the blocks that write the reg, used for the
+/// uncovered-element reset-only `always_ff`.
+struct SplitReset {
+    size: u32,
+    covered: std::collections::BTreeSet<u32>,
+    clk_name: String,
+    clk_edge: &'static str,
+}
+
 impl<'a> Codegen<'a> {
     pub(crate) fn emit_module(&mut self, m: &ModuleDecl) {
         // Interface stubs loaded from `.archi` files have no body and
@@ -1604,7 +1615,7 @@ impl<'a> Codegen<'a> {
                     // data write (single driver, synthesizable). Uncovered
                     // elements are handled by emit_split_uncovered_resets.
                     let mut idxs = self
-                        .const_index_writes_to(&rb.stmts, name, &m.params)
+                        .const_index_writes_to(&rb.stmts, name)
                         .unwrap_or_default();
                     idxs.sort_unstable();
                     idxs.dedup();
@@ -1857,27 +1868,32 @@ impl<'a> Codegen<'a> {
     /// a whole-reg write, a dynamic / loop-iterator index, a field access, or
     /// a multi-dimensional index — in which case the reg must keep its
     /// whole-vector reset emission (byte-identical to pre-#1104).
-    fn const_index_writes_to(
-        &self,
-        stmts: &[Stmt],
-        name: &str,
-        params: &[ParamDecl],
-    ) -> Option<Vec<u32>> {
+    fn const_index_writes_to(&self, stmts: &[Stmt], name: &str) -> Option<Vec<u32>> {
         let mut out = Vec::new();
-        if self.walk_const_index_writes(stmts, name, params, &mut out) {
+        if Self::walk_const_index_writes(stmts, name, &mut out) {
             Some(out)
         } else {
             None
         }
     }
 
-    fn walk_const_index_writes(
-        &self,
-        stmts: &[Stmt],
-        name: &str,
-        params: &[ParamDecl],
-        out: &mut Vec<u32>,
-    ) -> bool {
+    /// Accept only a *param-free* non-negative integer literal. A param ref or
+    /// folded arithmetic (`N`, `N-1`, `2+2`) is rejected: the legacy
+    /// whole-vector reset emits the size/index symbolically (`__ri0 < N`), so a
+    /// later inst param override still covers every element — but a per-element
+    /// split hard-codes the indices, which would silently drop elements if the
+    /// param grew. Rejecting non-literals keeps those regs on the legacy path.
+    fn literal_u32(e: &Expr) -> Option<u32> {
+        match &e.kind {
+            ExprKind::Literal(LitKind::Dec(v))
+            | ExprKind::Literal(LitKind::Hex(v))
+            | ExprKind::Literal(LitKind::Bin(v)) => u32::try_from(*v).ok(),
+            ExprKind::Literal(LitKind::Sized(_, v)) => u32::try_from(*v).ok(),
+            _ => None,
+        }
+    }
+
+    fn walk_const_index_writes(stmts: &[Stmt], name: &str, out: &mut Vec<u32>) -> bool {
         for stmt in stmts {
             match stmt {
                 Stmt::Assign(a) => {
@@ -1885,9 +1901,10 @@ impl<'a> Codegen<'a> {
                         match &a.target.kind {
                             ExprKind::Index(base, idx) if matches!(&base.kind, ExprKind::Ident(n) if n == name) =>
                             {
-                                match self.eval_const_u32(idx, params) {
+                                match Self::literal_u32(idx) {
                                     Some(k) => out.push(k),
-                                    // Dynamic / loop-iterator index: not splittable.
+                                    // Dynamic / loop-iterator / param-dependent
+                                    // index: not splittable.
                                     None => return false,
                                 }
                             }
@@ -1898,16 +1915,16 @@ impl<'a> Codegen<'a> {
                     }
                 }
                 Stmt::IfElse(ie) => {
-                    if !self.walk_const_index_writes(&ie.then_stmts, name, params, out) {
+                    if !Self::walk_const_index_writes(&ie.then_stmts, name, out) {
                         return false;
                     }
-                    if !self.walk_const_index_writes(&ie.else_stmts, name, params, out) {
+                    if !Self::walk_const_index_writes(&ie.else_stmts, name, out) {
                         return false;
                     }
                 }
                 Stmt::Match(mm) => {
                     for arm in &mm.arms {
-                        if !self.walk_const_index_writes(&arm.body, name, params, out) {
+                        if !Self::walk_const_index_writes(&arm.body, name, out) {
                             return false;
                         }
                     }
@@ -1923,12 +1940,12 @@ impl<'a> Codegen<'a> {
                     }
                 }
                 Stmt::Init(ib) => {
-                    if !self.walk_const_index_writes(&ib.body, name, params, out) {
+                    if !Self::walk_const_index_writes(&ib.body, name, out) {
                         return false;
                     }
                 }
                 Stmt::DoUntil { body, .. } => {
-                    if !self.walk_const_index_writes(body, name, params, out) {
+                    if !Self::walk_const_index_writes(body, name, out) {
                         return false;
                     }
                 }
@@ -1945,18 +1962,19 @@ impl<'a> Codegen<'a> {
     /// it and Verilator tolerates it (every path writes the same value) but
     /// real synthesis (yosys) rejects every bit as having conflicting drivers.
     ///
-    /// Returns, per eligible reg name, `(size, covered_indices)` where
-    /// `covered_indices` is the union of element indices written by any block.
-    /// Only regs that pass the full fence appear; every other reg keeps
-    /// byte-identical whole-vector reset emission. A reg whose writes are not
-    /// all clean constant-index paths, or that is written in a single block,
-    /// or whose `Vec` size is not a codegen constant, is excluded.
+    /// Returns, per eligible reg name, the size, the covered element indices
+    /// (union written by any block), and the clock name + edge to use for the
+    /// uncovered-element reset block. Only regs that pass the full fence appear;
+    /// every other reg keeps byte-identical whole-vector reset emission. A reg
+    /// is excluded when: its `Vec` size is not a param-free literal; it is 2-D;
+    /// any write is not a clean literal-index path; it is written in a single
+    /// block; or the blocks writing it disagree on clock or edge.
     fn split_reset_vec_regs(
         &self,
         m: &ModuleDecl,
-    ) -> std::collections::BTreeMap<String, (u32, std::collections::BTreeSet<u32>)> {
+    ) -> std::collections::BTreeMap<String, SplitReset> {
         use std::collections::{BTreeMap, BTreeSet};
-        // Candidate reset-bearing, 1-D, constant-size Vec regs.
+        // Candidate reset-bearing, 1-D, param-free-literal-size Vec regs.
         let mut size_of: BTreeMap<String, u32> = BTreeMap::new();
         for item in &m.body {
             if let ModuleBodyItem::RegDecl(r) = item {
@@ -1967,7 +1985,10 @@ impl<'a> Codegen<'a> {
                     if matches!(**elem, TypeExpr::Vec(..)) {
                         continue; // 1-D only in v1
                     }
-                    if let Some(n) = self.eval_const_u32(size_expr, &m.params) {
+                    // Param-free literal size only (see literal_u32): a
+                    // param-dependent size must keep the symbolic whole-vector
+                    // reset so an inst override still covers every element.
+                    if let Some(n) = Self::literal_u32(size_expr) {
                         if n > 0 {
                             size_of.insert(r.name.name.clone(), n);
                         }
@@ -1975,7 +1996,7 @@ impl<'a> Codegen<'a> {
                 }
             }
         }
-        let mut result: BTreeMap<String, (u32, BTreeSet<u32>)> = BTreeMap::new();
+        let mut result: BTreeMap<String, SplitReset> = BTreeMap::new();
         if size_of.is_empty() {
             return result;
         }
@@ -1983,15 +2004,31 @@ impl<'a> Codegen<'a> {
             let mut blocks_writing = 0u32;
             let mut covered: BTreeSet<u32> = BTreeSet::new();
             let mut eligible = true;
+            // Clock/edge agreement across the blocks that write this reg — the
+            // uncovered-reset block must use that exact clock + edge, and a reg
+            // split across disagreeing clocks is not a safe split at all.
+            let mut clk: Option<(String, &'static str)> = None;
             for item in &m.body {
                 let ModuleBodyItem::RegBlock(rb) = item else {
                     continue;
                 };
-                match self.const_index_writes_to(&rb.stmts, name, &m.params) {
+                match self.const_index_writes_to(&rb.stmts, name) {
                     Some(idxs) => {
                         if !idxs.is_empty() {
                             blocks_writing += 1;
                             covered.extend(idxs);
+                            let edge = match rb.clock_edge {
+                                ClockEdge::Rising => "posedge",
+                                ClockEdge::Falling => "negedge",
+                            };
+                            match &clk {
+                                None => clk = Some((rb.clock.name.clone(), edge)),
+                                Some((c, e)) if *c == rb.clock.name && *e == edge => {}
+                                Some(_) => {
+                                    eligible = false;
+                                    break;
+                                }
+                            }
                         }
                     }
                     None => {
@@ -2001,7 +2038,17 @@ impl<'a> Codegen<'a> {
                 }
             }
             if eligible && blocks_writing >= 2 {
-                result.insert(name.clone(), (*size, covered));
+                if let Some((clk_name, clk_edge)) = clk {
+                    result.insert(
+                        name.clone(),
+                        SplitReset {
+                            size: *size,
+                            covered,
+                            clk_name,
+                            clk_edge,
+                        },
+                    );
+                }
             }
         }
         result
@@ -2024,16 +2071,23 @@ impl<'a> Codegen<'a> {
             idx: u32,
             init: String,
         }
-        // Group by (reset_signal, is_async, is_low) → one always_ff per group.
-        let mut groups: BTreeMap<(String, bool, bool), Vec<Uncov>> = BTreeMap::new();
+        // Group by (clk_name, clk_edge, reset_signal, is_async, is_low) → one
+        // always_ff per group. The clock + edge come from the blocks that write
+        // the reg (carried in SplitReset), NOT a module-wide guess — a
+        // falling-edge or multi-clock module must reset the uncovered elements
+        // on the same edge the covered ones use.
+        let mut groups: BTreeMap<(String, &'static str, String, bool, bool), Vec<Uncov>> =
+            BTreeMap::new();
         for item in &m.body {
             let ModuleBodyItem::RegDecl(r) = item else {
                 continue;
             };
-            let Some((size, covered)) = split.get(&r.name.name) else {
+            let Some(info) = split.get(&r.name.name) else {
                 continue;
             };
-            let uncovered: Vec<u32> = (0..*size).filter(|i| !covered.contains(i)).collect();
+            let uncovered: Vec<u32> = (0..info.size)
+                .filter(|i| !info.covered.contains(i))
+                .collect();
             if uncovered.is_empty() {
                 continue;
             }
@@ -2044,7 +2098,13 @@ impl<'a> Codegen<'a> {
                 self.emit_expr_str(Self::reset_value_expr(&r.reset).expect("non-None reset"));
             for idx in uncovered {
                 groups
-                    .entry((signal.clone(), is_async, is_low))
+                    .entry((
+                        info.clk_name.clone(),
+                        info.clk_edge,
+                        signal.clone(),
+                        is_async,
+                        is_low,
+                    ))
                     .or_default()
                     .push(Uncov {
                         name: r.name.name.clone(),
@@ -2056,23 +2116,7 @@ impl<'a> Codegen<'a> {
         if groups.is_empty() {
             return;
         }
-        let rb_clock: Option<&Ident> = m.body.iter().find_map(|i| {
-            if let ModuleBodyItem::RegBlock(rb) = i {
-                Some(&rb.clock)
-            } else {
-                None
-            }
-        });
-        let port_clock = m
-            .ports
-            .iter()
-            .find(|p| matches!(&p.ty, TypeExpr::Clock(_)))
-            .map(|p| &p.name);
-        let Some(clock_ident) = rb_clock.or(port_clock) else {
-            return;
-        };
-        let clk_name = clock_ident.name.clone();
-        for ((signal, is_async, is_low), items) in &groups {
+        for ((clk_name, clk_edge, signal, is_async, is_low), items) in &groups {
             let rst_cond = if *is_low {
                 format!("(!{})", signal)
             } else {
@@ -2081,11 +2125,11 @@ impl<'a> Codegen<'a> {
             if *is_async {
                 let rst_edge = if *is_low { "negedge" } else { "posedge" };
                 self.line(&format!(
-                    "always_ff @(posedge {} or {} {}) begin",
-                    clk_name, rst_edge, signal
+                    "always_ff @({} {} or {} {}) begin",
+                    clk_edge, clk_name, rst_edge, signal
                 ));
             } else {
-                self.line(&format!("always_ff @(posedge {}) begin", clk_name));
+                self.line(&format!("always_ff @({} {}) begin", clk_edge, clk_name));
             }
             self.indent += 1;
             self.line(&format!("if ({}) begin", rst_cond));

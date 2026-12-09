@@ -45050,3 +45050,70 @@ end module TOne
         "single-block Vec reg keeps the whole-vector reset loop:\n{sv}"
     );
 }
+
+/// #1104 fence: a reset-bearing Vec reg whose SIZE is a param (not a literal)
+/// must keep the symbolic whole-vector reset loop even when written per-element
+/// across multiple blocks — a per-element split would hard-code indices and
+/// silently drop elements under an inst param override (N=4 default → 8).
+#[test]
+fn test_param_sized_vec_reset_not_split_1104() {
+    let src = r#"
+module TParam
+  param N: const = 4;
+  port clk: in Clock<Sys>;
+  port rst: in Reset<Sync, High>;
+  port d: in Vec<UInt<8>, N>;
+  port q: out Vec<UInt<8>, N>;
+  reg v: Vec<UInt<8>, N> reset rst => 0;
+  seq on clk rising
+    v[0] <= d[0];
+  end seq
+  seq on clk rising
+    v[1] <= d[1];
+  end seq
+  let q = v;
+end module TParam
+"#;
+    let sv = compile_to_sv(src);
+    assert!(
+        sv.contains("__ri0"),
+        "param-sized Vec keeps the symbolic whole-vector reset loop:\n{sv}"
+    );
+}
+
+/// #1104: the uncovered-element reset-only block must use the clock EDGE of the
+/// blocks that write the reg — a falling-edge module resets uncovered elements
+/// on `negedge`, not a hard-coded `posedge`.
+#[test]
+fn test_split_uncovered_reset_honors_falling_edge_1104() {
+    let src = r#"
+module TFall
+  port clk: in Clock<Sys>;
+  port rst: in Reset<Sync, High>;
+  port d: in Vec<UInt<8>, 4>;
+  port q: out Vec<UInt<8>, 4>;
+  reg v: Vec<UInt<8>, 4> reset rst => 0;
+  seq on clk falling
+    v[0] <= d[0];
+  end seq
+  seq on clk falling
+    v[1] <= d[1];
+  end seq
+  let q = v;
+end module TFall
+"#;
+    let sv = compile_to_sv(src);
+    // v[2] and v[3] are uncovered → reset-only always_ff, on negedge clk.
+    assert!(
+        sv.contains("v[2] <= 0;") && sv.contains("v[3] <= 0;"),
+        "uncovered elements 2,3 must be reset:\n{sv}"
+    );
+    assert!(
+        !sv.contains("always_ff @(posedge"),
+        "falling-edge module must not emit any posedge always_ff:\n{sv}"
+    );
+    assert!(
+        sv.contains("always_ff @(negedge clk)"),
+        "uncovered reset block must use negedge clk:\n{sv}"
+    );
+}
