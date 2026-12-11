@@ -38,6 +38,7 @@ impl<'a> SimCodegen<'a> {
             coverage_dat: None,
             source_map: None,
             pipeline_float_names: std::cell::RefCell::new(HashMap::new()),
+            pipeline_vec_ports: std::cell::RefCell::new(HashMap::new()),
         }
     }
 
