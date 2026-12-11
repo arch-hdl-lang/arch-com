@@ -2084,8 +2084,7 @@ impl<'a> SimCodegen<'a> {
         let wide_ports: HashSet<String> = pn
             .iter()
             .filter(|n| {
-                w.get(n.as_str()).copied().unwrap_or(0) > 64
-                    && !vec_port_names.contains(n.as_str())
+                w.get(n.as_str()).copied().unwrap_or(0) > 64 && !vec_port_names.contains(n.as_str())
             })
             .cloned()
             .collect();
