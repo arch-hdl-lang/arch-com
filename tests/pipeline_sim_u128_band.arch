@@ -1,0 +1,91 @@
+domain D
+  freq_mhz: 100
+end domain D
+// Regression for #1187: 65..=128-bit (`_arch_u128` carrier) values inside a
+// `pipeline` stage. Wide operands are built from narrow inputs (so everything
+// stays in the `_arch_u128` carrier, the band the issue is about) and each op
+// is registered, then a 32-bit slice is exposed for the testbench to check.
+//
+// Scope note: only the *width-truncating*, signedness-agnostic ops are covered
+// (concat, `+%`/`-%`/`*%`, `<<`, `~`, `.trunc`, `.zext`, `.sext`). The
+// *widening* `+`/`-`/`*` ops are intentionally left on the legacy lowering —
+// their extra high bit(s) are sign-dependent and `pipeline_sim_expr` carries no
+// signedness (a #952-class gap) — so they are not asserted here.
+//
+// Every expected value was cross-checked against the emitted SystemVerilog
+// under Verilator 5.048.
+pipeline PipeU128Band
+  port clk: in Clock<D>;
+  port rst: in Reset<Sync>;
+  port a: in UInt<64>;
+  port b: in UInt<32>;
+  port e: in UInt<64>;
+  port f: in UInt<32>;
+  port sh: in UInt<8>;
+  port x: in SInt<32>;
+  port y: in SInt<32>;
+  port o_concat: out UInt<32>;
+  port o_concat2: out UInt<32>;
+  port o_addw: out UInt<32>;
+  port o_subw: out UInt<32>;
+  port o_mulw: out UInt<32>;
+  port o_shl: out UInt<32>;
+  port o_not: out UInt<32>;
+  port o_neg: out UInt<32>;
+  port o_trunc: out UInt<32>;
+  port o_zext: out UInt<32>;
+  port o_saddw_hi: out UInt<32>;
+  port o_saddw_lo: out UInt<32>;
+  port o_c128: out UInt<32>;
+  port o_c127: out UInt<32>;
+  stage S0
+    let c: UInt<96> = {a, b};
+    let d: UInt<96> = {e, f};
+    let sc: SInt<96> = x.sext<96>();
+    let sd: SInt<96> = y.sext<96>();
+    reg r_concat: UInt<96> reset rst => 0;
+    reg r_concat2: UInt<128> reset rst => 0;
+    reg r_addw: UInt<96> reset rst => 0;
+    reg r_subw: UInt<96> reset rst => 0;
+    reg r_mulw: UInt<96> reset rst => 0;
+    reg r_shl: UInt<96> reset rst => 0;
+    reg r_not: UInt<96> reset rst => 0;
+    reg r_neg: UInt<96> reset rst => 0;
+    reg r_trunc: UInt<80> reset rst => 0;
+    reg r_zext: UInt<96> reset rst => 0;
+    reg r_saddw: SInt<96> reset rst => 0;
+    reg r_c128: UInt<128> reset rst => 0;
+    reg r_c127: UInt<127> reset rst => 0;
+    seq on clk rising
+      r_concat <= {a, b};
+      r_concat2 <= {c, f};
+      r_addw <= c +% d;
+      r_subw <= c -% d;
+      r_mulw <= c *% d;
+      r_shl <= c << sh;
+      r_not <= ~c;
+      r_neg <= -c;
+      r_trunc <= (c +% d).trunc<80>();
+      r_zext <= c.trunc<72>().zext<96>();
+      r_saddw <= sc +% sd;
+      r_c128 <= {a, e};
+      r_c127 <= {a.trunc<63>(), e};
+    end seq
+    comb
+      o_concat = r_concat[95:64];
+      o_concat2 = r_concat2[127:96];
+      o_addw = r_addw[95:64];
+      o_subw = r_subw[95:64];
+      o_mulw = r_mulw[95:64];
+      o_shl = r_shl[95:64];
+      o_not = r_not[95:64];
+      o_neg = r_neg[95:64];
+      o_trunc = r_trunc[79:48];
+      o_zext = r_zext[71:40];
+      o_saddw_hi = r_saddw[95:64];
+      o_saddw_lo = r_saddw[31:0];
+      o_c128 = r_c128[127:96];
+      o_c127 = r_c127[126:95];
+    end comb
+  end stage S0
+end pipeline PipeU128Band
