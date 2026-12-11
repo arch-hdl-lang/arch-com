@@ -1952,13 +1952,22 @@ impl<'a> SimCodegen<'a> {
         let empty = HashSet::new();
         let empty_rl: HashMap<String, ResetLevel> = HashMap::new();
         let empty_fn: HashMap<String, FpFmt> = HashMap::new();
+        // #1191: ports wider than 64 bits are carried as `VlWide<N>`. Mark them
+        // so any `cpp_expr` fallthrough bridges a 65..=128-bit port read into
+        // the `_arch_u128` carrier via `read_signal` (the top-level `Ident`
+        // arm below bridges directly for the same reason).
+        let wide_ports: HashSet<String> = pn
+            .iter()
+            .filter(|n| w.get(n.as_str()).copied().unwrap_or(0) > 64)
+            .cloned()
+            .collect();
         let ctx = Ctx {
             reg_names: rn,
             port_names: pn,
             let_names: ln,
             let_values: None,
             inst_names: &empty,
-            wide_names: &empty,
+            wide_names: &wide_ports,
             widths: w,
             signed_names: &empty,
             float_names: &empty_fn,
@@ -2006,6 +2015,16 @@ impl<'a> SimCodegen<'a> {
             }
             ExprKind::Ident(name) => {
                 if pn.contains(name) {
+                    // #1191: a 65..=128-bit input port is carried as
+                    // `VlWide<N>`; bridge it into the `_arch_u128` carrier band
+                    // on read, mirroring the module emitter's `read_signal`.
+                    // >128-bit ports keep the `VlWide` carrier (internal type
+                    // matches); <=64-bit ports read as the bare member.
+                    let bits = w.get(name.as_str()).copied().unwrap_or(0);
+                    if (65..=128).contains(&bits) {
+                        let words = wide_words(bits);
+                        return format!("_arch_vl_to_u128({name}._data, {words})");
+                    }
                     return name.clone();
                 }
                 if name == "valid_r" && !prefix.is_empty() {
