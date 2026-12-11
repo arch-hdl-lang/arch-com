@@ -1067,12 +1067,19 @@ static inline uint64_t _arch_repeat(uint64_t val, uint32_t n, uint32_t val_width
 /// wider than 64 bits (e.g. `{3{UInt<40>}}` -> UInt<120>) is not truncated to
 /// 64 bits. Only called when the *result* width is in 65..=128, so the running
 /// value never needs more than the u128 carrier (val_width <= 128).
+///
+/// The first accumulated element is assigned directly rather than shifted in:
+/// `result << val_width` is undefined behavior when `val_width == 128` (a shift
+/// by the full width of the type), which arises for a single replication
+/// (`{1{UInt<128>}}`, n == 1). Skipping the shift while `result` is still the
+/// zero seed makes that case well-defined and leaves every other case
+/// (val_width < 128, or later iterations) bit-identical to the shift-OR form.
 static inline _arch_u128 _arch_repeat_u128(_arch_u128 val, uint32_t n, uint32_t val_width) {
     _arch_u128 mask = (val_width >= 128) ? ~(_arch_u128)0
                                          : (((_arch_u128)1 << val_width) - 1);
     _arch_u128 result = 0;
     for (uint32_t i = 0; i < n; i++) {
-        result = (result << val_width) | (val & mask);
+        result = (i == 0) ? (val & mask) : ((result << val_width) | (val & mask));
     }
     return result;
 }

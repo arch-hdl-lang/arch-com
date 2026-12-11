@@ -6,6 +6,17 @@
 
 use super::*;
 
+/// #1104: per-reg metadata for the per-element reset split of a 1-D Vec reg
+/// written per-element across multiple seq blocks. `clk_name`/`clk_edge` are
+/// the clock and edge shared by the blocks that write the reg, used for the
+/// uncovered-element reset-only `always_ff`.
+struct SplitReset {
+    size: u32,
+    covered: std::collections::BTreeSet<u32>,
+    clk_name: String,
+    clk_edge: &'static str,
+}
+
 impl<'a> Codegen<'a> {
     pub(crate) fn emit_module(&mut self, m: &ModuleDecl) {
         // Interface stubs loaded from `.archi` files have no body and
@@ -1064,6 +1075,10 @@ impl<'a> Codegen<'a> {
         // (xdebugver, mhpmevent*, vendor/arch/impl IDs, etc.).
         self.emit_orphan_reset_regs(&m_clone);
 
+        // #1104: reset the elements of per-element-split Vec regs that no seq
+        // block writes, so every element is reset in exactly one process.
+        self.emit_split_uncovered_resets(&m_clone);
+
         // Emit guard-contract SVA: for each `reg ... guard <sig>`, prove that
         // whenever `<sig>` is high, the reg has been written at least once.
         // Uses a shadow `_<reg>_written` set on any seq-block commit (over-approx).
@@ -1437,6 +1452,11 @@ impl<'a> Codegen<'a> {
         let mut assigned = std::collections::BTreeSet::new();
         Self::collect_assigned_roots(&rb.stmts, &mut assigned);
 
+        // #1104: reset-bearing Vec regs written per-element at constant indices
+        // across multiple seq blocks are reset per-element (see
+        // split_reset_vec_regs); all other regs keep whole-vector reset.
+        let split_reset_regs = self.split_reset_vec_regs(m);
+
         // Look up reset info for each assigned register from its RegDecl
         let reg_decls: Vec<&RegDecl> = m
             .body
@@ -1588,7 +1608,21 @@ impl<'a> Codegen<'a> {
                         depth
                     })
                     .unwrap_or(0);
-                if vec_depth > 0 {
+                if split_reset_regs.contains_key(name) {
+                    // #1104: this reg is reset-per-element across multiple seq
+                    // blocks. Reset ONLY the constant indices THIS block writes,
+                    // so each element's reset sits in the same always_ff as its
+                    // data write (single driver, synthesizable). Uncovered
+                    // elements are handled by emit_split_uncovered_resets.
+                    let mut idxs = self
+                        .const_index_writes_to(&rb.stmts, name)
+                        .unwrap_or_default();
+                    idxs.sort_unstable();
+                    idxs.dedup();
+                    for i in idxs {
+                        self.line(&format!("{name}[{i}] <= {init};"));
+                    }
+                } else if vec_depth > 0 {
                     // Emit for-loop reset for unpacked arrays (icarus-compatible)
                     if let Some(ty) = reg_ty {
                         // Collect Vec dimensions
@@ -1827,6 +1861,289 @@ impl<'a> Codegen<'a> {
     /// <clk>` for some RegBlock in this module (preserves clock-domain
     /// grouping with the rest of the flops). If the module has no
     /// RegBlocks at all, fall back to the first `Clock`-typed input
+    /// Walk `stmts` and collect the constant element indices written to the
+    /// 1-D Vec reg `name`. Returns `Some(indices)` iff **every** assignment
+    /// whose LHS root is `name` targets exactly `name[<const>]` (a 1-D
+    /// constant-index path); returns `None` the moment any write to `name` is
+    /// a whole-reg write, a dynamic / loop-iterator index, a field access, or
+    /// a multi-dimensional index — in which case the reg must keep its
+    /// whole-vector reset emission (byte-identical to pre-#1104).
+    fn const_index_writes_to(&self, stmts: &[Stmt], name: &str) -> Option<Vec<u32>> {
+        let mut out = Vec::new();
+        if Self::walk_const_index_writes(stmts, name, &mut out) {
+            Some(out)
+        } else {
+            None
+        }
+    }
+
+    /// Accept only a *param-free* non-negative integer literal. A param ref or
+    /// folded arithmetic (`N`, `N-1`, `2+2`) is rejected: the legacy
+    /// whole-vector reset emits the size/index symbolically (`__ri0 < N`), so a
+    /// later inst param override still covers every element — but a per-element
+    /// split hard-codes the indices, which would silently drop elements if the
+    /// param grew. Rejecting non-literals keeps those regs on the legacy path.
+    fn literal_u32(e: &Expr) -> Option<u32> {
+        match &e.kind {
+            ExprKind::Literal(LitKind::Dec(v))
+            | ExprKind::Literal(LitKind::Hex(v))
+            | ExprKind::Literal(LitKind::Bin(v)) => u32::try_from(*v).ok(),
+            ExprKind::Literal(LitKind::Sized(_, v)) => u32::try_from(*v).ok(),
+            _ => None,
+        }
+    }
+
+    fn walk_const_index_writes(stmts: &[Stmt], name: &str, out: &mut Vec<u32>) -> bool {
+        for stmt in stmts {
+            match stmt {
+                Stmt::Assign(a) => {
+                    if Self::expr_root_name(&a.target) == name {
+                        match &a.target.kind {
+                            ExprKind::Index(base, idx) if matches!(&base.kind, ExprKind::Ident(n) if n == name) =>
+                            {
+                                match Self::literal_u32(idx) {
+                                    Some(k) => out.push(k),
+                                    // Dynamic / loop-iterator / param-dependent
+                                    // index: not splittable.
+                                    None => return false,
+                                }
+                            }
+                            // Whole-reg write, struct field, or nested/multi-dim
+                            // index — keep whole-vector reset.
+                            _ => return false,
+                        }
+                    }
+                }
+                Stmt::IfElse(ie) => {
+                    if !Self::walk_const_index_writes(&ie.then_stmts, name, out) {
+                        return false;
+                    }
+                    if !Self::walk_const_index_writes(&ie.else_stmts, name, out) {
+                        return false;
+                    }
+                }
+                Stmt::Match(mm) => {
+                    for arm in &mm.arms {
+                        if !Self::walk_const_index_writes(&arm.body, name, out) {
+                            return false;
+                        }
+                    }
+                }
+                Stmt::For(f) => {
+                    // A `for` body that writes `name` almost certainly does so
+                    // at a loop-iterator (dynamic) index; bail conservatively if
+                    // it touches `name` at all so the whole-vector reset stands.
+                    let mut touched = std::collections::BTreeSet::new();
+                    Self::collect_assigned_roots(&f.body, &mut touched);
+                    if touched.contains(name) {
+                        return false;
+                    }
+                }
+                Stmt::Init(ib) => {
+                    if !Self::walk_const_index_writes(&ib.body, name, out) {
+                        return false;
+                    }
+                }
+                Stmt::DoUntil { body, .. } => {
+                    if !Self::walk_const_index_writes(body, name, out) {
+                        return false;
+                    }
+                }
+                Stmt::Log(_) | Stmt::WaitUntil(_, _) => {}
+            }
+        }
+        true
+    }
+
+    /// #1104: identify reset-bearing 1-D constant-size `Vec` regs that are
+    /// written **per-element at constant indices across two or more `seq`
+    /// blocks**. For those, emitting the whole-vector reset in every block's
+    /// `always_ff` multiply-drives the reg under reset — `arch check` accepts
+    /// it and Verilator tolerates it (every path writes the same value) but
+    /// real synthesis (yosys) rejects every bit as having conflicting drivers.
+    ///
+    /// Returns, per eligible reg name, the size, the covered element indices
+    /// (union written by any block), and the clock name + edge to use for the
+    /// uncovered-element reset block. Only regs that pass the full fence appear;
+    /// every other reg keeps byte-identical whole-vector reset emission. A reg
+    /// is excluded when: its `Vec` size is not a param-free literal; it is 2-D;
+    /// any write is not a clean literal-index path; it is written in a single
+    /// block; or the blocks writing it disagree on clock or edge.
+    fn split_reset_vec_regs(
+        &self,
+        m: &ModuleDecl,
+    ) -> std::collections::BTreeMap<String, SplitReset> {
+        use std::collections::{BTreeMap, BTreeSet};
+        // Candidate reset-bearing, 1-D, param-free-literal-size Vec regs.
+        let mut size_of: BTreeMap<String, u32> = BTreeMap::new();
+        for item in &m.body {
+            if let ModuleBodyItem::RegDecl(r) = item {
+                if matches!(r.reset, RegReset::None) {
+                    continue;
+                }
+                if let TypeExpr::Vec(elem, size_expr) = &r.ty {
+                    if matches!(**elem, TypeExpr::Vec(..)) {
+                        continue; // 1-D only in v1
+                    }
+                    // Param-free literal size only (see literal_u32): a
+                    // param-dependent size must keep the symbolic whole-vector
+                    // reset so an inst override still covers every element.
+                    if let Some(n) = Self::literal_u32(size_expr) {
+                        if n > 0 {
+                            size_of.insert(r.name.name.clone(), n);
+                        }
+                    }
+                }
+            }
+        }
+        let mut result: BTreeMap<String, SplitReset> = BTreeMap::new();
+        if size_of.is_empty() {
+            return result;
+        }
+        for (name, size) in &size_of {
+            let mut blocks_writing = 0u32;
+            let mut covered: BTreeSet<u32> = BTreeSet::new();
+            let mut eligible = true;
+            // Clock/edge agreement across the blocks that write this reg — the
+            // uncovered-reset block must use that exact clock + edge, and a reg
+            // split across disagreeing clocks is not a safe split at all.
+            let mut clk: Option<(String, &'static str)> = None;
+            for item in &m.body {
+                let ModuleBodyItem::RegBlock(rb) = item else {
+                    continue;
+                };
+                match self.const_index_writes_to(&rb.stmts, name) {
+                    Some(idxs) => {
+                        if !idxs.is_empty() {
+                            blocks_writing += 1;
+                            covered.extend(idxs);
+                            let edge = match rb.clock_edge {
+                                ClockEdge::Rising => "posedge",
+                                ClockEdge::Falling => "negedge",
+                            };
+                            match &clk {
+                                None => clk = Some((rb.clock.name.clone(), edge)),
+                                Some((c, e)) if *c == rb.clock.name && *e == edge => {}
+                                Some(_) => {
+                                    eligible = false;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    None => {
+                        eligible = false;
+                        break;
+                    }
+                }
+            }
+            if eligible && blocks_writing >= 2 {
+                if let Some((clk_name, clk_edge)) = clk {
+                    result.insert(
+                        name.clone(),
+                        SplitReset {
+                            size: *size,
+                            covered,
+                            clk_name,
+                            clk_edge,
+                        },
+                    );
+                }
+            }
+        }
+        result
+    }
+
+    /// #1104 companion: for each split-reset reg whose element coverage is
+    /// partial (some indices written by no `seq` block), emit a single
+    /// reset-only `always_ff` that resets exactly those uncovered elements —
+    /// so every element is reset in exactly one process (single driver),
+    /// mirroring `emit_orphan_reset_regs`. When coverage is full (the common
+    /// `generate_for` case) nothing is emitted.
+    fn emit_split_uncovered_resets(&mut self, m: &ModuleDecl) {
+        use std::collections::BTreeMap;
+        let split = self.split_reset_vec_regs(m);
+        if split.is_empty() {
+            return;
+        }
+        struct Uncov {
+            name: String,
+            idx: u32,
+            init: String,
+        }
+        // Group by (clk_name, clk_edge, reset_signal, is_async, is_low) → one
+        // always_ff per group. The clock + edge come from the blocks that write
+        // the reg (carried in SplitReset), NOT a module-wide guess — a
+        // falling-edge or multi-clock module must reset the uncovered elements
+        // on the same edge the covered ones use.
+        let mut groups: BTreeMap<(String, &'static str, String, bool, bool), Vec<Uncov>> =
+            BTreeMap::new();
+        for item in &m.body {
+            let ModuleBodyItem::RegDecl(r) = item else {
+                continue;
+            };
+            let Some(info) = split.get(&r.name.name) else {
+                continue;
+            };
+            let uncovered: Vec<u32> = (0..info.size)
+                .filter(|i| !info.covered.contains(i))
+                .collect();
+            if uncovered.is_empty() {
+                continue;
+            }
+            let Some((signal, is_async, is_low)) = self.resolve_reg_reset(&r.reset, m) else {
+                continue;
+            };
+            let init =
+                self.emit_expr_str(Self::reset_value_expr(&r.reset).expect("non-None reset"));
+            for idx in uncovered {
+                groups
+                    .entry((
+                        info.clk_name.clone(),
+                        info.clk_edge,
+                        signal.clone(),
+                        is_async,
+                        is_low,
+                    ))
+                    .or_default()
+                    .push(Uncov {
+                        name: r.name.name.clone(),
+                        idx,
+                        init: init.clone(),
+                    });
+            }
+        }
+        if groups.is_empty() {
+            return;
+        }
+        for ((clk_name, clk_edge, signal, is_async, is_low), items) in &groups {
+            let rst_cond = if *is_low {
+                format!("(!{})", signal)
+            } else {
+                signal.clone()
+            };
+            if *is_async {
+                let rst_edge = if *is_low { "negedge" } else { "posedge" };
+                self.line(&format!(
+                    "always_ff @({} {} or {} {}) begin",
+                    clk_edge, clk_name, rst_edge, signal
+                ));
+            } else {
+                self.line(&format!("always_ff @({} {}) begin", clk_edge, clk_name));
+            }
+            self.indent += 1;
+            self.line(&format!("if ({}) begin", rst_cond));
+            self.indent += 1;
+            for u in items {
+                self.line(&format!("{}[{}] <= {};", u.name, u.idx, u.init));
+            }
+            self.indent -= 1;
+            self.line("end");
+            self.indent -= 1;
+            self.line("end");
+        }
+    }
+
     /// port — by construction that's the only clock the orphan reg can
     /// belong to in a well-formed module.
     ///

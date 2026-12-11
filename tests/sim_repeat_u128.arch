@@ -10,6 +10,11 @@
 //   {1{w104}} = 104 bits — single replication of a >64-bit OPERAND (exercises
 //                          the `(_arch_u128)(v)` operand cast, not just the
 //                          result carrier)
+//   {1{w128}} = 128 bits — single replication of a full-128-bit operand. This
+//                          hits `val_width == 128` in `_arch_repeat_u128`,
+//                          where the shift-OR accumulator did `result << 128`
+//                          (undefined behavior) on the first iteration and
+//                          collapsed the whole value to 0 (sim != SV, #1186).
 //   {2{b24}}  = 48 bits  — <=64 control that must stay on the uint64 path
 module RepeatU128
   port b40: in UInt<40>;
@@ -24,12 +29,16 @@ module RepeatU128
   port w128_lo: out UInt<64>;  // {2{b64}}[63:0]
   port one_hi: out UInt<40>;   // {1{w104}}[103:64]  (wide operand)
   port one_lo: out UInt<64>;   // {1{w104}}[63:0]
+  port one128_hi: out UInt<64>; // {1{w128}}[127:64]  (val_width == 128, #1186)
+  port one128_lo: out UInt<64>; // {1{w128}}[63:0]
   port c48: out UInt<48>;      // {2{b24}}  (<=64 control)
   let rep65: UInt<65> = {5{b13}};
   let rep120: UInt<120> = {3{b40}};
   let rep128: UInt<128> = {2{b64}};
   let w104: UInt<104> = {b40, b40, b24};
   let one104: UInt<104> = {1{w104}};
+  let w128: UInt<128> = {b64, b64};
+  let one128: UInt<128> = {1{w128}};
   let rep48: UInt<48> = {2{b24}};
   comb
     r65_hi = rep65[64:64];
@@ -40,6 +49,8 @@ module RepeatU128
     w128_lo = rep128[63:0];
     one_hi = one104[103:64];
     one_lo = one104[63:0];
+    one128_hi = one128[127:64];
+    one128_lo = one128[63:0];
     c48 = rep48;
   end comb
 end module RepeatU128
