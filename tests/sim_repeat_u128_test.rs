@@ -5,9 +5,10 @@
 //! `{N{x}}` was correct — a silent sim != SV miscompile.
 //!
 //! The fixture replicates into 65, 120, 128 and 104 bits (band boundaries and a wide
-//! operand), plus 48 bits (the <=64 control that must stay on the unchanged
-//! uint64 path). All expected values were cross-checked against
-//! Verilator-emitted SV.
+//! operand), a full 128-bit single replication (`{1{UInt<128>}}`, the #1186
+//! `val_width == 128` shift-by-128 UB boundary), plus 48 bits (the <=64 control
+//! that must stay on the unchanged uint64 path). All expected values were
+//! cross-checked against Verilator-emitted SV.
 
 use std::process::Command;
 
@@ -34,7 +35,7 @@ fn repeat_result_in_u128_band_not_truncated_sim() {
         String::from_utf8_lossy(&out.stderr),
     );
     assert!(
-        stdout.contains("9 pass / 0 fail"),
-        "expected all nine u128-band replication checks to pass; got:\n{stdout}"
+        stdout.contains("11 pass / 0 fail"),
+        "expected all eleven u128-band replication checks to pass; got:\n{stdout}"
     );
 }
