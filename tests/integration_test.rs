@@ -44930,3 +44930,226 @@ fn carry_cast_omitted_only_when_sv_width_already_keeps_the_carry() {
         "the literal-index form lints clean:\n{log}"
     );
 }
+
+/// #1104: a reset-bearing 1-D Vec reg written per-element at constant indices
+/// across multiple seq blocks (the `generate_for`-one-always_ff-per-element
+/// pattern blessed legal by §3.4 / #1102) must emit a *per-element* reset in
+/// each block — NOT the whole-vector reset loop in every block, which makes the
+/// reg multiply-driven under reset (yosys rejects every bit; `arch check` and
+/// Verilator mask it because every path writes the same value).
+#[test]
+fn test_per_element_reset_multiple_seq_blocks_1104() {
+    // Full coverage: four blocks each own one element (post-generate_for shape).
+    let full = r#"
+module TGen
+  port clk: in Clock<Sys>;
+  port rst: in Reset<Sync, High>;
+  port d: in Vec<UInt<8>, 4>;
+  port q: out Vec<UInt<8>, 4>;
+  reg v: Vec<UInt<8>, 4> reset rst => 0;
+  seq on clk rising
+    v[0] <= d[0];
+  end seq
+  seq on clk rising
+    v[1] <= d[1];
+  end seq
+  seq on clk rising
+    v[2] <= d[2];
+  end seq
+  seq on clk rising
+    v[3] <= d[3];
+  end seq
+  let q = v;
+end module TGen
+"#;
+    let sv = compile_to_sv(full);
+    // Pre-fix each block reset the whole vector via a for-loop; post-fix each
+    // block resets only its own element. The whole-vector reset loop must be
+    // gone for this split reg.
+    assert!(
+        !sv.contains("__ri0"),
+        "split reg must not emit a whole-vector reset loop:\n{sv}"
+    );
+    for i in 0..4 {
+        assert!(
+            sv.contains(&format!("v[{i}] <= 0;")),
+            "element {i} must be reset in its own always_ff:\n{sv}"
+        );
+    }
+    // Each element reset exactly once (single driver on the reset path).
+    assert_eq!(
+        sv.matches("v[0] <= 0;").count(),
+        1,
+        "v[0] must be reset in exactly one process:\n{sv}"
+    );
+
+    // Partial coverage + async active-low: elements 0/1/3 written, element 2
+    // uncovered → it must get a dedicated reset-only always_ff with the correct
+    // async negedge / active-low guard.
+    let partial = r#"
+module TPart
+  port clk: in Clock<Sys>;
+  port rst: in Reset<Async, Low>;
+  port d: in Vec<UInt<8>, 4>;
+  port q: out Vec<UInt<8>, 4>;
+  reg v: Vec<UInt<8>, 4> reset rst => 0;
+  seq on clk rising
+    v[0] <= d[0];
+  end seq
+  seq on clk rising
+    v[1] <= d[1];
+  end seq
+  seq on clk rising
+    v[3] <= d[3];
+  end seq
+  let q = v;
+end module TPart
+"#;
+    let sv = compile_to_sv(partial);
+    assert!(!sv.contains("__ri0"), "no whole-vector reset loop:\n{sv}");
+    assert!(
+        sv.contains("v[2] <= 0;"),
+        "uncovered element 2 must still be reset:\n{sv}"
+    );
+    assert!(
+        sv.contains("posedge clk or negedge rst"),
+        "async active-low reset sensitivity preserved:\n{sv}"
+    );
+    // Every element reset exactly once across all processes.
+    for i in 0..4 {
+        assert_eq!(
+            sv.matches(&format!("v[{i}] <= 0;")).count(),
+            1,
+            "element {i} reset in exactly one process:\n{sv}"
+        );
+    }
+}
+
+/// #1104 fence: a reset-bearing Vec reg written in a SINGLE seq block keeps the
+/// whole-vector reset loop (byte-identical to pre-#1104) — the split only
+/// applies to regs written across two or more blocks.
+#[test]
+fn test_single_block_vec_reset_unchanged_1104() {
+    let src = r#"
+module TOne
+  port clk: in Clock<Sys>;
+  port rst: in Reset<Sync, High>;
+  port d: in Vec<UInt<8>, 4>;
+  port q: out Vec<UInt<8>, 4>;
+  reg v: Vec<UInt<8>, 4> reset rst => 0;
+  seq on clk rising
+    v[0] <= d[0];
+    v[1] <= d[1];
+  end seq
+  let q = v;
+end module TOne
+"#;
+    let sv = compile_to_sv(src);
+    assert!(
+        sv.contains("for (int __ri0 = 0; __ri0 < 4; __ri0++)"),
+        "single-block Vec reg keeps the whole-vector reset loop:\n{sv}"
+    );
+}
+
+/// #1104 fence: a reset-bearing Vec reg whose SIZE is a param (not a literal)
+/// must keep the symbolic whole-vector reset loop even when written per-element
+/// across multiple blocks — a per-element split would hard-code indices and
+/// silently drop elements under an inst param override (N=4 default → 8).
+#[test]
+fn test_param_sized_vec_reset_not_split_1104() {
+    let src = r#"
+module TParam
+  param N: const = 4;
+  port clk: in Clock<Sys>;
+  port rst: in Reset<Sync, High>;
+  port d: in Vec<UInt<8>, N>;
+  port q: out Vec<UInt<8>, N>;
+  reg v: Vec<UInt<8>, N> reset rst => 0;
+  seq on clk rising
+    v[0] <= d[0];
+  end seq
+  seq on clk rising
+    v[1] <= d[1];
+  end seq
+  let q = v;
+end module TParam
+"#;
+    let sv = compile_to_sv(src);
+    assert!(
+        sv.contains("__ri0"),
+        "param-sized Vec keeps the symbolic whole-vector reset loop:\n{sv}"
+    );
+}
+
+/// #1104: the uncovered-element reset-only block must use the clock EDGE of the
+/// blocks that write the reg — a falling-edge module resets uncovered elements
+/// on `negedge`, not a hard-coded `posedge`.
+#[test]
+fn test_split_uncovered_reset_honors_falling_edge_1104() {
+    let src = r#"
+module TFall
+  port clk: in Clock<Sys>;
+  port rst: in Reset<Sync, High>;
+  port d: in Vec<UInt<8>, 4>;
+  port q: out Vec<UInt<8>, 4>;
+  reg v: Vec<UInt<8>, 4> reset rst => 0;
+  seq on clk falling
+    v[0] <= d[0];
+  end seq
+  seq on clk falling
+    v[1] <= d[1];
+  end seq
+  let q = v;
+end module TFall
+"#;
+    let sv = compile_to_sv(src);
+    // v[2] and v[3] are uncovered → reset-only always_ff, on negedge clk.
+    assert!(
+        sv.contains("v[2] <= 0;") && sv.contains("v[3] <= 0;"),
+        "uncovered elements 2,3 must be reset:\n{sv}"
+    );
+    assert!(
+        !sv.contains("always_ff @(posedge"),
+        "falling-edge module must not emit any posedge always_ff:\n{sv}"
+    );
+    assert!(
+        sv.contains("always_ff @(negedge clk)"),
+        "uncovered reset block must use negedge clk:\n{sv}"
+    );
+}
+
+/// #1104's own reproducer form: a `generate_for` emitting one `seq` block per
+/// element. After unrolling each block writes a literal index, so the
+/// per-element reset split must apply (the hand-written-block tests above don't
+/// exercise the unroll path). Literal `Vec` size → eligible.
+#[test]
+fn test_generate_for_per_element_reset_split_1104() {
+    let src = r#"
+module TGenFor
+  param N: const = 4;
+  port clk: in Clock<Sys>;
+  port rst: in Reset<Sync, High>;
+  port d: in Vec<UInt<8>, 4>;
+  port q: out Vec<UInt<8>, 4>;
+  reg v: Vec<UInt<8>, 4> reset rst => 0;
+  generate_for i in 0..N-1
+    seq on clk rising
+      v[i] <= d[i];
+    end seq
+  end generate_for
+  let q = v;
+end module TGenFor
+"#;
+    let sv = compile_to_sv(src);
+    assert!(
+        !sv.contains("__ri0"),
+        "generate_for-unrolled per-element writes must split (no whole-vector loop):\n{sv}"
+    );
+    for i in 0..4 {
+        assert_eq!(
+            sv.matches(&format!("v[{i}] <= 0;")).count(),
+            1,
+            "element {i} reset exactly once:\n{sv}"
+        );
+    }
+}
