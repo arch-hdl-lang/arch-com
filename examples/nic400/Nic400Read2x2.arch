@@ -6,7 +6,7 @@
 //      M masters onto one slave's AR bus.
 //   3. ID remap                    — slave_id = {master_idx (1 bit), master_id (3 bit)}.
 //   4. Return route by ID prefix   — R channel demux uses r_id[3] (master idx);
-//      shared(or) merges N slave-sourced R streams onto the master's R port.
+//      round robin selects one slave per master and holds it through stalls.
 //
 // All threads use the canonical `default comb` + `do..until` pattern so
 // signal drives revert cleanly between transactions.
@@ -82,6 +82,39 @@ module Nic400Read2x2
   let m0_ar_slv: UInt<1> = m0_ar_addr[28];
   let m1_ar_slv: UInt<1> = m1_ar_addr[28];
 
+  // One outstanding burst per (master, ID), independent of destination.
+  // Different IDs remain concurrent. A stalled R beat retains priority,
+  // and an accepted beat hands priority to the other slave.
+  reg busy0: UInt<8> reset rst => 0;
+  reg prefer1_m0: Bool reset rst => false;
+  let from0_m0: Bool = s0_r_valid and s0_r_id[3] == 1'd0;
+  let from1_m0: Bool = s1_r_valid and s1_r_id[3] == 1'd0;
+  let pick1_m0: Bool = from1_m0 and (prefer1_m0 or not from0_m0);
+  let id_free0: Bool = (busy0 & (8'd1 << m0_ar_id)) == 8'd0;
+  let issue0: UInt<8> = (m0_ar_valid and m0_ar_ready) ? (8'd1 << m0_ar_id) : 8'd0;
+  let retire0: UInt<8> = (m0_r_valid and m0_r_ready and m0_r_last) ? (8'd1 << m0_r_id) : 8'd0;
+  seq on clk rising
+    busy0 <= (busy0 & ~retire0) | issue0;
+    if m0_r_valid
+      prefer1_m0 <= m0_r_ready ? (not pick1_m0) : pick1_m0;
+    end if
+  end seq
+
+  reg busy1: UInt<8> reset rst => 0;
+  reg prefer1_m1: Bool reset rst => false;
+  let from0_m1: Bool = s0_r_valid and s0_r_id[3] == 1'd1;
+  let from1_m1: Bool = s1_r_valid and s1_r_id[3] == 1'd1;
+  let pick1_m1: Bool = from1_m1 and (prefer1_m1 or not from0_m1);
+  let id_free1: Bool = (busy1 & (8'd1 << m1_ar_id)) == 8'd0;
+  let issue1: UInt<8> = (m1_ar_valid and m1_ar_ready) ? (8'd1 << m1_ar_id) : 8'd0;
+  let retire1: UInt<8> = (m1_r_valid and m1_r_ready and m1_r_last) ? (8'd1 << m1_r_id) : 8'd0;
+  seq on clk rising
+    busy1 <= (busy1 & ~retire1) | issue1;
+    if m1_r_valid
+      prefer1_m1 <= m1_r_ready ? (not pick1_m1) : pick1_m1;
+    end if
+  end seq
+
   // Per-slave AR arbiters (round-robin across the 2 masters).
   resource s0_ar_ch: mutex<round_robin>;
   resource s1_ar_ch: mutex<round_robin>;
@@ -97,7 +130,7 @@ module Nic400Read2x2
       s0_ar_burst = 0;
       m0_ar_ready = false;
     end default
-    wait until m0_ar_valid and m0_ar_slv == 1'd0;
+    wait until m0_ar_valid and m0_ar_slv == 1'd0 and id_free0;
     lock s0_ar_ch
       do
         s0_ar_valid = true;
@@ -121,7 +154,7 @@ module Nic400Read2x2
       s1_ar_burst = 0;
       m0_ar_ready = false;
     end default
-    wait until m0_ar_valid and m0_ar_slv == 1'd1;
+    wait until m0_ar_valid and m0_ar_slv == 1'd1 and id_free0;
     lock s1_ar_ch
       do
         s1_ar_valid = true;
@@ -145,7 +178,7 @@ module Nic400Read2x2
       s0_ar_burst = 0;
       m1_ar_ready = false;
     end default
-    wait until m1_ar_valid and m1_ar_slv == 1'd0;
+    wait until m1_ar_valid and m1_ar_slv == 1'd0 and id_free1;
     lock s0_ar_ch
       do
         s0_ar_valid = true;
@@ -169,7 +202,7 @@ module Nic400Read2x2
       s1_ar_burst = 0;
       m1_ar_ready = false;
     end default
-    wait until m1_ar_valid and m1_ar_slv == 1'd1;
+    wait until m1_ar_valid and m1_ar_slv == 1'd1 and id_free1;
     lock s1_ar_ch
       do
         s1_ar_valid = true;
@@ -193,7 +226,7 @@ module Nic400Read2x2
       m0_r_last  = false;
       s0_r_ready = false;
     end default
-    wait until s0_r_valid and s0_r_id[3] == 1'd0;
+    wait until from0_m0 and not pick1_m0;
     do
       m0_r_valid = true;
       m0_r_data  = s0_r_data;
@@ -213,7 +246,7 @@ module Nic400Read2x2
       m1_r_last  = false;
       s0_r_ready = false;
     end default
-    wait until s0_r_valid and s0_r_id[3] == 1'd1;
+    wait until from0_m1 and not pick1_m1;
     do
       m1_r_valid = true;
       m1_r_data  = s0_r_data;
@@ -233,7 +266,7 @@ module Nic400Read2x2
       m0_r_last  = false;
       s1_r_ready = false;
     end default
-    wait until s1_r_valid and s1_r_id[3] == 1'd0;
+    wait until pick1_m0;
     do
       m0_r_valid = true;
       m0_r_data  = s1_r_data;
@@ -253,7 +286,7 @@ module Nic400Read2x2
       m1_r_last  = false;
       s1_r_ready = false;
     end default
-    wait until s1_r_valid and s1_r_id[3] == 1'd1;
+    wait until pick1_m1;
     do
       m1_r_valid = true;
       m1_r_data  = s1_r_data;

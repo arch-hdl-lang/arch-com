@@ -244,6 +244,225 @@ for BSmtLib's upstream revision and separate licenses.
 
 ## NIC400 control assertions
 
+### Protocol properties on generated RTL
+
+Run from the repository root with the same tools as the transition replay.
+
+```sh
+./proofs/lean_yosys/Tests/Nic400/protocol.sh
+```
+
+### End-to-end Nic400Fabric proofs
+
+The default replay also checks the composed fabric. To run just this part
+from the repository root, use
+
+```sh
+./proofs/lean_yosys/Tests/Nic400/protocol.sh --fabric-only
+```
+
+[FabricQuery.lean](Tests/Nic400/FabricQuery.lean) builds a single induction
+obligation from the flattened top, including the master ports, slave ports,
+arbiters, interconnect wiring and default responder. This uses the default
+3×4 design, 32-bit addresses and data, eight IDs per master and two bits
+of master prefix. Destination 4 denotes the internal DECERR path.
+[Fabric.lean](Tests/Nic400/Fabric.lean) imports this SMT query and exposes
+its checked theorem. [FabricTrace.lean](Tests/Nic400/FabricTrace.lean)
+applies that theorem to each successive pair of states in a run starting
+with one sampled reset followed by uninterrupted operation. There is no
+trace length bound. The script also asks Z3 to reach all 30 combinations
+of master, destination and direction using short reset traces with ID 1.
+
+* `route` and `route_iff` connect accepted AR/AW requests to the decoded
+  port in the same cycle. External transfers preserve the extended ID,
+  address, length, size, burst, lock, cache, protection, QoS and region.
+* `conservation` proves accepted requests equal retired transactions plus
+  the physical busy bit at every prefix for each (master, ID, direction).
+  Retirement means accepted RLAST or B. `serialized` requires a retirement
+  strictly between successive issues of the same key, even across slaves.
+  Other IDs and directions may complete independently. Separate read and
+  write bitmaps prevent same-cycle ID reuse and can reduce throughput.
+* `provenance` and `pending_unique` trace each accepted response beat to
+  a unique pending issue at the returning port, with matching ID, response,
+  read data and LAST where applicable. Default reads return zero and both
+  default channels return DECERR. `LegalSources` requires external targets
+  to return only their own outstanding extended IDs. The default responder's
+  history is derived from RTL.
+* `every_write_beat` connects accepted W beats to an earlier AW and checks
+  external data, strobes and LAST. The master holds AW ownership through
+  WLAST because W carries no ID. `write_transaction` places accepted W beats
+  between the dispatch and B retirement, including the final beat.
+* `eventual_delivery` starts at **acceptance**. Under `Fair`, each destination
+  repeatedly has a cycle with master READY and no competing return for that
+  master. This is stronger than recurring READY because return arbitration
+  has fixed priority. An external target eventually offers the matching
+  final read beat or, after WLAST, the matching B. The master eventually
+  offers WLAST and external WREADY recurs. These offers must persist until
+  accepted. `Echo` requires the first external B transfer for that master
+  and destination after WLAST to carry the dispatched ID. Default response
+  progress follows from RTL, including a decreasing read burst counter.
+
+The claims cover handshakes on Nic400Fabric. They exclude optional wrappers
+and bridges, admission fairness, memory semantics, validation of WLAST
+against AWLEN, and general AXI compliance. The proofs rely on ARCH, sv2v,
+Yosys, the SMT translation and Lean's native `bv_decide` evaluation.
+Replay prints theorem dependencies and independently cross-checks the
+one-step obligation with Z3. The fabric import uses a large Lean thread
+stack for the flattened combinational expressions.
+
+### Individual module proofs
+
+The module checks cover four modules at their default parameters.
+[Protocol.lean](Tests/Nic400/Protocol.lean) builds independent contracts over
+the flattened implementation at default parameters, without generated SVA.
+The script runs Yosys driver checks, maps memories to registers, applies
+`async2sync`, and exports the bit-vector transition relation with all ports.
+Reset is sampled active low. Pulses between samples are outside this model.
+
+Each safety query asks for a consecutive state pair violating the contract.
+`invariant` checks reset, release from reset, and a step from an invariant
+state with reset inactive at both samples. The step proves the next invariant
+and the guarantee. `Progress` and `Order` use invariants established by
+`Address` and `Queue`. These are induction obligations over arbitrary
+state pairs. The one-step safety queries require no eventual readiness.
+
+| Query | Scope and guarantee |
+| --- | --- |
+| Address | Nic400Read2x2, both masters and both slaves. Each eight-bit grant vector is one-hot or zero and grants only requests. A pending request is served or retained. The source handshake matches the decoded destination handshake with the master prefix, ID and all AR fields preserved. Masters must hold VALID and payload while stalled. The same stability is proved at the slave interface. |
+| Progress | Under those same assumptions, a pending requester losing a ready cycle wins the following grant. Acceptance on that next cycle also requires READY. |
+| Responses | Return arbitration selects one slave per master, preserves the selected beat and holds it under backpressure. Slaves must hold stalled responses stable. Both slaves may target the same master. |
+| SameID | For each master and each of eight IDs, reset clears the busy bit. An AR handshake sets it, an accepted matching RLAST clears it, and a busy ID cannot be reissued. |
+| Reads | All three Nic400DefaultSlave lanes. An accepted AR starts at beat zero with the captured ID and length. No later AR is accepted until the last beat retires. Each accepted beat advances the counter or ends the burst. RLAST, DECERR, zero data and stability under stalls are checked. |
+| Writes | All three default-slave lanes. One AW is accounted for through WLAST and the corresponding B handshake, including simultaneous events and ID replacement. A stalled B holds its ID and DECERR. A new B becomes valid only after a WLAST handshake. AWLEN versus WLAST is outside this check. |
+| WritePort | Nic400SlavePort. Shared AW, W and B transfers, payload integrity, grant ownership, phase changes and response routing. |
+| Queue | IncrHwdataFifo. Reset empties the FIFO, occupancy stays in 0–16, handshakes advance the respective pointers, and only a push can update the tail word. A valid pop sees the head, stable during a stall. |
+| Order | Every live 32-bit word retains its data and its rank relative to the head, moving one place forward on pop. Only rank zero retires. A push adds one new tail, including simultaneous push/pop and wraparound. |
+
+Z3 proposes reset traces. Lean checks the entire trace with concrete state
+literals by proving the negation of the trace unsatisfiable. The eight witnesses cover contention, a stalled burst, FIFO wraparound,
+competing responses served separately, a stalled response with a new
+competitor, same-ID reuse after retirement, a delayed write response and
+overlapping writes on different lanes.
+Replay fails if a requested scenario cannot be reached.
+
+#### Arbitrary-length read histories
+
+The same command checks the connection from the freshly generated
+Nic400Read2x2 model to [History.lean](Tests/Nic400/History.lean).
+[Protocol.lean](Tests/Nic400/Protocol.lean) generates a SameID query with
+a symbolic master, slave and three-bit ID. It includes reset release,
+preservation of address and response invariants, exclusion of ID reuse,
+the busy-bit update, dispatch, arbitration and response forwarding.
+[SameID.lean](Tests/Nic400/SameID.lean) names the query's SMT definitions
+and reuses the imported UNSAT theorem by Lean definitional equality.
+The kernel checks the conversion. No second RTL encoding is needed.
+
+[Refinement.lean](Tests/Nic400/Refinement.lean) checks the issue and retire
+predicates against the named AR and R ports. It derives the initial state
+and step rules from the imported theorem and constructs a History by
+induction on the number of cycles. For either master and any fixed ID,
+every finite prefix since reset satisfies all four results.
+
+| Theorem | Guarantee |
+| --- | --- |
+| balance | AR handshakes equal accepted RLAST beats plus the final busy bit. |
+| serialized | Between any two AR handshakes there is a strictly intervening RLAST handshake, even across destinations. |
+| unique_pending | Each RLAST handshake has exactly one unmatched request. No new request with that ID is accepted on the same cycle. |
+| transaction_order | Completed tags form exactly the prefix of accepted tags of length equal to the RLAST count. The remaining suffix has zero or one element. |
+
+Sample 0 has reset asserted. The next n samples are events with reset
+inactive. A final inactive sample exposes the registers after event n.
+Each adjacent pair satisfies the imported transition relation. Masters
+must keep stalled AR requests stable. Before each matching RLAST handshake
+there must have been more matching AR handshakes than prior completions.
+This assumption uses only interface counts. The proof derives the busy
+bit and address invariant internally.
+
+Tags may identify individual acceptance cycles. The R channel has no
+sequence number, so the observer attributes each completion to the unique
+pending request for its master and ID. The balance and serialization
+statements are independent of this attribution. Ordering is per master
+and ID. Different IDs may complete out of order.
+
+#### Fair delivery and payload provenance
+
+[Delivery.lean](Tests/Nic400/Delivery.lean) uses the same imported theorem
+on an infinite stream starting in reset and then remaining out of reset.
+Every finite prefix satisfies the read history assumptions above. Both
+slaves must keep RVALID and the complete beat stable while stalled.
+The proof checks the symbolic selectors against the named RTL ports.
+
+| Theorem | Guarantee |
+| --- | --- |
+| provenance | Each master R handshake has exactly one corresponding slave handshake for the same master and ID. RDATA, RRESP and RLAST match bit for bit. |
+| two_ready | From any offered beat, two distinct samples of the target master's RREADY suffice for transfer of that exact beat. They can be arbitrarily far apart. |
+| eventual_beat | If the master asserts RREADY infinitely often, every offered beat eventually transfers. |
+| request_origin | Under source legality, each accepted beat comes from the slave selected by address bit 28 for the unique pending request. Its earlier AR handshake carried the original 32-bit address and extended ID. |
+| eventual_delivery | With source legality and fairness, each accepted AR eventually has its own accepted RLAST from that destination. |
+
+Source legality concerns each slave in isolation. A transferred beat must
+belong to an earlier AR handshake on that slave with the same extended ID,
+with no intervening accepted LAST for that ID on that slave. Lean rules
+out an intervening completion from the other slave using serialization.
+
+Fairness requires recurring master RREADY and an eventual matching final
+beat **offered** by the slave after each dispatch. An offered beat need
+not yet be accepted. If the first ready opportunity goes to a competitor,
+the RTL grants the waiting source next and holds that choice through stalls.
+There is no cycle deadline. These proofs start at AR acceptance and do
+not establish acceptance of a perpetually stalled address, memory contents,
+or slave burst length correctness.
+
+Replay mutates temporary copies of the crossbar to forget outstanding
+requests, retain priority after a transfer, and invert one return data path.
+Both Lean and Z3 must find counterexamples to the one-step contracts.
+
+#### Write ordering, payloads and fair completion
+
+The protocol replay also builds the three-input Nic400SlavePort at its
+default parameters. [WriteQuery.lean](Tests/Nic400/WriteQuery.lean)
+checks the AW lock owner and the three thread states over arbitrary
+consecutive samples. [WritePort.lean](Tests/Nic400/WritePort.lean)
+imports this query and uses the same definition exposure as the read
+proof. [WriteHistory.lean](Tests/Nic400/WriteHistory.lean) derives the
+following results from reset and the generated transition relation.
+Every finite prefix of a stream after reset is covered.
+
+| Theorem | Guarantee |
+| --- | --- |
+| conservation | On a lane, accepted AW minus accepted WLAST equals the data phase bit. Accepted WLAST minus B handshakes equals the response phase bit. At most one transaction is outstanding. |
+| interface_counts | For AW, W and B separately, shared handshakes equal the sum of the three lane counts. Each shared transfer has a unique owner. |
+| serialized, ordered | Consecutive addresses on one lane have an intervening B handshake. No other AW can transfer on the shared port until the current burst has transferred WLAST. |
+| w_provenance, payload_history | Each W beat belongs to the preceding AW owner. Address, ID, length and sidebands match at AW. The complete sequence of accepted data, strobes and WLAST is preserved across the port. |
+| b_provenance | The response follows an accepted AW and WLAST. The port preserves BID and BRESP. Matching BID back to the original AWID requires the downstream ID echo assumption. |
+| eventual_delivery | Every accepted AW eventually reaches an accepted WLAST and then an accepted B under the conditions below. |
+
+The write proof uses a stream with reset asserted at sample zero and
+inactive thereafter. Safety and ordering require no readiness fairness.
+The master index occupies the high two ID bits. The upstream master port
+is responsible for inserting the correct prefix. For each lane, liveness
+assumes the master eventually offers a final beat after AW, the slave
+eventually offers a response with the lane's prefix after WLAST, and
+both WREADY and that lane's BREADY recur. A blocked final beat or
+matching response must stay offered until ready. The proof gives no
+cycle bound and starts at AW acceptance. It does not check AWLEN against
+WLAST, memory updates, pre-acceptance starvation or interconnect wiring. The separate fabric
+proof above checks the wiring.
+
+The port holds AW ownership through WLAST because AXI4 carries no WID.
+This serializes the data bursts at one slave. A different master can
+issue while an earlier B response is pending. Only the lane named by
+the response prefix requests the B lock. A reset trace exercises a stalled
+two-beat burst, a competing address and responses in reverse order across
+masters. Replay restores independent AW/W arbitration, removes the B
+prefix guard and corrupts WDATA in separate temporary designs. Each
+mutation must produce a counterexample in both Lean and Z3.
+
+The abstract history lemma uses ordinary induction. The connected results
+inherit native `bv_decide` from the RTL proof. The ARCH to RTL flow, Yosys
+model generation, SMT translator and selection of the interface signals
+remain part of the trust boundary.
+
 ### Replay all 168 thread transitions and two mutation tests
 
 From the arch-com repository root run
@@ -303,7 +522,7 @@ violation, so a single UNSAT proof covers the complete disjunction.
   Threads t4 through t7 each split the s0 response transition into pending
   and complete properties. Each requires one exact next state. Eight
   additional checks compare the generated guards against the response
-  valid, ID, current state, reset and receiving master ready signals.
+  valid, ID, arbitration preference, current state, reset and receiving master ready signals.
 - Nic400DefaultSlave has 27 transition properties across three masters.
   The model starts from the complete default slave, including the latched
   read lengths used to choose between continuing and ending a burst.
@@ -336,4 +555,4 @@ outside the observed control signals. The .tail files provide the violation
 queries and additional checks. Review this template extraction, the RTL
 translation and the queries as part of the trust boundary. The sampled
 async2sync model does not capture reset pulses between samples. No general
-SVA parser, AXI data integrity proof or whole-fabric proof is implied.
+SVA parser or whole-fabric proof is implied by the transition assertions.

@@ -37,7 +37,6 @@ module Nic400SlavePort
   resource ar_lock:       mutex<round_robin>;
   resource r_demux_lock:  mutex<round_robin>;
   resource aw_lock:       mutex<round_robin>;
-  resource w_lock:        mutex<round_robin>;
   resource b_demux_lock:  mutex<round_robin>;
 
   // ── AR arbiter — one thread per master ─────────────────────────────────
@@ -109,10 +108,8 @@ module Nic400SlavePort
 
   // ── AW → W → B threads — one per master ────────────────────────────────
   // Each thread handles a complete write transaction originating from
-  // master i. The aw_lock / w_lock / b_demux_lock resources serialise
-  // multi-master contention on the shared s.* signals; cross-master
-  // pipelining works because each master's thread runs independently
-  // until it grabs a contended lock.
+  // master i. AW and W share an owner through the final data handshake.
+  // Other masters may issue once WLAST transfers, while B is pending.
   generate_for i in 0..NUM_MASTERS-1
     thread AwWb_i on clk rising, rst low
       default comb
@@ -157,9 +154,7 @@ module Nic400SlavePort
           s.aw_region = ins[i].aw_region;
           ins[i].aw_ready = s.aw_ready;
         until s.aw_ready;
-      end lock aw_lock
-      // W phase: forward each beat until w_last handshake fires.
-      lock w_lock
+        // AXI4 has no WID. Re-arbitrating W can reorder bursts relative to AW.
         do
           s.w_valid = ins[i].w_valid;
           s.w_data  = ins[i].w_data;
@@ -167,8 +162,12 @@ module Nic400SlavePort
           s.w_last  = ins[i].w_last;
           ins[i].w_ready = s.w_ready;
         until ins[i].w_valid and ins[i].w_last and s.w_ready;
-      end lock w_lock
-      // B phase: demux back to the originating master by id prefix match.
+      end lock aw_lock
+      // Request the B lock only for our prefix. A different owner could
+      // otherwise assert slave ready without delivering the response.
+      if not (s.b_valid and s.b_id[SLAVE_ID_W-1:MASTER_ID_W] == i)
+        wait until s.b_valid and s.b_id[SLAVE_ID_W-1:MASTER_ID_W] == i;
+      end if
       lock b_demux_lock
         do
           ins[i].b_valid = s.b_valid and s.b_id[SLAVE_ID_W-1:MASTER_ID_W] == i;

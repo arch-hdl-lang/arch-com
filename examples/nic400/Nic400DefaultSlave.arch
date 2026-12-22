@@ -7,8 +7,7 @@
 // One independent Rd / Wr thread pair per master; no arbitration needed
 // since each master gets its own dedicated port (m[i]).
 //
-// Read path: accepts one AR at a time, returns a single RRESP=DECERR beat
-// with RLAST=1 (ar_len ignored for multi-beat bursts).
+// Read path: accepts one AR at a time, returns ARLEN+1 DECERR beats.
 //
 // Write path: accepts AW, drains W to WLAST, returns BRESP=DECERR.
 
@@ -33,6 +32,7 @@ module Nic400DefaultSlave
   // may be de-asserted.
   reg rd_id: Vec<UInt<SLAVE_ID_W>, NUM_MASTERS> reset rst => 0;
   reg rd_len: Vec<UInt<8>, NUM_MASTERS> reset rst => 0;
+  reg b_pending: Vec<Bool, NUM_MASTERS> reset rst => false;
   reg wr_id: Vec<UInt<SLAVE_ID_W>, NUM_MASTERS> reset rst => 0;
 
   generate_for i in 0..NUM_MASTERS-1
@@ -42,6 +42,15 @@ module Nic400DefaultSlave
       if m[i].ar_valid and m[i].ar_ready
         rd_id[i] <= m[i].ar_id;
         rd_len[i] <= m[i].ar_len;
+      end if
+      // A response starts only after the final W handshake. If B retires
+      // alongside a new single-beat write, keep the new response pending.
+      if m[i].w_valid and m[i].w_ready and m[i].w_last
+        b_pending[i] <= true;
+      else
+        if m[i].b_valid and m[i].b_ready
+          b_pending[i] <= false;
+        end if
       end if
       if m[i].aw_valid and m[i].aw_ready
         wr_id[i] <= m[i].aw_id;
@@ -84,21 +93,23 @@ module Nic400DefaultSlave
       default comb
         m[i].aw_ready = false;
         m[i].w_ready  = false;
-        m[i].b_valid  = false;
-        m[i].b_id     = 0;
-        m[i].b_resp   = 0;
+        m[i].b_valid  = b_pending[i];
+        m[i].b_id     = wr_id[i];
+        m[i].b_resp   = 3;
       end default
 
       do
-        m[i].aw_ready = true;
-      until m[i].aw_valid;
+        // The overlapped B state can fall through when BREADY is high
+        // on WLAST. Recheck readiness until the registered B retires.
+        m[i].aw_ready = not b_pending[i] or m[i].b_ready;
+      until m[i].aw_valid and (not b_pending[i] or m[i].b_ready);
 
       do
         m[i].w_ready = true;
       until m[i].w_valid and m[i].w_last;
 
       do
-        m[i].b_valid = true;
+        m[i].b_valid = b_pending[i];
         m[i].b_id    = wr_id[i];
         m[i].b_resp  = 3;
       until m[i].b_ready;

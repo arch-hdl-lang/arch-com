@@ -1,98 +1,98 @@
 (set-logic QF_BV)
-;   _auto_thread_t0_wait_until_s0: assert property (@(posedge clk) disable iff (!rst) rst && _t0_state == _t0_S0_wait_until && m0_ar_valid && m0_ar_slv == 1'd0 |=> _t0_state == _t0_S1_wait_until)
+;   _auto_thread_t0_wait_until_s0: assert property (@(posedge clk) disable iff (!rst) rst && _t0_state == _t0_S0_wait_until && m0_ar_valid && m0_ar_slv == 1'd0 && id_free0 |=> _t0_state == _t0_S1_wait_until)
 ;   _auto_thread_t0_wait_until_s1: assert property (@(posedge clk) disable iff (!rst) rst && _t0_state == _t0_S1_wait_until && _s0_ar_ch_grant_0 && s0_ar_ready |=> _t0_state == _t0_S0_wait_until)
-;   _auto_thread_t1_wait_until_s0: assert property (@(posedge clk) disable iff (!rst) rst && _t1_state == _t1_S0_wait_until && m0_ar_valid && m0_ar_slv == 1'd1 |=> _t1_state == _t1_S1_wait_until)
+;   _auto_thread_t1_wait_until_s0: assert property (@(posedge clk) disable iff (!rst) rst && _t1_state == _t1_S0_wait_until && m0_ar_valid && m0_ar_slv == 1'd1 && id_free0 |=> _t1_state == _t1_S1_wait_until)
 ;   _auto_thread_t1_wait_until_s1: assert property (@(posedge clk) disable iff (!rst) rst && _t1_state == _t1_S1_wait_until && _s1_ar_ch_grant_1 && s1_ar_ready |=> _t1_state == _t1_S0_wait_until)
-;   _auto_thread_t2_wait_until_s0: assert property (@(posedge clk) disable iff (!rst) rst && _t2_state == _t2_S0_wait_until && m1_ar_valid && m1_ar_slv == 1'd0 |=> _t2_state == _t2_S1_wait_until)
+;   _auto_thread_t2_wait_until_s0: assert property (@(posedge clk) disable iff (!rst) rst && _t2_state == _t2_S0_wait_until && m1_ar_valid && m1_ar_slv == 1'd0 && id_free1 |=> _t2_state == _t2_S1_wait_until)
 ;   _auto_thread_t2_wait_until_s1: assert property (@(posedge clk) disable iff (!rst) rst && _t2_state == _t2_S1_wait_until && _s0_ar_ch_grant_2 && s0_ar_ready |=> _t2_state == _t2_S0_wait_until)
-;   _auto_thread_t3_wait_until_s0: assert property (@(posedge clk) disable iff (!rst) rst && _t3_state == _t3_S0_wait_until && m1_ar_valid && m1_ar_slv == 1'd1 |=> _t3_state == _t3_S1_wait_until)
+;   _auto_thread_t3_wait_until_s0: assert property (@(posedge clk) disable iff (!rst) rst && _t3_state == _t3_S0_wait_until && m1_ar_valid && m1_ar_slv == 1'd1 && id_free1 |=> _t3_state == _t3_S1_wait_until)
 ;   _auto_thread_t3_wait_until_s1: assert property (@(posedge clk) disable iff (!rst) rst && _t3_state == _t3_S1_wait_until && _s1_ar_ch_grant_3 && s1_ar_ready |=> _t3_state == _t3_S0_wait_until)
-;   _auto_thread_t4_wait_until_s0_pending: assert property (@(posedge clk) disable iff (!rst) rst && _t4_state == _t4_S0_wait_until && s0_r_valid && s0_r_id[3] == 1'd0 && !m0_r_ready |=> _t4_state == _t4_S1_wait_until)
-;   _auto_thread_t4_wait_until_s0_complete: assert property (@(posedge clk) disable iff (!rst) rst && _t4_state == _t4_S0_wait_until && s0_r_valid && s0_r_id[3] == 1'd0 && m0_r_ready |=> _t4_state == _t4_S0_wait_until)
+;   _auto_thread_t4_wait_until_s0_pending: assert property (@(posedge clk) disable iff (!rst) rst && _t4_state == _t4_S0_wait_until && from0_m0 && !pick1_m0 && !m0_r_ready |=> _t4_state == _t4_S1_wait_until)
+;   _auto_thread_t4_wait_until_s0_complete: assert property (@(posedge clk) disable iff (!rst) rst && _t4_state == _t4_S0_wait_until && from0_m0 && !pick1_m0 && m0_r_ready |=> _t4_state == _t4_S0_wait_until)
 ;   _auto_thread_t4_wait_until_s1: assert property (@(posedge clk) disable iff (!rst) rst && _t4_state == _t4_S1_wait_until && m0_r_ready |=> _t4_state == _t4_S0_wait_until)
-;   _auto_thread_t5_wait_until_s0_pending: assert property (@(posedge clk) disable iff (!rst) rst && _t5_state == _t5_S0_wait_until && s0_r_valid && s0_r_id[3] == 1'd1 && !m1_r_ready |=> _t5_state == _t5_S1_wait_until)
-;   _auto_thread_t5_wait_until_s0_complete: assert property (@(posedge clk) disable iff (!rst) rst && _t5_state == _t5_S0_wait_until && s0_r_valid && s0_r_id[3] == 1'd1 && m1_r_ready |=> _t5_state == _t5_S0_wait_until)
+;   _auto_thread_t5_wait_until_s0_pending: assert property (@(posedge clk) disable iff (!rst) rst && _t5_state == _t5_S0_wait_until && from0_m1 && !pick1_m1 && !m1_r_ready |=> _t5_state == _t5_S1_wait_until)
+;   _auto_thread_t5_wait_until_s0_complete: assert property (@(posedge clk) disable iff (!rst) rst && _t5_state == _t5_S0_wait_until && from0_m1 && !pick1_m1 && m1_r_ready |=> _t5_state == _t5_S0_wait_until)
 ;   _auto_thread_t5_wait_until_s1: assert property (@(posedge clk) disable iff (!rst) rst && _t5_state == _t5_S1_wait_until && m1_r_ready |=> _t5_state == _t5_S0_wait_until)
-;   _auto_thread_t6_wait_until_s0_pending: assert property (@(posedge clk) disable iff (!rst) rst && _t6_state == _t6_S0_wait_until && s1_r_valid && s1_r_id[3] == 1'd0 && !m0_r_ready |=> _t6_state == _t6_S1_wait_until)
-;   _auto_thread_t6_wait_until_s0_complete: assert property (@(posedge clk) disable iff (!rst) rst && _t6_state == _t6_S0_wait_until && s1_r_valid && s1_r_id[3] == 1'd0 && m0_r_ready |=> _t6_state == _t6_S0_wait_until)
+;   _auto_thread_t6_wait_until_s0_pending: assert property (@(posedge clk) disable iff (!rst) rst && _t6_state == _t6_S0_wait_until && pick1_m0 && !m0_r_ready |=> _t6_state == _t6_S1_wait_until)
+;   _auto_thread_t6_wait_until_s0_complete: assert property (@(posedge clk) disable iff (!rst) rst && _t6_state == _t6_S0_wait_until && pick1_m0 && m0_r_ready |=> _t6_state == _t6_S0_wait_until)
 ;   _auto_thread_t6_wait_until_s1: assert property (@(posedge clk) disable iff (!rst) rst && _t6_state == _t6_S1_wait_until && m0_r_ready |=> _t6_state == _t6_S0_wait_until)
-;   _auto_thread_t7_wait_until_s0_pending: assert property (@(posedge clk) disable iff (!rst) rst && _t7_state == _t7_S0_wait_until && s1_r_valid && s1_r_id[3] == 1'd1 && !m1_r_ready |=> _t7_state == _t7_S1_wait_until)
-;   _auto_thread_t7_wait_until_s0_complete: assert property (@(posedge clk) disable iff (!rst) rst && _t7_state == _t7_S0_wait_until && s1_r_valid && s1_r_id[3] == 1'd1 && m1_r_ready |=> _t7_state == _t7_S0_wait_until)
+;   _auto_thread_t7_wait_until_s0_pending: assert property (@(posedge clk) disable iff (!rst) rst && _t7_state == _t7_S0_wait_until && pick1_m1 && !m1_r_ready |=> _t7_state == _t7_S1_wait_until)
+;   _auto_thread_t7_wait_until_s0_complete: assert property (@(posedge clk) disable iff (!rst) rst && _t7_state == _t7_S0_wait_until && pick1_m1 && m1_r_ready |=> _t7_state == _t7_S0_wait_until)
 ;   _auto_thread_t7_wait_until_s1: assert property (@(posedge clk) disable iff (!rst) rst && _t7_state == _t7_S1_wait_until && m1_r_ready |=> _t7_state == _t7_S0_wait_until)
 ; SMT-LIBv2 description generated by Yosys 0.67+post (git sha1 b8e7da6f40ae8f552c116bf6c359b07c6533e159, Release, AppleClang clang++ 21.0.0.21000099)
 ; yosys-smt2-stbv
 ; yosys-smt2-module Nic400Read2x2
-(define-sort |Nic400Read2x2_s| () (_ BitVec 211))
+(define-sort |Nic400Read2x2_s| () (_ BitVec 229))
 (define-fun |Nic400Read2x2_is| ((state |Nic400Read2x2_s|)) Bool (= ((_ extract 0 0) state) #b1))
-; yosys-smt2-witness {"offset": 0, "path": ["$auto$async2sync.cc:253:execute$2343"], "smtname": 0, "smtoffset": 0, "type": "reg", "width": 3}
-(define-fun |Nic400Read2x2#0| ((state |Nic400Read2x2_s|)) (_ BitVec 3) ((_ extract 3 1) state)) ; $auto$async2sync.cc:253:execute$2343
+; yosys-smt2-witness {"offset": 0, "path": ["$auto$async2sync.cc:253:execute$2402"], "smtname": 0, "smtoffset": 0, "type": "reg", "width": 3}
+(define-fun |Nic400Read2x2#0| ((state |Nic400Read2x2_s|)) (_ BitVec 3) ((_ extract 3 1) state)) ; $auto$async2sync.cc:253:execute$2402
 (define-fun |Nic400Read2x2#1| ((state |Nic400Read2x2_s|)) (_ BitVec 1) ((_ extract 4 4) state)) ; \rst
 (define-fun |Nic400Read2x2#2| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (ite (= ((_ extract 0 0) (|Nic400Read2x2#1| state)) #b1) (|Nic400Read2x2#0| state) #b000)) ; \_threads._arb_inst_s0_ar_ch.hold_owner_r
-; yosys-smt2-witness {"offset": 0, "path": ["$auto$async2sync.cc:253:execute$2341"], "smtname": 3, "smtoffset": 0, "type": "reg", "width": 1}
-(define-fun |Nic400Read2x2#3| ((state |Nic400Read2x2_s|)) (_ BitVec 1) ((_ extract 5 5) state)) ; $auto$async2sync.cc:253:execute$2341
+; yosys-smt2-witness {"offset": 0, "path": ["$auto$async2sync.cc:253:execute$2400"], "smtname": 3, "smtoffset": 0, "type": "reg", "width": 1}
+(define-fun |Nic400Read2x2#3| ((state |Nic400Read2x2_s|)) (_ BitVec 1) ((_ extract 5 5) state)) ; $auto$async2sync.cc:253:execute$2400
 (define-fun |Nic400Read2x2#4| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (bvand (|Nic400Read2x2#1| state) (|Nic400Read2x2#3| state))) ; \_threads._arb_inst_s0_ar_ch.hold_valid_r
-; yosys-smt2-witness {"offset": 0, "path": ["$auto$async2sync.cc:253:execute$2323"], "smtname": 5, "smtoffset": 0, "type": "reg", "width": 1}
-(define-fun |Nic400Read2x2#5| ((state |Nic400Read2x2_s|)) (_ BitVec 1) ((_ extract 6 6) state)) ; $auto$async2sync.cc:253:execute$2323
+; yosys-smt2-witness {"offset": 0, "path": ["$auto$async2sync.cc:253:execute$2382"], "smtname": 5, "smtoffset": 0, "type": "reg", "width": 1}
+(define-fun |Nic400Read2x2#5| ((state |Nic400Read2x2_s|)) (_ BitVec 1) ((_ extract 6 6) state)) ; $auto$async2sync.cc:253:execute$2382
 (define-fun |Nic400Read2x2#6| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (bvand (|Nic400Read2x2#1| state) (|Nic400Read2x2#5| state))) ; \_threads._t0_state
-; yosys-smt2-witness {"offset": 0, "path": ["$auto$async2sync.cc:253:execute$2327"], "smtname": 7, "smtoffset": 0, "type": "reg", "width": 1}
-(define-fun |Nic400Read2x2#7| ((state |Nic400Read2x2_s|)) (_ BitVec 1) ((_ extract 7 7) state)) ; $auto$async2sync.cc:253:execute$2327
+; yosys-smt2-witness {"offset": 0, "path": ["$auto$async2sync.cc:253:execute$2386"], "smtname": 7, "smtoffset": 0, "type": "reg", "width": 1}
+(define-fun |Nic400Read2x2#7| ((state |Nic400Read2x2_s|)) (_ BitVec 1) ((_ extract 7 7) state)) ; $auto$async2sync.cc:253:execute$2386
 (define-fun |Nic400Read2x2#8| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (bvand (|Nic400Read2x2#1| state) (|Nic400Read2x2#7| state))) ; \_threads._t2_state
 (define-fun |Nic400Read2x2#9| ((state |Nic400Read2x2_s|)) (_ BitVec 1) ((_ extract 0 0) (bvlshr (concat #b00000 (concat (|Nic400Read2x2#8| state) (concat #b0 (|Nic400Read2x2#6| state)))) (concat #b00000 (|Nic400Read2x2#2| state))))) ; $flatten\_threads.\_arb_inst_s0_ar_ch.$shiftx$probes.v:55$128_Y
 (define-fun |Nic400Read2x2#10| ((state |Nic400Read2x2_s|)) Bool (and (or  (= ((_ extract 0 0) (|Nic400Read2x2#4| state)) #b1) false) (or  (= ((_ extract 0 0) (|Nic400Read2x2#9| state)) #b1) false))) ; $flatten\_threads.\_arb_inst_s0_ar_ch.$logic_and$probes.v:55$129_Y
-; yosys-smt2-witness {"offset": 0, "path": ["$auto$async2sync.cc:253:execute$2291"], "smtname": 11, "smtoffset": 0, "type": "reg", "width": 1}
-(define-fun |Nic400Read2x2#11| ((state |Nic400Read2x2_s|)) (_ BitVec 1) ((_ extract 8 8) state)) ; $auto$async2sync.cc:253:execute$2291
+; yosys-smt2-witness {"offset": 0, "path": ["$auto$async2sync.cc:253:execute$2350"], "smtname": 11, "smtoffset": 0, "type": "reg", "width": 1}
+(define-fun |Nic400Read2x2#11| ((state |Nic400Read2x2_s|)) (_ BitVec 1) ((_ extract 8 8) state)) ; $auto$async2sync.cc:253:execute$2350
 (define-fun |Nic400Read2x2#12| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (bvand (|Nic400Read2x2#1| state) (|Nic400Read2x2#11| state))) ; \_threads._s0_ar_ch_release_0
-; yosys-smt2-witness {"offset": 0, "path": ["$auto$async2sync.cc:253:execute$2295"], "smtname": 13, "smtoffset": 0, "type": "reg", "width": 1}
-(define-fun |Nic400Read2x2#13| ((state |Nic400Read2x2_s|)) (_ BitVec 1) ((_ extract 9 9) state)) ; $auto$async2sync.cc:253:execute$2295
+; yosys-smt2-witness {"offset": 0, "path": ["$auto$async2sync.cc:253:execute$2354"], "smtname": 13, "smtoffset": 0, "type": "reg", "width": 1}
+(define-fun |Nic400Read2x2#13| ((state |Nic400Read2x2_s|)) (_ BitVec 1) ((_ extract 9 9) state)) ; $auto$async2sync.cc:253:execute$2354
 (define-fun |Nic400Read2x2#14| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (bvand (|Nic400Read2x2#1| state) (|Nic400Read2x2#13| state))) ; \_threads._s0_ar_ch_release_2
 (define-fun |Nic400Read2x2#15| ((state |Nic400Read2x2_s|)) (_ BitVec 1) ((_ extract 0 0) (bvlshr (concat #b00000 (concat (|Nic400Read2x2#14| state) (concat #b0 (|Nic400Read2x2#12| state)))) (concat #b00000 (|Nic400Read2x2#2| state))))) ; $flatten\_threads.\_arb_inst_s0_ar_ch.$shiftx$probes.v:55$130_Y
 (define-fun |Nic400Read2x2#16| ((state |Nic400Read2x2_s|)) Bool (not (or  (= ((_ extract 0 0) (|Nic400Read2x2#15| state)) #b1) false))) ; $flatten\_threads.\_arb_inst_s0_ar_ch.$logic_not$probes.v:55$131_Y
 (define-fun |Nic400Read2x2#17| ((state |Nic400Read2x2_s|)) Bool (and (or  (|Nic400Read2x2#10| state) false) (or  (|Nic400Read2x2#16| state) false))) ; $flatten\_threads.\_arb_inst_s0_ar_ch.$1\arb_found[0:0]
 (define-fun |Nic400Read2x2#18| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (ite (|Nic400Read2x2#17| state) (|Nic400Read2x2#2| state) #b000)) ; $flatten\_threads.\_arb_inst_s0_ar_ch.$1\grant_requester[2:0]
-; yosys-smt2-witness {"offset": 0, "path": ["$auto$async2sync.cc:253:execute$2339"], "smtname": 19, "smtoffset": 0, "type": "reg", "width": 3}
-(define-fun |Nic400Read2x2#19| ((state |Nic400Read2x2_s|)) (_ BitVec 3) ((_ extract 12 10) state)) ; $auto$async2sync.cc:253:execute$2339
+; yosys-smt2-witness {"offset": 0, "path": ["$auto$async2sync.cc:253:execute$2398"], "smtname": 19, "smtoffset": 0, "type": "reg", "width": 3}
+(define-fun |Nic400Read2x2#19| ((state |Nic400Read2x2_s|)) (_ BitVec 3) ((_ extract 12 10) state)) ; $auto$async2sync.cc:253:execute$2398
 (define-fun |Nic400Read2x2#20| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (ite (= ((_ extract 0 0) (|Nic400Read2x2#1| state)) #b1) (|Nic400Read2x2#19| state) #b000)) ; \_threads._arb_inst_s0_ar_ch.rr_ptr_r
 (define-fun |Nic400Read2x2#21| ((state |Nic400Read2x2_s|)) Bool (not (or  (|Nic400Read2x2#17| state) false))) ; $flatten\_threads.\_arb_inst_s0_ar_ch.$logic_not$probes.v:62$141_Y
 (define-fun |Nic400Read2x2#22| ((state |Nic400Read2x2_s|)) (_ BitVec 1) ((_ extract 0 0) (ite (bvsge (concat #b00000000000000000000000000000 (|Nic400Read2x2#20| state)) #b00000000000000000000000000000000) (bvlshr (concat #b00000000000000000000000000000 (concat (|Nic400Read2x2#8| state) (concat #b0 (|Nic400Read2x2#6| state)))) (concat #b00000000000000000000000000000 (|Nic400Read2x2#20| state))) (bvshl (concat #b00000000000000000000000000000 (concat (|Nic400Read2x2#8| state) (concat #b0 (|Nic400Read2x2#6| state)))) (bvneg (concat #b00000000000000000000000000000 (|Nic400Read2x2#20| state))))))) ; $flatten\_threads.\_arb_inst_s0_ar_ch.$shiftx$probes.v:62$144_Y
 (define-fun |Nic400Read2x2#23| ((state |Nic400Read2x2_s|)) Bool (and (or  (|Nic400Read2x2#21| state) false) (or  (= ((_ extract 0 0) (|Nic400Read2x2#22| state)) #b1) false))) ; $flatten\_threads.\_arb_inst_s0_ar_ch.$logic_and$probes.v:62$145_Y
 (define-fun |Nic400Read2x2#24| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (ite (|Nic400Read2x2#23| state) (|Nic400Read2x2#20| state) (|Nic400Read2x2#18| state))) ; $flatten\_threads.\_arb_inst_s0_ar_ch.$2\grant_requester[2:0]
-(define-fun |Nic400Read2x2#25| ((state |Nic400Read2x2_s|)) (_ BitVec 4) (bvadd (concat #b0 (|Nic400Read2x2#20| state)) #b0001)) ; { $auto$wreduce.cc:514:run$2200 [3] $auto$opt_expr.cc:206:group_cell_inputs$2475 }
+(define-fun |Nic400Read2x2#25| ((state |Nic400Read2x2_s|)) (_ BitVec 4) (bvadd (concat #b0 (|Nic400Read2x2#20| state)) #b0001)) ; { $auto$wreduce.cc:514:run$2287 [3] $auto$opt_expr.cc:206:group_cell_inputs$2542 }
 (define-fun |Nic400Read2x2#26| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (bvor (ite (|Nic400Read2x2#17| state) #b1 #b0) (ite (|Nic400Read2x2#23| state) #b1 #b0))) ; $flatten\_threads.\_arb_inst_s0_ar_ch.$2\arb_found[0:0]
 (define-fun |Nic400Read2x2#27| ((state |Nic400Read2x2_s|)) Bool (not (or  (= ((_ extract 0 0) (|Nic400Read2x2#26| state)) #b1) false))) ; $flatten\_threads.\_arb_inst_s0_ar_ch.$logic_not$probes.v:62$164_Y
 (define-fun |Nic400Read2x2#28| ((state |Nic400Read2x2_s|)) (_ BitVec 1) ((_ extract 0 0) (ite (bvsge (concat #b00000000000000000000000000000 ((_ extract 2 0) (|Nic400Read2x2#25| state))) #b00000000000000000000000000000000) (bvlshr (concat #b00000000000000000000000000000 (concat (|Nic400Read2x2#8| state) (concat #b0 (|Nic400Read2x2#6| state)))) (concat #b00000000000000000000000000000 ((_ extract 2 0) (|Nic400Read2x2#25| state)))) (bvshl (concat #b00000000000000000000000000000 (concat (|Nic400Read2x2#8| state) (concat #b0 (|Nic400Read2x2#6| state)))) (bvneg (concat #b00000000000000000000000000000 ((_ extract 2 0) (|Nic400Read2x2#25| state)))))))) ; $flatten\_threads.\_arb_inst_s0_ar_ch.$shiftx$probes.v:62$167_Y
 (define-fun |Nic400Read2x2#29| ((state |Nic400Read2x2_s|)) Bool (and (or  (|Nic400Read2x2#27| state) false) (or  (= ((_ extract 0 0) (|Nic400Read2x2#28| state)) #b1) false))) ; $flatten\_threads.\_arb_inst_s0_ar_ch.$logic_and$probes.v:62$168_Y
 (define-fun |Nic400Read2x2#30| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (ite (|Nic400Read2x2#29| state) ((_ extract 2 0) (|Nic400Read2x2#25| state)) (|Nic400Read2x2#24| state))) ; $flatten\_threads.\_arb_inst_s0_ar_ch.$3\grant_requester[2:0]
-(define-fun |Nic400Read2x2#31| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (bvadd (concat #b0 ((_ extract 2 1) (|Nic400Read2x2#20| state))) #b001)) ; { $auto$wreduce.cc:514:run$2224 [3] $auto$opt_expr.cc:206:group_cell_inputs$2479 [1:0] }
+(define-fun |Nic400Read2x2#31| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (bvadd (concat #b0 ((_ extract 2 1) (|Nic400Read2x2#20| state))) #b001)) ; { $auto$wreduce.cc:514:run$2317 [3] $auto$opt_expr.cc:206:group_cell_inputs$2546 [1:0] }
 (define-fun |Nic400Read2x2#32| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (bvor (|Nic400Read2x2#26| state) (ite (|Nic400Read2x2#29| state) #b1 #b0))) ; $flatten\_threads.\_arb_inst_s0_ar_ch.$3\arb_found[0:0]
 (define-fun |Nic400Read2x2#33| ((state |Nic400Read2x2_s|)) Bool (not (or  (= ((_ extract 0 0) (|Nic400Read2x2#32| state)) #b1) false))) ; $flatten\_threads.\_arb_inst_s0_ar_ch.$logic_not$probes.v:62$187_Y
 (define-fun |Nic400Read2x2#34| ((state |Nic400Read2x2_s|)) (_ BitVec 1) ((_ extract 0 0) (ite (bvsge (concat #b00000000000000000000000000000 (concat ((_ extract 1 0) (|Nic400Read2x2#31| state)) ((_ extract 0 0) (|Nic400Read2x2#20| state)))) #b00000000000000000000000000000000) (bvlshr (concat #b00000000000000000000000000000 (concat (|Nic400Read2x2#8| state) (concat #b0 (|Nic400Read2x2#6| state)))) (concat #b00000000000000000000000000000 (concat ((_ extract 1 0) (|Nic400Read2x2#31| state)) ((_ extract 0 0) (|Nic400Read2x2#20| state))))) (bvshl (concat #b00000000000000000000000000000 (concat (|Nic400Read2x2#8| state) (concat #b0 (|Nic400Read2x2#6| state)))) (bvneg (concat #b00000000000000000000000000000 (concat ((_ extract 1 0) (|Nic400Read2x2#31| state)) ((_ extract 0 0) (|Nic400Read2x2#20| state))))))))) ; $flatten\_threads.\_arb_inst_s0_ar_ch.$shiftx$probes.v:62$190_Y
 (define-fun |Nic400Read2x2#35| ((state |Nic400Read2x2_s|)) Bool (and (or  (|Nic400Read2x2#33| state) false) (or  (= ((_ extract 0 0) (|Nic400Read2x2#34| state)) #b1) false))) ; $flatten\_threads.\_arb_inst_s0_ar_ch.$logic_and$probes.v:62$191_Y
 (define-fun |Nic400Read2x2#36| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (ite (|Nic400Read2x2#35| state) (concat ((_ extract 1 0) (|Nic400Read2x2#31| state)) ((_ extract 0 0) (|Nic400Read2x2#20| state))) (|Nic400Read2x2#30| state))) ; $flatten\_threads.\_arb_inst_s0_ar_ch.$4\grant_requester[2:0]
-(define-fun |Nic400Read2x2#37| ((state |Nic400Read2x2_s|)) (_ BitVec 4) (bvadd (concat #b0 (|Nic400Read2x2#20| state)) #b0011)) ; { $auto$wreduce.cc:514:run$2252 [3] $auto$opt_expr.cc:206:group_cell_inputs$2483 }
+(define-fun |Nic400Read2x2#37| ((state |Nic400Read2x2_s|)) (_ BitVec 4) (bvadd (concat #b0 (|Nic400Read2x2#20| state)) #b0011)) ; { $auto$wreduce.cc:514:run$2344 [3] $auto$opt_expr.cc:206:group_cell_inputs$2550 }
 (define-fun |Nic400Read2x2#38| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (bvor (|Nic400Read2x2#32| state) (ite (|Nic400Read2x2#35| state) #b1 #b0))) ; $flatten\_threads.\_arb_inst_s0_ar_ch.$4\arb_found[0:0]
 (define-fun |Nic400Read2x2#39| ((state |Nic400Read2x2_s|)) Bool (not (or  (= ((_ extract 0 0) (|Nic400Read2x2#38| state)) #b1) false))) ; $flatten\_threads.\_arb_inst_s0_ar_ch.$logic_not$probes.v:62$210_Y
 (define-fun |Nic400Read2x2#40| ((state |Nic400Read2x2_s|)) (_ BitVec 1) ((_ extract 0 0) (ite (bvsge (concat #b00000000000000000000000000000 ((_ extract 2 0) (|Nic400Read2x2#37| state))) #b00000000000000000000000000000000) (bvlshr (concat #b00000000000000000000000000000 (concat (|Nic400Read2x2#8| state) (concat #b0 (|Nic400Read2x2#6| state)))) (concat #b00000000000000000000000000000 ((_ extract 2 0) (|Nic400Read2x2#37| state)))) (bvshl (concat #b00000000000000000000000000000 (concat (|Nic400Read2x2#8| state) (concat #b0 (|Nic400Read2x2#6| state)))) (bvneg (concat #b00000000000000000000000000000 ((_ extract 2 0) (|Nic400Read2x2#37| state)))))))) ; $flatten\_threads.\_arb_inst_s0_ar_ch.$shiftx$probes.v:62$213_Y
 (define-fun |Nic400Read2x2#41| ((state |Nic400Read2x2_s|)) Bool (and (or  (|Nic400Read2x2#39| state) false) (or  (= ((_ extract 0 0) (|Nic400Read2x2#40| state)) #b1) false))) ; $flatten\_threads.\_arb_inst_s0_ar_ch.$logic_and$probes.v:62$214_Y
 (define-fun |Nic400Read2x2#42| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (ite (|Nic400Read2x2#41| state) ((_ extract 2 0) (|Nic400Read2x2#37| state)) (|Nic400Read2x2#36| state))) ; $flatten\_threads.\_arb_inst_s0_ar_ch.$5\grant_requester[2:0]
-(define-fun |Nic400Read2x2#43| ((state |Nic400Read2x2_s|)) (_ BitVec 2) (bvadd (concat #b0 ((_ extract 2 2) (|Nic400Read2x2#20| state))) #b01)) ; { $auto$wreduce.cc:514:run$2282 [3] $auto$opt_expr.cc:206:group_cell_inputs$2487 [0] }
+(define-fun |Nic400Read2x2#43| ((state |Nic400Read2x2_s|)) (_ BitVec 2) (bvadd (concat #b0 ((_ extract 2 2) (|Nic400Read2x2#20| state))) #b01)) ; { $auto$wreduce.cc:514:run$2299 [3] $auto$opt_expr.cc:206:group_cell_inputs$2554 [0] }
 (define-fun |Nic400Read2x2#44| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (bvor (|Nic400Read2x2#38| state) (ite (|Nic400Read2x2#41| state) #b1 #b0))) ; $flatten\_threads.\_arb_inst_s0_ar_ch.$5\arb_found[0:0]
 (define-fun |Nic400Read2x2#45| ((state |Nic400Read2x2_s|)) Bool (not (or  (= ((_ extract 0 0) (|Nic400Read2x2#44| state)) #b1) false))) ; $flatten\_threads.\_arb_inst_s0_ar_ch.$logic_not$probes.v:62$233_Y
 (define-fun |Nic400Read2x2#46| ((state |Nic400Read2x2_s|)) (_ BitVec 1) ((_ extract 0 0) (ite (bvsge (concat #b00000000000000000000000000000 (concat ((_ extract 0 0) (|Nic400Read2x2#43| state)) ((_ extract 1 0) (|Nic400Read2x2#20| state)))) #b00000000000000000000000000000000) (bvlshr (concat #b00000000000000000000000000000 (concat (|Nic400Read2x2#8| state) (concat #b0 (|Nic400Read2x2#6| state)))) (concat #b00000000000000000000000000000 (concat ((_ extract 0 0) (|Nic400Read2x2#43| state)) ((_ extract 1 0) (|Nic400Read2x2#20| state))))) (bvshl (concat #b00000000000000000000000000000 (concat (|Nic400Read2x2#8| state) (concat #b0 (|Nic400Read2x2#6| state)))) (bvneg (concat #b00000000000000000000000000000 (concat ((_ extract 0 0) (|Nic400Read2x2#43| state)) ((_ extract 1 0) (|Nic400Read2x2#20| state))))))))) ; $flatten\_threads.\_arb_inst_s0_ar_ch.$shiftx$probes.v:62$236_Y
 (define-fun |Nic400Read2x2#47| ((state |Nic400Read2x2_s|)) Bool (and (or  (|Nic400Read2x2#45| state) false) (or  (= ((_ extract 0 0) (|Nic400Read2x2#46| state)) #b1) false))) ; $flatten\_threads.\_arb_inst_s0_ar_ch.$logic_and$probes.v:62$237_Y
 (define-fun |Nic400Read2x2#48| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (ite (|Nic400Read2x2#47| state) (concat ((_ extract 0 0) (|Nic400Read2x2#43| state)) ((_ extract 1 0) (|Nic400Read2x2#20| state))) (|Nic400Read2x2#42| state))) ; $flatten\_threads.\_arb_inst_s0_ar_ch.$6\grant_requester[2:0]
-(define-fun |Nic400Read2x2#49| ((state |Nic400Read2x2_s|)) (_ BitVec 4) (bvadd (concat #b0 (|Nic400Read2x2#20| state)) #b0101)) ; { $auto$wreduce.cc:514:run$2222 [3] $auto$opt_expr.cc:206:group_cell_inputs$2491 }
+(define-fun |Nic400Read2x2#49| ((state |Nic400Read2x2_s|)) (_ BitVec 4) (bvadd (concat #b0 (|Nic400Read2x2#20| state)) #b0101)) ; { $auto$wreduce.cc:514:run$2272 [3] $auto$opt_expr.cc:206:group_cell_inputs$2558 }
 (define-fun |Nic400Read2x2#50| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (bvor (|Nic400Read2x2#44| state) (ite (|Nic400Read2x2#47| state) #b1 #b0))) ; $flatten\_threads.\_arb_inst_s0_ar_ch.$6\arb_found[0:0]
 (define-fun |Nic400Read2x2#51| ((state |Nic400Read2x2_s|)) Bool (not (or  (= ((_ extract 0 0) (|Nic400Read2x2#50| state)) #b1) false))) ; $flatten\_threads.\_arb_inst_s0_ar_ch.$logic_not$probes.v:62$256_Y
 (define-fun |Nic400Read2x2#52| ((state |Nic400Read2x2_s|)) (_ BitVec 1) ((_ extract 0 0) (ite (bvsge (concat #b00000000000000000000000000000 ((_ extract 2 0) (|Nic400Read2x2#49| state))) #b00000000000000000000000000000000) (bvlshr (concat #b00000000000000000000000000000 (concat (|Nic400Read2x2#8| state) (concat #b0 (|Nic400Read2x2#6| state)))) (concat #b00000000000000000000000000000 ((_ extract 2 0) (|Nic400Read2x2#49| state)))) (bvshl (concat #b00000000000000000000000000000 (concat (|Nic400Read2x2#8| state) (concat #b0 (|Nic400Read2x2#6| state)))) (bvneg (concat #b00000000000000000000000000000 ((_ extract 2 0) (|Nic400Read2x2#49| state)))))))) ; $flatten\_threads.\_arb_inst_s0_ar_ch.$shiftx$probes.v:62$259_Y
 (define-fun |Nic400Read2x2#53| ((state |Nic400Read2x2_s|)) Bool (and (or  (|Nic400Read2x2#51| state) false) (or  (= ((_ extract 0 0) (|Nic400Read2x2#52| state)) #b1) false))) ; $flatten\_threads.\_arb_inst_s0_ar_ch.$logic_and$probes.v:62$260_Y
 (define-fun |Nic400Read2x2#54| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (ite (|Nic400Read2x2#53| state) ((_ extract 2 0) (|Nic400Read2x2#49| state)) (|Nic400Read2x2#48| state))) ; $flatten\_threads.\_arb_inst_s0_ar_ch.$7\grant_requester[2:0]
-(define-fun |Nic400Read2x2#55| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (bvadd (concat #b0 ((_ extract 2 1) (|Nic400Read2x2#20| state))) #b011)) ; { $auto$wreduce.cc:514:run$2212 [3] $auto$opt_expr.cc:206:group_cell_inputs$2495 [1:0] }
+(define-fun |Nic400Read2x2#55| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (bvadd (concat #b0 ((_ extract 2 1) (|Nic400Read2x2#20| state))) #b011)) ; { $auto$wreduce.cc:514:run$2263 [3] $auto$opt_expr.cc:206:group_cell_inputs$2562 [1:0] }
 (define-fun |Nic400Read2x2#56| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (bvor (|Nic400Read2x2#50| state) (ite (|Nic400Read2x2#53| state) #b1 #b0))) ; $flatten\_threads.\_arb_inst_s0_ar_ch.$7\arb_found[0:0]
 (define-fun |Nic400Read2x2#57| ((state |Nic400Read2x2_s|)) Bool (not (or  (= ((_ extract 0 0) (|Nic400Read2x2#56| state)) #b1) false))) ; $flatten\_threads.\_arb_inst_s0_ar_ch.$logic_not$probes.v:62$279_Y
 (define-fun |Nic400Read2x2#58| ((state |Nic400Read2x2_s|)) (_ BitVec 1) ((_ extract 0 0) (ite (bvsge (concat #b00000000000000000000000000000 (concat ((_ extract 1 0) (|Nic400Read2x2#55| state)) ((_ extract 0 0) (|Nic400Read2x2#20| state)))) #b00000000000000000000000000000000) (bvlshr (concat #b00000000000000000000000000000 (concat (|Nic400Read2x2#8| state) (concat #b0 (|Nic400Read2x2#6| state)))) (concat #b00000000000000000000000000000 (concat ((_ extract 1 0) (|Nic400Read2x2#55| state)) ((_ extract 0 0) (|Nic400Read2x2#20| state))))) (bvshl (concat #b00000000000000000000000000000 (concat (|Nic400Read2x2#8| state) (concat #b0 (|Nic400Read2x2#6| state)))) (bvneg (concat #b00000000000000000000000000000 (concat ((_ extract 1 0) (|Nic400Read2x2#55| state)) ((_ extract 0 0) (|Nic400Read2x2#20| state))))))))) ; $flatten\_threads.\_arb_inst_s0_ar_ch.$shiftx$probes.v:62$282_Y
 (define-fun |Nic400Read2x2#59| ((state |Nic400Read2x2_s|)) Bool (and (or  (|Nic400Read2x2#57| state) false) (or  (= ((_ extract 0 0) (|Nic400Read2x2#58| state)) #b1) false))) ; $flatten\_threads.\_arb_inst_s0_ar_ch.$logic_and$probes.v:62$283_Y
 (define-fun |Nic400Read2x2#60| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (ite (|Nic400Read2x2#59| state) (concat ((_ extract 1 0) (|Nic400Read2x2#55| state)) ((_ extract 0 0) (|Nic400Read2x2#20| state))) (|Nic400Read2x2#54| state))) ; $flatten\_threads.\_arb_inst_s0_ar_ch.$8\grant_requester[2:0]
-(define-fun |Nic400Read2x2#61| ((state |Nic400Read2x2_s|)) (_ BitVec 4) (bvadd (concat #b0 (|Nic400Read2x2#20| state)) #b0111)) ; { $auto$wreduce.cc:514:run$2204 [3] $auto$opt_expr.cc:206:group_cell_inputs$2499 }
+(define-fun |Nic400Read2x2#61| ((state |Nic400Read2x2_s|)) (_ BitVec 4) (bvadd (concat #b0 (|Nic400Read2x2#20| state)) #b0111)) ; { $auto$wreduce.cc:514:run$2254 [3] $auto$opt_expr.cc:206:group_cell_inputs$2566 }
 (define-fun |Nic400Read2x2#62| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (bvor (|Nic400Read2x2#56| state) (ite (|Nic400Read2x2#59| state) #b1 #b0))) ; $flatten\_threads.\_arb_inst_s0_ar_ch.$8\arb_found[0:0]
 (define-fun |Nic400Read2x2#63| ((state |Nic400Read2x2_s|)) Bool (not (or  (= ((_ extract 0 0) (|Nic400Read2x2#62| state)) #b1) false))) ; $flatten\_threads.\_arb_inst_s0_ar_ch.$logic_not$probes.v:62$302_Y
 (define-fun |Nic400Read2x2#64| ((state |Nic400Read2x2_s|)) (_ BitVec 1) ((_ extract 0 0) (ite (bvsge (concat #b00000000000000000000000000000 ((_ extract 2 0) (|Nic400Read2x2#61| state))) #b00000000000000000000000000000000) (bvlshr (concat #b00000000000000000000000000000 (concat (|Nic400Read2x2#8| state) (concat #b0 (|Nic400Read2x2#6| state)))) (concat #b00000000000000000000000000000 ((_ extract 2 0) (|Nic400Read2x2#61| state)))) (bvshl (concat #b00000000000000000000000000000 (concat (|Nic400Read2x2#8| state) (concat #b0 (|Nic400Read2x2#6| state)))) (bvneg (concat #b00000000000000000000000000000 ((_ extract 2 0) (|Nic400Read2x2#61| state)))))))) ; $flatten\_threads.\_arb_inst_s0_ar_ch.$shiftx$probes.v:62$305_Y
@@ -108,128 +108,128 @@
 ; yosys-smt2-wire _threads._arb_inst_s0_ar_ch.hold_valid_r 1
 (define-fun |Nic400Read2x2_n _threads._arb_inst_s0_ar_ch.hold_valid_r| ((state |Nic400Read2x2_s|)) Bool (= ((_ extract 0 0) (|Nic400Read2x2#4| state)) #b1))
 (define-fun |Nic400Read2x2#68| ((state |Nic400Read2x2_s|)) (_ BitVec 4) (bvneg (concat #b0 (|Nic400Read2x2#2| state)))) ; $flatten\_threads.\_arb_inst_s0_ar_ch.$neg$probes.v:59$138_Y
-(define-fun |Nic400Read2x2#69| ((state |Nic400Read2x2_s|)) (_ BitVec 3) ((_ extract 2 0) (ite (bvsge (|Nic400Read2x2#68| state) #b0000) (bvlshr #b0001 (|Nic400Read2x2#68| state)) (bvshl #b0001 (bvneg (|Nic400Read2x2#68| state)))))) ; $auto$wreduce.cc:514:run$2189 [2:0]
-(define-fun |Nic400Read2x2#70| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (ite (|Nic400Read2x2#17| state) (|Nic400Read2x2#69| state) #b000)) ; $auto$wreduce.cc:514:run$2235 [2:0]
+(define-fun |Nic400Read2x2#69| ((state |Nic400Read2x2_s|)) (_ BitVec 3) ((_ extract 2 0) (ite (bvsge (|Nic400Read2x2#68| state) #b0000) (bvlshr #b0001 (|Nic400Read2x2#68| state)) (bvshl #b0001 (bvneg (|Nic400Read2x2#68| state)))))) ; $auto$wreduce.cc:514:run$2260 [2:0]
+(define-fun |Nic400Read2x2#70| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (ite (|Nic400Read2x2#17| state) (|Nic400Read2x2#69| state) #b000)) ; $auto$wreduce.cc:514:run$2253 [2:0]
 (define-fun |Nic400Read2x2#71| ((state |Nic400Read2x2_s|)) (_ BitVec 33) (bvneg (concat #b000000000000000000000000000000 (|Nic400Read2x2#20| state)))) ; $flatten\_threads.\_arb_inst_s0_ar_ch.$neg$probes.v:66$157_Y
-(define-fun |Nic400Read2x2#72| ((state |Nic400Read2x2_s|)) (_ BitVec 3) ((_ extract 2 0) (ite (bvsge (|Nic400Read2x2#71| state) #b000000000000000000000000000000000) (bvlshr #b000000000000000000000000000000001 (|Nic400Read2x2#71| state)) (bvshl #b000000000000000000000000000000001 (bvneg (|Nic400Read2x2#71| state)))))) ; $auto$wreduce.cc:514:run$2192 [2:0]
-(define-fun |Nic400Read2x2#73| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (bvnot (|Nic400Read2x2#72| state))) ; $auto$wreduce.cc:514:run$2193 [2:0]
-(define-fun |Nic400Read2x2#74| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (bvand (|Nic400Read2x2#70| state) (|Nic400Read2x2#73| state))) ; $auto$wreduce.cc:514:run$2194 [2:0]
-(define-fun |Nic400Read2x2#75| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (bvor (|Nic400Read2x2#74| state) (|Nic400Read2x2#72| state))) ; $auto$wreduce.cc:514:run$2196 [2:0]
-(define-fun |Nic400Read2x2#76| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (ite (|Nic400Read2x2#23| state) (|Nic400Read2x2#75| state) (|Nic400Read2x2#70| state))) ; $auto$wreduce.cc:514:run$2191 [2:0]
+(define-fun |Nic400Read2x2#72| ((state |Nic400Read2x2_s|)) (_ BitVec 3) ((_ extract 2 0) (ite (bvsge (|Nic400Read2x2#71| state) #b000000000000000000000000000000000) (bvlshr #b000000000000000000000000000000001 (|Nic400Read2x2#71| state)) (bvshl #b000000000000000000000000000000001 (bvneg (|Nic400Read2x2#71| state)))))) ; $auto$wreduce.cc:514:run$2281 [2:0]
+(define-fun |Nic400Read2x2#73| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (bvnot (|Nic400Read2x2#72| state))) ; $auto$wreduce.cc:514:run$2282 [2:0]
+(define-fun |Nic400Read2x2#74| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (bvand (|Nic400Read2x2#70| state) (|Nic400Read2x2#73| state))) ; $auto$wreduce.cc:514:run$2283 [2:0]
+(define-fun |Nic400Read2x2#75| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (bvor (|Nic400Read2x2#74| state) (|Nic400Read2x2#72| state))) ; $auto$wreduce.cc:514:run$2284 [2:0]
+(define-fun |Nic400Read2x2#76| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (ite (|Nic400Read2x2#23| state) (|Nic400Read2x2#75| state) (|Nic400Read2x2#70| state))) ; $auto$wreduce.cc:514:run$2270 [2:0]
 (define-fun |Nic400Read2x2#77| ((state |Nic400Read2x2_s|)) (_ BitVec 33) (bvneg (concat #b000000000000000000000000000000 ((_ extract 2 0) (|Nic400Read2x2#25| state))))) ; $flatten\_threads.\_arb_inst_s0_ar_ch.$neg$probes.v:66$180_Y
-(define-fun |Nic400Read2x2#78| ((state |Nic400Read2x2_s|)) (_ BitVec 3) ((_ extract 2 0) (ite (bvsge (|Nic400Read2x2#77| state) #b000000000000000000000000000000000) (bvlshr #b000000000000000000000000000000001 (|Nic400Read2x2#77| state)) (bvshl #b000000000000000000000000000000001 (bvneg (|Nic400Read2x2#77| state)))))) ; $auto$wreduce.cc:514:run$2217 [2:0]
-(define-fun |Nic400Read2x2#79| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (bvnot (|Nic400Read2x2#78| state))) ; $auto$wreduce.cc:514:run$2218 [2:0]
-(define-fun |Nic400Read2x2#80| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (bvand (|Nic400Read2x2#76| state) (|Nic400Read2x2#79| state))) ; $auto$wreduce.cc:514:run$2219 [2:0]
-(define-fun |Nic400Read2x2#81| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (bvor (|Nic400Read2x2#80| state) (|Nic400Read2x2#78| state))) ; $auto$wreduce.cc:514:run$2221 [2:0]
-(define-fun |Nic400Read2x2#82| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (ite (|Nic400Read2x2#29| state) (|Nic400Read2x2#81| state) (|Nic400Read2x2#76| state))) ; $auto$wreduce.cc:514:run$2203 [2:0]
+(define-fun |Nic400Read2x2#78| ((state |Nic400Read2x2_s|)) (_ BitVec 3) ((_ extract 2 0) (ite (bvsge (|Nic400Read2x2#77| state) #b000000000000000000000000000000000) (bvlshr #b000000000000000000000000000000001 (|Nic400Read2x2#77| state)) (bvshl #b000000000000000000000000000000001 (bvneg (|Nic400Read2x2#77| state)))))) ; $auto$wreduce.cc:514:run$2307 [2:0]
+(define-fun |Nic400Read2x2#79| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (bvnot (|Nic400Read2x2#78| state))) ; $auto$wreduce.cc:514:run$2308 [2:0]
+(define-fun |Nic400Read2x2#80| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (bvand (|Nic400Read2x2#76| state) (|Nic400Read2x2#79| state))) ; $auto$wreduce.cc:514:run$2312 [2:0]
+(define-fun |Nic400Read2x2#81| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (bvor (|Nic400Read2x2#80| state) (|Nic400Read2x2#78| state))) ; $auto$wreduce.cc:514:run$2314 [2:0]
+(define-fun |Nic400Read2x2#82| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (ite (|Nic400Read2x2#29| state) (|Nic400Read2x2#81| state) (|Nic400Read2x2#76| state))) ; $auto$wreduce.cc:514:run$2293 [2:0]
 (define-fun |Nic400Read2x2#83| ((state |Nic400Read2x2_s|)) (_ BitVec 33) (bvneg (concat #b000000000000000000000000000000 (concat ((_ extract 1 0) (|Nic400Read2x2#31| state)) ((_ extract 0 0) (|Nic400Read2x2#20| state)))))) ; $flatten\_threads.\_arb_inst_s0_ar_ch.$neg$probes.v:66$203_Y
-(define-fun |Nic400Read2x2#84| ((state |Nic400Read2x2_s|)) (_ BitVec 3) ((_ extract 2 0) (ite (bvsge (|Nic400Read2x2#83| state) #b000000000000000000000000000000000) (bvlshr #b000000000000000000000000000000001 (|Nic400Read2x2#83| state)) (bvshl #b000000000000000000000000000000001 (bvneg (|Nic400Read2x2#83| state)))))) ; $auto$wreduce.cc:514:run$2242 [2:0]
-(define-fun |Nic400Read2x2#85| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (bvnot (|Nic400Read2x2#84| state))) ; $auto$wreduce.cc:514:run$2246 [2:0]
-(define-fun |Nic400Read2x2#86| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (bvand (|Nic400Read2x2#82| state) (|Nic400Read2x2#85| state))) ; $auto$wreduce.cc:514:run$2247 [2:0]
-(define-fun |Nic400Read2x2#87| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (bvor (|Nic400Read2x2#86| state) (|Nic400Read2x2#84| state))) ; $auto$wreduce.cc:514:run$2249 [2:0]
-(define-fun |Nic400Read2x2#88| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (ite (|Nic400Read2x2#35| state) (|Nic400Read2x2#87| state) (|Nic400Read2x2#82| state))) ; $auto$wreduce.cc:514:run$2229 [2:0]
+(define-fun |Nic400Read2x2#84| ((state |Nic400Read2x2_s|)) (_ BitVec 3) ((_ extract 2 0) (ite (bvsge (|Nic400Read2x2#83| state) #b000000000000000000000000000000000) (bvlshr #b000000000000000000000000000000001 (|Nic400Read2x2#83| state)) (bvshl #b000000000000000000000000000000001 (bvneg (|Nic400Read2x2#83| state)))))) ; $auto$wreduce.cc:514:run$2334 [2:0]
+(define-fun |Nic400Read2x2#85| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (bvnot (|Nic400Read2x2#84| state))) ; $auto$wreduce.cc:514:run$2336 [2:0]
+(define-fun |Nic400Read2x2#86| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (bvand (|Nic400Read2x2#82| state) (|Nic400Read2x2#85| state))) ; $auto$wreduce.cc:514:run$2339 [2:0]
+(define-fun |Nic400Read2x2#87| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (bvor (|Nic400Read2x2#86| state) (|Nic400Read2x2#84| state))) ; $auto$wreduce.cc:514:run$2343 [2:0]
+(define-fun |Nic400Read2x2#88| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (ite (|Nic400Read2x2#35| state) (|Nic400Read2x2#87| state) (|Nic400Read2x2#82| state))) ; $auto$wreduce.cc:514:run$2321 [2:0]
 (define-fun |Nic400Read2x2#89| ((state |Nic400Read2x2_s|)) (_ BitVec 33) (bvneg (concat #b000000000000000000000000000000 ((_ extract 2 0) (|Nic400Read2x2#37| state))))) ; $flatten\_threads.\_arb_inst_s0_ar_ch.$neg$probes.v:66$226_Y
-(define-fun |Nic400Read2x2#90| ((state |Nic400Read2x2_s|)) (_ BitVec 3) ((_ extract 2 0) (ite (bvsge (|Nic400Read2x2#89| state) #b000000000000000000000000000000000) (bvlshr #b000000000000000000000000000000001 (|Nic400Read2x2#89| state)) (bvshl #b000000000000000000000000000000001 (bvneg (|Nic400Read2x2#89| state)))))) ; $auto$wreduce.cc:514:run$2272 [2:0]
-(define-fun |Nic400Read2x2#91| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (bvnot (|Nic400Read2x2#90| state))) ; $auto$wreduce.cc:514:run$2273 [2:0]
-(define-fun |Nic400Read2x2#92| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (bvand (|Nic400Read2x2#88| state) (|Nic400Read2x2#91| state))) ; $auto$wreduce.cc:514:run$2277 [2:0]
-(define-fun |Nic400Read2x2#93| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (bvor (|Nic400Read2x2#92| state) (|Nic400Read2x2#90| state))) ; $auto$wreduce.cc:514:run$2278 [2:0]
-(define-fun |Nic400Read2x2#94| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (ite (|Nic400Read2x2#41| state) (|Nic400Read2x2#93| state) (|Nic400Read2x2#88| state))) ; $auto$wreduce.cc:514:run$2259 [2:0]
+(define-fun |Nic400Read2x2#90| ((state |Nic400Read2x2_s|)) (_ BitVec 3) ((_ extract 2 0) (ite (bvsge (|Nic400Read2x2#89| state) #b000000000000000000000000000000000) (bvlshr #b000000000000000000000000000000001 (|Nic400Read2x2#89| state)) (bvshl #b000000000000000000000000000000001 (bvneg (|Nic400Read2x2#89| state)))))) ; $auto$wreduce.cc:514:run$2311 [2:0]
+(define-fun |Nic400Read2x2#91| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (bvnot (|Nic400Read2x2#90| state))) ; $auto$wreduce.cc:514:run$2310 [2:0]
+(define-fun |Nic400Read2x2#92| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (bvand (|Nic400Read2x2#88| state) (|Nic400Read2x2#91| state))) ; $auto$wreduce.cc:514:run$2309 [2:0]
+(define-fun |Nic400Read2x2#93| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (bvor (|Nic400Read2x2#92| state) (|Nic400Read2x2#90| state))) ; $auto$wreduce.cc:514:run$2300 [2:0]
+(define-fun |Nic400Read2x2#94| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (ite (|Nic400Read2x2#41| state) (|Nic400Read2x2#93| state) (|Nic400Read2x2#88| state))) ; $auto$wreduce.cc:514:run$2349 [2:0]
 (define-fun |Nic400Read2x2#95| ((state |Nic400Read2x2_s|)) (_ BitVec 33) (bvneg (concat #b000000000000000000000000000000 (concat ((_ extract 0 0) (|Nic400Read2x2#43| state)) ((_ extract 1 0) (|Nic400Read2x2#20| state)))))) ; $flatten\_threads.\_arb_inst_s0_ar_ch.$neg$probes.v:66$249_Y
-(define-fun |Nic400Read2x2#96| ((state |Nic400Read2x2_s|)) (_ BitVec 3) ((_ extract 2 0) (ite (bvsge (|Nic400Read2x2#95| state) #b000000000000000000000000000000000) (bvlshr #b000000000000000000000000000000001 (|Nic400Read2x2#95| state)) (bvshl #b000000000000000000000000000000001 (bvneg (|Nic400Read2x2#95| state)))))) ; $auto$wreduce.cc:514:run$2232 [2:0]
-(define-fun |Nic400Read2x2#97| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (bvnot (|Nic400Read2x2#96| state))) ; $auto$wreduce.cc:514:run$2231 [2:0]
-(define-fun |Nic400Read2x2#98| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (bvand (|Nic400Read2x2#94| state) (|Nic400Read2x2#97| state))) ; $auto$wreduce.cc:514:run$2230 [2:0]
-(define-fun |Nic400Read2x2#99| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (bvor (|Nic400Read2x2#98| state) (|Nic400Read2x2#96| state))) ; $auto$wreduce.cc:514:run$2223 [2:0]
-(define-fun |Nic400Read2x2#100| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (ite (|Nic400Read2x2#47| state) (|Nic400Read2x2#99| state) (|Nic400Read2x2#94| state))) ; $auto$wreduce.cc:514:run$2287 [2:0]
+(define-fun |Nic400Read2x2#96| ((state |Nic400Read2x2_s|)) (_ BitVec 3) ((_ extract 2 0) (ite (bvsge (|Nic400Read2x2#95| state) #b000000000000000000000000000000000) (bvlshr #b000000000000000000000000000000001 (|Nic400Read2x2#95| state)) (bvshl #b000000000000000000000000000000001 (bvneg (|Nic400Read2x2#95| state)))))) ; $auto$wreduce.cc:514:run$2280 [2:0]
+(define-fun |Nic400Read2x2#97| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (bvnot (|Nic400Read2x2#96| state))) ; $auto$wreduce.cc:514:run$2275 [2:0]
+(define-fun |Nic400Read2x2#98| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (bvand (|Nic400Read2x2#94| state) (|Nic400Read2x2#97| state))) ; $auto$wreduce.cc:514:run$2274 [2:0]
+(define-fun |Nic400Read2x2#99| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (bvor (|Nic400Read2x2#98| state) (|Nic400Read2x2#96| state))) ; $auto$wreduce.cc:514:run$2273 [2:0]
+(define-fun |Nic400Read2x2#100| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (ite (|Nic400Read2x2#47| state) (|Nic400Read2x2#99| state) (|Nic400Read2x2#94| state))) ; $auto$wreduce.cc:514:run$2291 [2:0]
 (define-fun |Nic400Read2x2#101| ((state |Nic400Read2x2_s|)) (_ BitVec 33) (bvneg (concat #b000000000000000000000000000000 ((_ extract 2 0) (|Nic400Read2x2#49| state))))) ; $flatten\_threads.\_arb_inst_s0_ar_ch.$neg$probes.v:66$272_Y
-(define-fun |Nic400Read2x2#102| ((state |Nic400Read2x2_s|)) (_ BitVec 3) ((_ extract 2 0) (ite (bvsge (|Nic400Read2x2#101| state) #b000000000000000000000000000000000) (bvlshr #b000000000000000000000000000000001 (|Nic400Read2x2#101| state)) (bvshl #b000000000000000000000000000000001 (bvneg (|Nic400Read2x2#101| state)))))) ; $auto$wreduce.cc:514:run$2216 [2:0]
-(define-fun |Nic400Read2x2#103| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (bvnot (|Nic400Read2x2#102| state))) ; $auto$wreduce.cc:514:run$2215 [2:0]
-(define-fun |Nic400Read2x2#104| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (bvand (|Nic400Read2x2#100| state) (|Nic400Read2x2#103| state))) ; $auto$wreduce.cc:514:run$2214 [2:0]
-(define-fun |Nic400Read2x2#105| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (bvor (|Nic400Read2x2#104| state) (|Nic400Read2x2#102| state))) ; $auto$wreduce.cc:514:run$2213 [2:0]
-(define-fun |Nic400Read2x2#106| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (ite (|Nic400Read2x2#53| state) (|Nic400Read2x2#105| state) (|Nic400Read2x2#100| state))) ; $auto$wreduce.cc:514:run$2220 [2:0]
+(define-fun |Nic400Read2x2#102| ((state |Nic400Read2x2_s|)) (_ BitVec 3) ((_ extract 2 0) (ite (bvsge (|Nic400Read2x2#101| state) #b000000000000000000000000000000000) (bvlshr #b000000000000000000000000000000001 (|Nic400Read2x2#101| state)) (bvshl #b000000000000000000000000000000001 (bvneg (|Nic400Read2x2#101| state)))))) ; $auto$wreduce.cc:514:run$2269 [2:0]
+(define-fun |Nic400Read2x2#103| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (bvnot (|Nic400Read2x2#102| state))) ; $auto$wreduce.cc:514:run$2268 [2:0]
+(define-fun |Nic400Read2x2#104| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (bvand (|Nic400Read2x2#100| state) (|Nic400Read2x2#103| state))) ; $auto$wreduce.cc:514:run$2267 [2:0]
+(define-fun |Nic400Read2x2#105| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (bvor (|Nic400Read2x2#104| state) (|Nic400Read2x2#102| state))) ; $auto$wreduce.cc:514:run$2265 [2:0]
+(define-fun |Nic400Read2x2#106| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (ite (|Nic400Read2x2#53| state) (|Nic400Read2x2#105| state) (|Nic400Read2x2#100| state))) ; $auto$wreduce.cc:514:run$2271 [2:0]
 (define-fun |Nic400Read2x2#107| ((state |Nic400Read2x2_s|)) (_ BitVec 33) (bvneg (concat #b000000000000000000000000000000 (concat ((_ extract 1 0) (|Nic400Read2x2#55| state)) ((_ extract 0 0) (|Nic400Read2x2#20| state)))))) ; $flatten\_threads.\_arb_inst_s0_ar_ch.$neg$probes.v:66$295_Y
-(define-fun |Nic400Read2x2#108| ((state |Nic400Read2x2_s|)) (_ BitVec 3) ((_ extract 2 0) (ite (bvsge (|Nic400Read2x2#107| state) #b000000000000000000000000000000000) (bvlshr #b000000000000000000000000000000001 (|Nic400Read2x2#107| state)) (bvshl #b000000000000000000000000000000001 (bvneg (|Nic400Read2x2#107| state)))))) ; $auto$wreduce.cc:514:run$2210 [2:0]
-(define-fun |Nic400Read2x2#109| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (bvnot (|Nic400Read2x2#108| state))) ; $auto$wreduce.cc:514:run$2209 [2:0]
-(define-fun |Nic400Read2x2#110| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (bvand (|Nic400Read2x2#106| state) (|Nic400Read2x2#109| state))) ; $auto$wreduce.cc:514:run$2208 [2:0]
-(define-fun |Nic400Read2x2#111| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (bvor (|Nic400Read2x2#110| state) (|Nic400Read2x2#108| state))) ; $auto$wreduce.cc:514:run$2207 [2:0]
-(define-fun |Nic400Read2x2#112| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (ite (|Nic400Read2x2#59| state) (|Nic400Read2x2#111| state) (|Nic400Read2x2#106| state))) ; $auto$wreduce.cc:514:run$2211 [2:0]
+(define-fun |Nic400Read2x2#108| ((state |Nic400Read2x2_s|)) (_ BitVec 3) ((_ extract 2 0) (ite (bvsge (|Nic400Read2x2#107| state) #b000000000000000000000000000000000) (bvlshr #b000000000000000000000000000000001 (|Nic400Read2x2#107| state)) (bvshl #b000000000000000000000000000000001 (bvneg (|Nic400Read2x2#107| state)))))) ; $auto$wreduce.cc:514:run$2258 [2:0]
+(define-fun |Nic400Read2x2#109| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (bvnot (|Nic400Read2x2#108| state))) ; $auto$wreduce.cc:514:run$2257 [2:0]
+(define-fun |Nic400Read2x2#110| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (bvand (|Nic400Read2x2#106| state) (|Nic400Read2x2#109| state))) ; $auto$wreduce.cc:514:run$2256 [2:0]
+(define-fun |Nic400Read2x2#111| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (bvor (|Nic400Read2x2#110| state) (|Nic400Read2x2#108| state))) ; $auto$wreduce.cc:514:run$2255 [2:0]
+(define-fun |Nic400Read2x2#112| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (ite (|Nic400Read2x2#59| state) (|Nic400Read2x2#111| state) (|Nic400Read2x2#106| state))) ; $auto$wreduce.cc:514:run$2262 [2:0]
 (define-fun |Nic400Read2x2#113| ((state |Nic400Read2x2_s|)) (_ BitVec 33) (bvneg (concat #b000000000000000000000000000000 ((_ extract 2 0) (|Nic400Read2x2#61| state))))) ; $flatten\_threads.\_arb_inst_s0_ar_ch.$neg$probes.v:66$318_Y
-(define-fun |Nic400Read2x2#114| ((state |Nic400Read2x2_s|)) (_ BitVec 3) ((_ extract 2 0) (ite (bvsge (|Nic400Read2x2#113| state) #b000000000000000000000000000000000) (bvlshr #b000000000000000000000000000000001 (|Nic400Read2x2#113| state)) (bvshl #b000000000000000000000000000000001 (bvneg (|Nic400Read2x2#113| state)))))) ; $auto$wreduce.cc:514:run$2199 [2:0]
-(define-fun |Nic400Read2x2#115| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (bvnot (|Nic400Read2x2#114| state))) ; $auto$wreduce.cc:514:run$2198 [2:0]
-(define-fun |Nic400Read2x2#116| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (bvand (|Nic400Read2x2#112| state) (|Nic400Read2x2#115| state))) ; $auto$wreduce.cc:514:run$2197 [2:0]
-(define-fun |Nic400Read2x2#117| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (bvor (|Nic400Read2x2#116| state) (|Nic400Read2x2#114| state))) ; $auto$wreduce.cc:514:run$2195 [2:0]
+(define-fun |Nic400Read2x2#114| ((state |Nic400Read2x2_s|)) (_ BitVec 3) ((_ extract 2 0) (ite (bvsge (|Nic400Read2x2#113| state) #b000000000000000000000000000000000) (bvlshr #b000000000000000000000000000000001 (|Nic400Read2x2#113| state)) (bvshl #b000000000000000000000000000000001 (bvneg (|Nic400Read2x2#113| state)))))) ; $auto$wreduce.cc:514:run$2252 [2:0]
+(define-fun |Nic400Read2x2#115| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (bvnot (|Nic400Read2x2#114| state))) ; $auto$wreduce.cc:514:run$2251 [2:0]
+(define-fun |Nic400Read2x2#116| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (bvand (|Nic400Read2x2#112| state) (|Nic400Read2x2#115| state))) ; $auto$wreduce.cc:514:run$2250 [2:0]
+(define-fun |Nic400Read2x2#117| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (bvor (|Nic400Read2x2#116| state) (|Nic400Read2x2#114| state))) ; $auto$wreduce.cc:514:run$2249 [2:0]
 (define-fun |Nic400Read2x2#118| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (ite (|Nic400Read2x2#65| state) (|Nic400Read2x2#117| state) (|Nic400Read2x2#112| state))) ; \_threads._arb_inst_s0_ar_ch.request_ready [2:0]
 ; yosys-smt2-wire _threads._arb_inst_s0_ar_ch.request_ready 8
 (define-fun |Nic400Read2x2_n _threads._arb_inst_s0_ar_ch.request_ready| ((state |Nic400Read2x2_s|)) (_ BitVec 8) (concat #b00000 (|Nic400Read2x2#118| state)))
 ; yosys-smt2-wire _threads._arb_inst_s0_ar_ch.rr_ptr_r 3
 (define-fun |Nic400Read2x2_n _threads._arb_inst_s0_ar_ch.rr_ptr_r| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (|Nic400Read2x2#20| state))
-; yosys-smt2-witness {"offset": 0, "path": ["$auto$async2sync.cc:253:execute$2349"], "smtname": 119, "smtoffset": 0, "type": "reg", "width": 3}
-(define-fun |Nic400Read2x2#119| ((state |Nic400Read2x2_s|)) (_ BitVec 3) ((_ extract 15 13) state)) ; $auto$async2sync.cc:253:execute$2349
+; yosys-smt2-witness {"offset": 0, "path": ["$auto$async2sync.cc:253:execute$2408"], "smtname": 119, "smtoffset": 0, "type": "reg", "width": 3}
+(define-fun |Nic400Read2x2#119| ((state |Nic400Read2x2_s|)) (_ BitVec 3) ((_ extract 15 13) state)) ; $auto$async2sync.cc:253:execute$2408
 (define-fun |Nic400Read2x2#120| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (ite (= ((_ extract 0 0) (|Nic400Read2x2#1| state)) #b1) (|Nic400Read2x2#119| state) #b000)) ; \_threads._arb_inst_s1_ar_ch.hold_owner_r
-; yosys-smt2-witness {"offset": 0, "path": ["$auto$async2sync.cc:253:execute$2347"], "smtname": 121, "smtoffset": 0, "type": "reg", "width": 1}
-(define-fun |Nic400Read2x2#121| ((state |Nic400Read2x2_s|)) (_ BitVec 1) ((_ extract 16 16) state)) ; $auto$async2sync.cc:253:execute$2347
+; yosys-smt2-witness {"offset": 0, "path": ["$auto$async2sync.cc:253:execute$2406"], "smtname": 121, "smtoffset": 0, "type": "reg", "width": 1}
+(define-fun |Nic400Read2x2#121| ((state |Nic400Read2x2_s|)) (_ BitVec 1) ((_ extract 16 16) state)) ; $auto$async2sync.cc:253:execute$2406
 (define-fun |Nic400Read2x2#122| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (bvand (|Nic400Read2x2#1| state) (|Nic400Read2x2#121| state))) ; \_threads._arb_inst_s1_ar_ch.hold_valid_r
-; yosys-smt2-witness {"offset": 0, "path": ["$auto$async2sync.cc:253:execute$2325"], "smtname": 123, "smtoffset": 0, "type": "reg", "width": 1}
-(define-fun |Nic400Read2x2#123| ((state |Nic400Read2x2_s|)) (_ BitVec 1) ((_ extract 17 17) state)) ; $auto$async2sync.cc:253:execute$2325
+; yosys-smt2-witness {"offset": 0, "path": ["$auto$async2sync.cc:253:execute$2384"], "smtname": 123, "smtoffset": 0, "type": "reg", "width": 1}
+(define-fun |Nic400Read2x2#123| ((state |Nic400Read2x2_s|)) (_ BitVec 1) ((_ extract 17 17) state)) ; $auto$async2sync.cc:253:execute$2384
 (define-fun |Nic400Read2x2#124| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (bvand (|Nic400Read2x2#1| state) (|Nic400Read2x2#123| state))) ; \_threads._t1_state
-; yosys-smt2-witness {"offset": 0, "path": ["$auto$async2sync.cc:253:execute$2329"], "smtname": 125, "smtoffset": 0, "type": "reg", "width": 1}
-(define-fun |Nic400Read2x2#125| ((state |Nic400Read2x2_s|)) (_ BitVec 1) ((_ extract 18 18) state)) ; $auto$async2sync.cc:253:execute$2329
+; yosys-smt2-witness {"offset": 0, "path": ["$auto$async2sync.cc:253:execute$2388"], "smtname": 125, "smtoffset": 0, "type": "reg", "width": 1}
+(define-fun |Nic400Read2x2#125| ((state |Nic400Read2x2_s|)) (_ BitVec 1) ((_ extract 18 18) state)) ; $auto$async2sync.cc:253:execute$2388
 (define-fun |Nic400Read2x2#126| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (bvand (|Nic400Read2x2#1| state) (|Nic400Read2x2#125| state))) ; \_threads._t3_state
 (define-fun |Nic400Read2x2#127| ((state |Nic400Read2x2_s|)) (_ BitVec 1) ((_ extract 0 0) (bvlshr (concat #b0000 (concat (|Nic400Read2x2#126| state) (concat #b0 (concat (|Nic400Read2x2#124| state) #b0)))) (concat #b00000 (|Nic400Read2x2#120| state))))) ; $flatten\_threads.\_arb_inst_s1_ar_ch.$shiftx$probes.v:124$451_Y
 (define-fun |Nic400Read2x2#128| ((state |Nic400Read2x2_s|)) Bool (and (or  (= ((_ extract 0 0) (|Nic400Read2x2#122| state)) #b1) false) (or  (= ((_ extract 0 0) (|Nic400Read2x2#127| state)) #b1) false))) ; $flatten\_threads.\_arb_inst_s1_ar_ch.$logic_and$probes.v:124$452_Y
-; yosys-smt2-witness {"offset": 0, "path": ["$auto$async2sync.cc:253:execute$2309"], "smtname": 129, "smtoffset": 0, "type": "reg", "width": 1}
-(define-fun |Nic400Read2x2#129| ((state |Nic400Read2x2_s|)) (_ BitVec 1) ((_ extract 19 19) state)) ; $auto$async2sync.cc:253:execute$2309
+; yosys-smt2-witness {"offset": 0, "path": ["$auto$async2sync.cc:253:execute$2368"], "smtname": 129, "smtoffset": 0, "type": "reg", "width": 1}
+(define-fun |Nic400Read2x2#129| ((state |Nic400Read2x2_s|)) (_ BitVec 1) ((_ extract 19 19) state)) ; $auto$async2sync.cc:253:execute$2368
 (define-fun |Nic400Read2x2#130| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (bvand (|Nic400Read2x2#1| state) (|Nic400Read2x2#129| state))) ; \_threads._s1_ar_ch_release_1
-; yosys-smt2-witness {"offset": 0, "path": ["$auto$async2sync.cc:253:execute$2313"], "smtname": 131, "smtoffset": 0, "type": "reg", "width": 1}
-(define-fun |Nic400Read2x2#131| ((state |Nic400Read2x2_s|)) (_ BitVec 1) ((_ extract 20 20) state)) ; $auto$async2sync.cc:253:execute$2313
+; yosys-smt2-witness {"offset": 0, "path": ["$auto$async2sync.cc:253:execute$2372"], "smtname": 131, "smtoffset": 0, "type": "reg", "width": 1}
+(define-fun |Nic400Read2x2#131| ((state |Nic400Read2x2_s|)) (_ BitVec 1) ((_ extract 20 20) state)) ; $auto$async2sync.cc:253:execute$2372
 (define-fun |Nic400Read2x2#132| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (bvand (|Nic400Read2x2#1| state) (|Nic400Read2x2#131| state))) ; \_threads._s1_ar_ch_release_3
 (define-fun |Nic400Read2x2#133| ((state |Nic400Read2x2_s|)) (_ BitVec 1) ((_ extract 0 0) (bvlshr (concat #b0000 (concat (|Nic400Read2x2#132| state) (concat #b0 (concat (|Nic400Read2x2#130| state) #b0)))) (concat #b00000 (|Nic400Read2x2#120| state))))) ; $flatten\_threads.\_arb_inst_s1_ar_ch.$shiftx$probes.v:124$453_Y
 (define-fun |Nic400Read2x2#134| ((state |Nic400Read2x2_s|)) Bool (not (or  (= ((_ extract 0 0) (|Nic400Read2x2#133| state)) #b1) false))) ; $flatten\_threads.\_arb_inst_s1_ar_ch.$logic_not$probes.v:124$454_Y
 (define-fun |Nic400Read2x2#135| ((state |Nic400Read2x2_s|)) Bool (and (or  (|Nic400Read2x2#128| state) false) (or  (|Nic400Read2x2#134| state) false))) ; $flatten\_threads.\_arb_inst_s1_ar_ch.$1\arb_found[0:0]
 (define-fun |Nic400Read2x2#136| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (ite (|Nic400Read2x2#135| state) (|Nic400Read2x2#120| state) #b000)) ; $flatten\_threads.\_arb_inst_s1_ar_ch.$1\grant_requester[2:0]
-; yosys-smt2-witness {"offset": 0, "path": ["$auto$async2sync.cc:253:execute$2345"], "smtname": 137, "smtoffset": 0, "type": "reg", "width": 3}
-(define-fun |Nic400Read2x2#137| ((state |Nic400Read2x2_s|)) (_ BitVec 3) ((_ extract 23 21) state)) ; $auto$async2sync.cc:253:execute$2345
+; yosys-smt2-witness {"offset": 0, "path": ["$auto$async2sync.cc:253:execute$2404"], "smtname": 137, "smtoffset": 0, "type": "reg", "width": 3}
+(define-fun |Nic400Read2x2#137| ((state |Nic400Read2x2_s|)) (_ BitVec 3) ((_ extract 23 21) state)) ; $auto$async2sync.cc:253:execute$2404
 (define-fun |Nic400Read2x2#138| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (ite (= ((_ extract 0 0) (|Nic400Read2x2#1| state)) #b1) (|Nic400Read2x2#137| state) #b000)) ; \_threads._arb_inst_s1_ar_ch.rr_ptr_r
 (define-fun |Nic400Read2x2#139| ((state |Nic400Read2x2_s|)) Bool (not (or  (|Nic400Read2x2#135| state) false))) ; $flatten\_threads.\_arb_inst_s1_ar_ch.$logic_not$probes.v:131$464_Y
 (define-fun |Nic400Read2x2#140| ((state |Nic400Read2x2_s|)) (_ BitVec 1) ((_ extract 0 0) (ite (bvsge (concat #b00000000000000000000000000000 (|Nic400Read2x2#138| state)) #b00000000000000000000000000000000) (bvlshr (concat #b0000000000000000000000000000 (concat (|Nic400Read2x2#126| state) (concat #b0 (concat (|Nic400Read2x2#124| state) #b0)))) (concat #b00000000000000000000000000000 (|Nic400Read2x2#138| state))) (bvshl (concat #b0000000000000000000000000000 (concat (|Nic400Read2x2#126| state) (concat #b0 (concat (|Nic400Read2x2#124| state) #b0)))) (bvneg (concat #b00000000000000000000000000000 (|Nic400Read2x2#138| state))))))) ; $flatten\_threads.\_arb_inst_s1_ar_ch.$shiftx$probes.v:131$467_Y
 (define-fun |Nic400Read2x2#141| ((state |Nic400Read2x2_s|)) Bool (and (or  (|Nic400Read2x2#139| state) false) (or  (= ((_ extract 0 0) (|Nic400Read2x2#140| state)) #b1) false))) ; $flatten\_threads.\_arb_inst_s1_ar_ch.$logic_and$probes.v:131$468_Y
 (define-fun |Nic400Read2x2#142| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (ite (|Nic400Read2x2#141| state) (|Nic400Read2x2#138| state) (|Nic400Read2x2#136| state))) ; $flatten\_threads.\_arb_inst_s1_ar_ch.$2\grant_requester[2:0]
-(define-fun |Nic400Read2x2#143| ((state |Nic400Read2x2_s|)) (_ BitVec 4) (bvadd (concat #b0 (|Nic400Read2x2#138| state)) #b0001)) ; { $auto$wreduce.cc:514:run$2280 [3] $auto$opt_expr.cc:206:group_cell_inputs$2443 }
+(define-fun |Nic400Read2x2#143| ((state |Nic400Read2x2_s|)) (_ BitVec 4) (bvadd (concat #b0 (|Nic400Read2x2#138| state)) #b0001)) ; { $auto$wreduce.cc:514:run$2337 [3] $auto$opt_expr.cc:206:group_cell_inputs$2510 }
 (define-fun |Nic400Read2x2#144| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (bvor (ite (|Nic400Read2x2#135| state) #b1 #b0) (ite (|Nic400Read2x2#141| state) #b1 #b0))) ; $flatten\_threads.\_arb_inst_s1_ar_ch.$2\arb_found[0:0]
 (define-fun |Nic400Read2x2#145| ((state |Nic400Read2x2_s|)) Bool (not (or  (= ((_ extract 0 0) (|Nic400Read2x2#144| state)) #b1) false))) ; $flatten\_threads.\_arb_inst_s1_ar_ch.$logic_not$probes.v:131$487_Y
 (define-fun |Nic400Read2x2#146| ((state |Nic400Read2x2_s|)) (_ BitVec 1) ((_ extract 0 0) (ite (bvsge (concat #b00000000000000000000000000000 ((_ extract 2 0) (|Nic400Read2x2#143| state))) #b00000000000000000000000000000000) (bvlshr (concat #b0000000000000000000000000000 (concat (|Nic400Read2x2#126| state) (concat #b0 (concat (|Nic400Read2x2#124| state) #b0)))) (concat #b00000000000000000000000000000 ((_ extract 2 0) (|Nic400Read2x2#143| state)))) (bvshl (concat #b0000000000000000000000000000 (concat (|Nic400Read2x2#126| state) (concat #b0 (concat (|Nic400Read2x2#124| state) #b0)))) (bvneg (concat #b00000000000000000000000000000 ((_ extract 2 0) (|Nic400Read2x2#143| state)))))))) ; $flatten\_threads.\_arb_inst_s1_ar_ch.$shiftx$probes.v:131$490_Y
 (define-fun |Nic400Read2x2#147| ((state |Nic400Read2x2_s|)) Bool (and (or  (|Nic400Read2x2#145| state) false) (or  (= ((_ extract 0 0) (|Nic400Read2x2#146| state)) #b1) false))) ; $flatten\_threads.\_arb_inst_s1_ar_ch.$logic_and$probes.v:131$491_Y
 (define-fun |Nic400Read2x2#148| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (ite (|Nic400Read2x2#147| state) ((_ extract 2 0) (|Nic400Read2x2#143| state)) (|Nic400Read2x2#142| state))) ; $flatten\_threads.\_arb_inst_s1_ar_ch.$3\grant_requester[2:0]
-(define-fun |Nic400Read2x2#149| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (bvadd (concat #b0 ((_ extract 2 1) (|Nic400Read2x2#138| state))) #b001)) ; { $auto$wreduce.cc:514:run$2270 [3] $auto$opt_expr.cc:206:group_cell_inputs$2447 [1:0] }
+(define-fun |Nic400Read2x2#149| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (bvadd (concat #b0 ((_ extract 2 1) (|Nic400Read2x2#138| state))) #b001)) ; { $auto$wreduce.cc:514:run$2329 [3] $auto$opt_expr.cc:206:group_cell_inputs$2514 [1:0] }
 (define-fun |Nic400Read2x2#150| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (bvor (|Nic400Read2x2#144| state) (ite (|Nic400Read2x2#147| state) #b1 #b0))) ; $flatten\_threads.\_arb_inst_s1_ar_ch.$3\arb_found[0:0]
 (define-fun |Nic400Read2x2#151| ((state |Nic400Read2x2_s|)) Bool (not (or  (= ((_ extract 0 0) (|Nic400Read2x2#150| state)) #b1) false))) ; $flatten\_threads.\_arb_inst_s1_ar_ch.$logic_not$probes.v:131$510_Y
 (define-fun |Nic400Read2x2#152| ((state |Nic400Read2x2_s|)) (_ BitVec 1) ((_ extract 0 0) (ite (bvsge (concat #b00000000000000000000000000000 (concat ((_ extract 1 0) (|Nic400Read2x2#149| state)) ((_ extract 0 0) (|Nic400Read2x2#138| state)))) #b00000000000000000000000000000000) (bvlshr (concat #b0000000000000000000000000000 (concat (|Nic400Read2x2#126| state) (concat #b0 (concat (|Nic400Read2x2#124| state) #b0)))) (concat #b00000000000000000000000000000 (concat ((_ extract 1 0) (|Nic400Read2x2#149| state)) ((_ extract 0 0) (|Nic400Read2x2#138| state))))) (bvshl (concat #b0000000000000000000000000000 (concat (|Nic400Read2x2#126| state) (concat #b0 (concat (|Nic400Read2x2#124| state) #b0)))) (bvneg (concat #b00000000000000000000000000000 (concat ((_ extract 1 0) (|Nic400Read2x2#149| state)) ((_ extract 0 0) (|Nic400Read2x2#138| state))))))))) ; $flatten\_threads.\_arb_inst_s1_ar_ch.$shiftx$probes.v:131$513_Y
 (define-fun |Nic400Read2x2#153| ((state |Nic400Read2x2_s|)) Bool (and (or  (|Nic400Read2x2#151| state) false) (or  (= ((_ extract 0 0) (|Nic400Read2x2#152| state)) #b1) false))) ; $flatten\_threads.\_arb_inst_s1_ar_ch.$logic_and$probes.v:131$514_Y
 (define-fun |Nic400Read2x2#154| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (ite (|Nic400Read2x2#153| state) (concat ((_ extract 1 0) (|Nic400Read2x2#149| state)) ((_ extract 0 0) (|Nic400Read2x2#138| state))) (|Nic400Read2x2#148| state))) ; $flatten\_threads.\_arb_inst_s1_ar_ch.$4\grant_requester[2:0]
-(define-fun |Nic400Read2x2#155| ((state |Nic400Read2x2_s|)) (_ BitVec 4) (bvadd (concat #b0 (|Nic400Read2x2#138| state)) #b0011)) ; { $auto$wreduce.cc:514:run$2264 [3] $auto$opt_expr.cc:206:group_cell_inputs$2451 }
+(define-fun |Nic400Read2x2#155| ((state |Nic400Read2x2_s|)) (_ BitVec 4) (bvadd (concat #b0 (|Nic400Read2x2#138| state)) #b0011)) ; { $auto$wreduce.cc:514:run$2323 [3] $auto$opt_expr.cc:206:group_cell_inputs$2518 }
 (define-fun |Nic400Read2x2#156| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (bvor (|Nic400Read2x2#150| state) (ite (|Nic400Read2x2#153| state) #b1 #b0))) ; $flatten\_threads.\_arb_inst_s1_ar_ch.$4\arb_found[0:0]
 (define-fun |Nic400Read2x2#157| ((state |Nic400Read2x2_s|)) Bool (not (or  (= ((_ extract 0 0) (|Nic400Read2x2#156| state)) #b1) false))) ; $flatten\_threads.\_arb_inst_s1_ar_ch.$logic_not$probes.v:131$533_Y
 (define-fun |Nic400Read2x2#158| ((state |Nic400Read2x2_s|)) (_ BitVec 1) ((_ extract 0 0) (ite (bvsge (concat #b00000000000000000000000000000 ((_ extract 2 0) (|Nic400Read2x2#155| state))) #b00000000000000000000000000000000) (bvlshr (concat #b0000000000000000000000000000 (concat (|Nic400Read2x2#126| state) (concat #b0 (concat (|Nic400Read2x2#124| state) #b0)))) (concat #b00000000000000000000000000000 ((_ extract 2 0) (|Nic400Read2x2#155| state)))) (bvshl (concat #b0000000000000000000000000000 (concat (|Nic400Read2x2#126| state) (concat #b0 (concat (|Nic400Read2x2#124| state) #b0)))) (bvneg (concat #b00000000000000000000000000000 ((_ extract 2 0) (|Nic400Read2x2#155| state)))))))) ; $flatten\_threads.\_arb_inst_s1_ar_ch.$shiftx$probes.v:131$536_Y
 (define-fun |Nic400Read2x2#159| ((state |Nic400Read2x2_s|)) Bool (and (or  (|Nic400Read2x2#157| state) false) (or  (= ((_ extract 0 0) (|Nic400Read2x2#158| state)) #b1) false))) ; $flatten\_threads.\_arb_inst_s1_ar_ch.$logic_and$probes.v:131$537_Y
 (define-fun |Nic400Read2x2#160| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (ite (|Nic400Read2x2#159| state) ((_ extract 2 0) (|Nic400Read2x2#155| state)) (|Nic400Read2x2#154| state))) ; $flatten\_threads.\_arb_inst_s1_ar_ch.$5\grant_requester[2:0]
-(define-fun |Nic400Read2x2#161| ((state |Nic400Read2x2_s|)) (_ BitVec 2) (bvadd (concat #b0 ((_ extract 2 2) (|Nic400Read2x2#138| state))) #b01)) ; { $auto$wreduce.cc:514:run$2257 [3] $auto$opt_expr.cc:206:group_cell_inputs$2455 [0] }
+(define-fun |Nic400Read2x2#161| ((state |Nic400Read2x2_s|)) (_ BitVec 2) (bvadd (concat #b0 ((_ extract 2 2) (|Nic400Read2x2#138| state))) #b01)) ; { $auto$wreduce.cc:514:run$2315 [3] $auto$opt_expr.cc:206:group_cell_inputs$2522 [0] }
 (define-fun |Nic400Read2x2#162| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (bvor (|Nic400Read2x2#156| state) (ite (|Nic400Read2x2#159| state) #b1 #b0))) ; $flatten\_threads.\_arb_inst_s1_ar_ch.$5\arb_found[0:0]
 (define-fun |Nic400Read2x2#163| ((state |Nic400Read2x2_s|)) Bool (not (or  (= ((_ extract 0 0) (|Nic400Read2x2#162| state)) #b1) false))) ; $flatten\_threads.\_arb_inst_s1_ar_ch.$logic_not$probes.v:131$556_Y
 (define-fun |Nic400Read2x2#164| ((state |Nic400Read2x2_s|)) (_ BitVec 1) ((_ extract 0 0) (ite (bvsge (concat #b00000000000000000000000000000 (concat ((_ extract 0 0) (|Nic400Read2x2#161| state)) ((_ extract 1 0) (|Nic400Read2x2#138| state)))) #b00000000000000000000000000000000) (bvlshr (concat #b0000000000000000000000000000 (concat (|Nic400Read2x2#126| state) (concat #b0 (concat (|Nic400Read2x2#124| state) #b0)))) (concat #b00000000000000000000000000000 (concat ((_ extract 0 0) (|Nic400Read2x2#161| state)) ((_ extract 1 0) (|Nic400Read2x2#138| state))))) (bvshl (concat #b0000000000000000000000000000 (concat (|Nic400Read2x2#126| state) (concat #b0 (concat (|Nic400Read2x2#124| state) #b0)))) (bvneg (concat #b00000000000000000000000000000 (concat ((_ extract 0 0) (|Nic400Read2x2#161| state)) ((_ extract 1 0) (|Nic400Read2x2#138| state))))))))) ; $flatten\_threads.\_arb_inst_s1_ar_ch.$shiftx$probes.v:131$559_Y
 (define-fun |Nic400Read2x2#165| ((state |Nic400Read2x2_s|)) Bool (and (or  (|Nic400Read2x2#163| state) false) (or  (= ((_ extract 0 0) (|Nic400Read2x2#164| state)) #b1) false))) ; $flatten\_threads.\_arb_inst_s1_ar_ch.$logic_and$probes.v:131$560_Y
 (define-fun |Nic400Read2x2#166| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (ite (|Nic400Read2x2#165| state) (concat ((_ extract 0 0) (|Nic400Read2x2#161| state)) ((_ extract 1 0) (|Nic400Read2x2#138| state))) (|Nic400Read2x2#160| state))) ; $flatten\_threads.\_arb_inst_s1_ar_ch.$6\grant_requester[2:0]
-(define-fun |Nic400Read2x2#167| ((state |Nic400Read2x2_s|)) (_ BitVec 4) (bvadd (concat #b0 (|Nic400Read2x2#138| state)) #b0101)) ; { $auto$wreduce.cc:514:run$2250 [3] $auto$opt_expr.cc:206:group_cell_inputs$2459 }
+(define-fun |Nic400Read2x2#167| ((state |Nic400Read2x2_s|)) (_ BitVec 4) (bvadd (concat #b0 (|Nic400Read2x2#138| state)) #b0101)) ; { $auto$wreduce.cc:514:run$2302 [3] $auto$opt_expr.cc:206:group_cell_inputs$2526 }
 (define-fun |Nic400Read2x2#168| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (bvor (|Nic400Read2x2#162| state) (ite (|Nic400Read2x2#165| state) #b1 #b0))) ; $flatten\_threads.\_arb_inst_s1_ar_ch.$6\arb_found[0:0]
 (define-fun |Nic400Read2x2#169| ((state |Nic400Read2x2_s|)) Bool (not (or  (= ((_ extract 0 0) (|Nic400Read2x2#168| state)) #b1) false))) ; $flatten\_threads.\_arb_inst_s1_ar_ch.$logic_not$probes.v:131$579_Y
 (define-fun |Nic400Read2x2#170| ((state |Nic400Read2x2_s|)) (_ BitVec 1) ((_ extract 0 0) (ite (bvsge (concat #b00000000000000000000000000000 ((_ extract 2 0) (|Nic400Read2x2#167| state))) #b00000000000000000000000000000000) (bvlshr (concat #b0000000000000000000000000000 (concat (|Nic400Read2x2#126| state) (concat #b0 (concat (|Nic400Read2x2#124| state) #b0)))) (concat #b00000000000000000000000000000 ((_ extract 2 0) (|Nic400Read2x2#167| state)))) (bvshl (concat #b0000000000000000000000000000 (concat (|Nic400Read2x2#126| state) (concat #b0 (concat (|Nic400Read2x2#124| state) #b0)))) (bvneg (concat #b00000000000000000000000000000 ((_ extract 2 0) (|Nic400Read2x2#167| state)))))))) ; $flatten\_threads.\_arb_inst_s1_ar_ch.$shiftx$probes.v:131$582_Y
 (define-fun |Nic400Read2x2#171| ((state |Nic400Read2x2_s|)) Bool (and (or  (|Nic400Read2x2#169| state) false) (or  (= ((_ extract 0 0) (|Nic400Read2x2#170| state)) #b1) false))) ; $flatten\_threads.\_arb_inst_s1_ar_ch.$logic_and$probes.v:131$583_Y
 (define-fun |Nic400Read2x2#172| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (ite (|Nic400Read2x2#171| state) ((_ extract 2 0) (|Nic400Read2x2#167| state)) (|Nic400Read2x2#166| state))) ; $flatten\_threads.\_arb_inst_s1_ar_ch.$7\grant_requester[2:0]
-(define-fun |Nic400Read2x2#173| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (bvadd (concat #b0 ((_ extract 2 1) (|Nic400Read2x2#138| state))) #b011)) ; { $auto$wreduce.cc:514:run$2240 [3] $auto$opt_expr.cc:206:group_cell_inputs$2463 [1:0] }
+(define-fun |Nic400Read2x2#173| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (bvadd (concat #b0 ((_ extract 2 1) (|Nic400Read2x2#138| state))) #b011)) ; { $auto$wreduce.cc:514:run$2294 [3] $auto$opt_expr.cc:206:group_cell_inputs$2530 [1:0] }
 (define-fun |Nic400Read2x2#174| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (bvor (|Nic400Read2x2#168| state) (ite (|Nic400Read2x2#171| state) #b1 #b0))) ; $flatten\_threads.\_arb_inst_s1_ar_ch.$7\arb_found[0:0]
 (define-fun |Nic400Read2x2#175| ((state |Nic400Read2x2_s|)) Bool (not (or  (= ((_ extract 0 0) (|Nic400Read2x2#174| state)) #b1) false))) ; $flatten\_threads.\_arb_inst_s1_ar_ch.$logic_not$probes.v:131$602_Y
 (define-fun |Nic400Read2x2#176| ((state |Nic400Read2x2_s|)) (_ BitVec 1) ((_ extract 0 0) (ite (bvsge (concat #b00000000000000000000000000000 (concat ((_ extract 1 0) (|Nic400Read2x2#173| state)) ((_ extract 0 0) (|Nic400Read2x2#138| state)))) #b00000000000000000000000000000000) (bvlshr (concat #b0000000000000000000000000000 (concat (|Nic400Read2x2#126| state) (concat #b0 (concat (|Nic400Read2x2#124| state) #b0)))) (concat #b00000000000000000000000000000 (concat ((_ extract 1 0) (|Nic400Read2x2#173| state)) ((_ extract 0 0) (|Nic400Read2x2#138| state))))) (bvshl (concat #b0000000000000000000000000000 (concat (|Nic400Read2x2#126| state) (concat #b0 (concat (|Nic400Read2x2#124| state) #b0)))) (bvneg (concat #b00000000000000000000000000000 (concat ((_ extract 1 0) (|Nic400Read2x2#173| state)) ((_ extract 0 0) (|Nic400Read2x2#138| state))))))))) ; $flatten\_threads.\_arb_inst_s1_ar_ch.$shiftx$probes.v:131$605_Y
 (define-fun |Nic400Read2x2#177| ((state |Nic400Read2x2_s|)) Bool (and (or  (|Nic400Read2x2#175| state) false) (or  (= ((_ extract 0 0) (|Nic400Read2x2#176| state)) #b1) false))) ; $flatten\_threads.\_arb_inst_s1_ar_ch.$logic_and$probes.v:131$606_Y
 (define-fun |Nic400Read2x2#178| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (ite (|Nic400Read2x2#177| state) (concat ((_ extract 1 0) (|Nic400Read2x2#173| state)) ((_ extract 0 0) (|Nic400Read2x2#138| state))) (|Nic400Read2x2#172| state))) ; $flatten\_threads.\_arb_inst_s1_ar_ch.$8\grant_requester[2:0]
-(define-fun |Nic400Read2x2#179| ((state |Nic400Read2x2_s|)) (_ BitVec 4) (bvadd (concat #b0 (|Nic400Read2x2#138| state)) #b0111)) ; { $auto$wreduce.cc:514:run$2233 [3] $auto$opt_expr.cc:206:group_cell_inputs$2467 }
+(define-fun |Nic400Read2x2#179| ((state |Nic400Read2x2_s|)) (_ BitVec 4) (bvadd (concat #b0 (|Nic400Read2x2#138| state)) #b0111)) ; { $auto$wreduce.cc:514:run$2285 [3] $auto$opt_expr.cc:206:group_cell_inputs$2534 }
 (define-fun |Nic400Read2x2#180| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (bvor (|Nic400Read2x2#174| state) (ite (|Nic400Read2x2#177| state) #b1 #b0))) ; $flatten\_threads.\_arb_inst_s1_ar_ch.$8\arb_found[0:0]
 (define-fun |Nic400Read2x2#181| ((state |Nic400Read2x2_s|)) Bool (not (or  (= ((_ extract 0 0) (|Nic400Read2x2#180| state)) #b1) false))) ; $flatten\_threads.\_arb_inst_s1_ar_ch.$logic_not$probes.v:131$625_Y
 (define-fun |Nic400Read2x2#182| ((state |Nic400Read2x2_s|)) (_ BitVec 1) ((_ extract 0 0) (ite (bvsge (concat #b00000000000000000000000000000 ((_ extract 2 0) (|Nic400Read2x2#179| state))) #b00000000000000000000000000000000) (bvlshr (concat #b0000000000000000000000000000 (concat (|Nic400Read2x2#126| state) (concat #b0 (concat (|Nic400Read2x2#124| state) #b0)))) (concat #b00000000000000000000000000000 ((_ extract 2 0) (|Nic400Read2x2#179| state)))) (bvshl (concat #b0000000000000000000000000000 (concat (|Nic400Read2x2#126| state) (concat #b0 (concat (|Nic400Read2x2#124| state) #b0)))) (bvneg (concat #b00000000000000000000000000000 ((_ extract 2 0) (|Nic400Read2x2#179| state)))))))) ; $flatten\_threads.\_arb_inst_s1_ar_ch.$shiftx$probes.v:131$628_Y
@@ -245,108 +245,126 @@
 ; yosys-smt2-wire _threads._arb_inst_s1_ar_ch.hold_valid_r 1
 (define-fun |Nic400Read2x2_n _threads._arb_inst_s1_ar_ch.hold_valid_r| ((state |Nic400Read2x2_s|)) Bool (= ((_ extract 0 0) (|Nic400Read2x2#122| state)) #b1))
 (define-fun |Nic400Read2x2#186| ((state |Nic400Read2x2_s|)) (_ BitVec 4) (bvneg (concat #b0 (|Nic400Read2x2#120| state)))) ; $flatten\_threads.\_arb_inst_s1_ar_ch.$neg$probes.v:128$461_Y
-(define-fun |Nic400Read2x2#187| ((state |Nic400Read2x2_s|)) (_ BitVec 4) (ite (bvsge (|Nic400Read2x2#186| state) #b0000) (bvlshr #b0001 (|Nic400Read2x2#186| state)) (bvshl #b0001 (bvneg (|Nic400Read2x2#186| state))))) ; $auto$wreduce.cc:514:run$2289 [3:0]
-(define-fun |Nic400Read2x2#188| ((state |Nic400Read2x2_s|)) (_ BitVec 4) (ite (|Nic400Read2x2#135| state) (|Nic400Read2x2#187| state) #b0000)) ; $auto$wreduce.cc:514:run$2290 [3:0]
+(define-fun |Nic400Read2x2#187| ((state |Nic400Read2x2_s|)) (_ BitVec 4) (ite (bvsge (|Nic400Read2x2#186| state) #b0000) (bvlshr #b0001 (|Nic400Read2x2#186| state)) (bvshl #b0001 (bvneg (|Nic400Read2x2#186| state))))) ; $auto$wreduce.cc:514:run$2347 [3:0]
+(define-fun |Nic400Read2x2#188| ((state |Nic400Read2x2_s|)) (_ BitVec 4) (ite (|Nic400Read2x2#135| state) (|Nic400Read2x2#187| state) #b0000)) ; $auto$wreduce.cc:514:run$2348 [3:0]
 (define-fun |Nic400Read2x2#189| ((state |Nic400Read2x2_s|)) (_ BitVec 33) (bvneg (concat #b000000000000000000000000000000 (|Nic400Read2x2#138| state)))) ; $flatten\_threads.\_arb_inst_s1_ar_ch.$neg$probes.v:135$480_Y
-(define-fun |Nic400Read2x2#190| ((state |Nic400Read2x2_s|)) (_ BitVec 4) ((_ extract 3 0) (ite (bvsge (|Nic400Read2x2#189| state) #b000000000000000000000000000000000) (bvlshr #b000000000000000000000000000000001 (|Nic400Read2x2#189| state)) (bvshl #b000000000000000000000000000000001 (bvneg (|Nic400Read2x2#189| state)))))) ; $auto$wreduce.cc:514:run$2285 [3:0]
-(define-fun |Nic400Read2x2#191| ((state |Nic400Read2x2_s|)) (_ BitVec 4) (bvnot (|Nic400Read2x2#190| state))) ; $auto$wreduce.cc:514:run$2284 [3:0]
-(define-fun |Nic400Read2x2#192| ((state |Nic400Read2x2_s|)) (_ BitVec 4) (bvand (|Nic400Read2x2#188| state) (|Nic400Read2x2#191| state))) ; $auto$wreduce.cc:514:run$2283 [3:0]
-(define-fun |Nic400Read2x2#193| ((state |Nic400Read2x2_s|)) (_ BitVec 4) (bvor (|Nic400Read2x2#192| state) (|Nic400Read2x2#190| state))) ; $auto$wreduce.cc:514:run$2281 [3:0]
-(define-fun |Nic400Read2x2#194| ((state |Nic400Read2x2_s|)) (_ BitVec 4) (ite (|Nic400Read2x2#141| state) (|Nic400Read2x2#193| state) (|Nic400Read2x2#188| state))) ; $auto$wreduce.cc:514:run$2286 [3:0]
+(define-fun |Nic400Read2x2#190| ((state |Nic400Read2x2_s|)) (_ BitVec 4) ((_ extract 3 0) (ite (bvsge (|Nic400Read2x2#189| state) #b000000000000000000000000000000000) (bvlshr #b000000000000000000000000000000001 (|Nic400Read2x2#189| state)) (bvshl #b000000000000000000000000000000001 (bvneg (|Nic400Read2x2#189| state)))))) ; $auto$wreduce.cc:514:run$2342 [3:0]
+(define-fun |Nic400Read2x2#191| ((state |Nic400Read2x2_s|)) (_ BitVec 4) (bvnot (|Nic400Read2x2#190| state))) ; $auto$wreduce.cc:514:run$2341 [3:0]
+(define-fun |Nic400Read2x2#192| ((state |Nic400Read2x2_s|)) (_ BitVec 4) (bvand (|Nic400Read2x2#188| state) (|Nic400Read2x2#191| state))) ; $auto$wreduce.cc:514:run$2340 [3:0]
+(define-fun |Nic400Read2x2#193| ((state |Nic400Read2x2_s|)) (_ BitVec 4) (bvor (|Nic400Read2x2#192| state) (|Nic400Read2x2#190| state))) ; $auto$wreduce.cc:514:run$2338 [3:0]
+(define-fun |Nic400Read2x2#194| ((state |Nic400Read2x2_s|)) (_ BitVec 4) (ite (|Nic400Read2x2#141| state) (|Nic400Read2x2#193| state) (|Nic400Read2x2#188| state))) ; $auto$wreduce.cc:514:run$2345 [3:0]
 (define-fun |Nic400Read2x2#195| ((state |Nic400Read2x2_s|)) (_ BitVec 33) (bvneg (concat #b000000000000000000000000000000 ((_ extract 2 0) (|Nic400Read2x2#143| state))))) ; $flatten\_threads.\_arb_inst_s1_ar_ch.$neg$probes.v:135$503_Y
-(define-fun |Nic400Read2x2#196| ((state |Nic400Read2x2_s|)) (_ BitVec 4) ((_ extract 3 0) (ite (bvsge (|Nic400Read2x2#195| state) #b000000000000000000000000000000000) (bvlshr #b000000000000000000000000000000001 (|Nic400Read2x2#195| state)) (bvshl #b000000000000000000000000000000001 (bvneg (|Nic400Read2x2#195| state)))))) ; $auto$wreduce.cc:514:run$2276 [3:0]
-(define-fun |Nic400Read2x2#197| ((state |Nic400Read2x2_s|)) (_ BitVec 4) (bvnot (|Nic400Read2x2#196| state))) ; $auto$wreduce.cc:514:run$2275 [3:0]
-(define-fun |Nic400Read2x2#198| ((state |Nic400Read2x2_s|)) (_ BitVec 4) (bvand (|Nic400Read2x2#194| state) (|Nic400Read2x2#197| state))) ; $auto$wreduce.cc:514:run$2274 [3:0]
-(define-fun |Nic400Read2x2#199| ((state |Nic400Read2x2_s|)) (_ BitVec 4) (bvor (|Nic400Read2x2#198| state) (|Nic400Read2x2#196| state))) ; $auto$wreduce.cc:514:run$2271 [3:0]
-(define-fun |Nic400Read2x2#200| ((state |Nic400Read2x2_s|)) (_ BitVec 4) (ite (|Nic400Read2x2#147| state) (|Nic400Read2x2#199| state) (|Nic400Read2x2#194| state))) ; $auto$wreduce.cc:514:run$2279 [3:0]
+(define-fun |Nic400Read2x2#196| ((state |Nic400Read2x2_s|)) (_ BitVec 4) ((_ extract 3 0) (ite (bvsge (|Nic400Read2x2#195| state) #b000000000000000000000000000000000) (bvlshr #b000000000000000000000000000000001 (|Nic400Read2x2#195| state)) (bvshl #b000000000000000000000000000000001 (bvneg (|Nic400Read2x2#195| state)))))) ; $auto$wreduce.cc:514:run$2333 [3:0]
+(define-fun |Nic400Read2x2#197| ((state |Nic400Read2x2_s|)) (_ BitVec 4) (bvnot (|Nic400Read2x2#196| state))) ; $auto$wreduce.cc:514:run$2332 [3:0]
+(define-fun |Nic400Read2x2#198| ((state |Nic400Read2x2_s|)) (_ BitVec 4) (bvand (|Nic400Read2x2#194| state) (|Nic400Read2x2#197| state))) ; $auto$wreduce.cc:514:run$2331 [3:0]
+(define-fun |Nic400Read2x2#199| ((state |Nic400Read2x2_s|)) (_ BitVec 4) (bvor (|Nic400Read2x2#198| state) (|Nic400Read2x2#196| state))) ; $auto$wreduce.cc:514:run$2330 [3:0]
+(define-fun |Nic400Read2x2#200| ((state |Nic400Read2x2_s|)) (_ BitVec 4) (ite (|Nic400Read2x2#147| state) (|Nic400Read2x2#199| state) (|Nic400Read2x2#194| state))) ; $auto$wreduce.cc:514:run$2335 [3:0]
 (define-fun |Nic400Read2x2#201| ((state |Nic400Read2x2_s|)) (_ BitVec 33) (bvneg (concat #b000000000000000000000000000000 (concat ((_ extract 1 0) (|Nic400Read2x2#149| state)) ((_ extract 0 0) (|Nic400Read2x2#138| state)))))) ; $flatten\_threads.\_arb_inst_s1_ar_ch.$neg$probes.v:135$526_Y
-(define-fun |Nic400Read2x2#202| ((state |Nic400Read2x2_s|)) (_ BitVec 4) ((_ extract 3 0) (ite (bvsge (|Nic400Read2x2#201| state) #b000000000000000000000000000000000) (bvlshr #b000000000000000000000000000000001 (|Nic400Read2x2#201| state)) (bvshl #b000000000000000000000000000000001 (bvneg (|Nic400Read2x2#201| state)))))) ; $auto$wreduce.cc:514:run$2268 [3:0]
-(define-fun |Nic400Read2x2#203| ((state |Nic400Read2x2_s|)) (_ BitVec 4) (bvnot (|Nic400Read2x2#202| state))) ; $auto$wreduce.cc:514:run$2267 [3:0]
-(define-fun |Nic400Read2x2#204| ((state |Nic400Read2x2_s|)) (_ BitVec 4) (bvand (|Nic400Read2x2#200| state) (|Nic400Read2x2#203| state))) ; $auto$wreduce.cc:514:run$2266 [3:0]
-(define-fun |Nic400Read2x2#205| ((state |Nic400Read2x2_s|)) (_ BitVec 4) (bvor (|Nic400Read2x2#204| state) (|Nic400Read2x2#202| state))) ; $auto$wreduce.cc:514:run$2265 [3:0]
-(define-fun |Nic400Read2x2#206| ((state |Nic400Read2x2_s|)) (_ BitVec 4) (ite (|Nic400Read2x2#153| state) (|Nic400Read2x2#205| state) (|Nic400Read2x2#200| state))) ; $auto$wreduce.cc:514:run$2269 [3:0]
+(define-fun |Nic400Read2x2#202| ((state |Nic400Read2x2_s|)) (_ BitVec 4) ((_ extract 3 0) (ite (bvsge (|Nic400Read2x2#201| state) #b000000000000000000000000000000000) (bvlshr #b000000000000000000000000000000001 (|Nic400Read2x2#201| state)) (bvshl #b000000000000000000000000000000001 (bvneg (|Nic400Read2x2#201| state)))))) ; $auto$wreduce.cc:514:run$2327 [3:0]
+(define-fun |Nic400Read2x2#203| ((state |Nic400Read2x2_s|)) (_ BitVec 4) (bvnot (|Nic400Read2x2#202| state))) ; $auto$wreduce.cc:514:run$2326 [3:0]
+(define-fun |Nic400Read2x2#204| ((state |Nic400Read2x2_s|)) (_ BitVec 4) (bvand (|Nic400Read2x2#200| state) (|Nic400Read2x2#203| state))) ; $auto$wreduce.cc:514:run$2325 [3:0]
+(define-fun |Nic400Read2x2#205| ((state |Nic400Read2x2_s|)) (_ BitVec 4) (bvor (|Nic400Read2x2#204| state) (|Nic400Read2x2#202| state))) ; $auto$wreduce.cc:514:run$2324 [3:0]
+(define-fun |Nic400Read2x2#206| ((state |Nic400Read2x2_s|)) (_ BitVec 4) (ite (|Nic400Read2x2#153| state) (|Nic400Read2x2#205| state) (|Nic400Read2x2#200| state))) ; $auto$wreduce.cc:514:run$2328 [3:0]
 (define-fun |Nic400Read2x2#207| ((state |Nic400Read2x2_s|)) (_ BitVec 33) (bvneg (concat #b000000000000000000000000000000 ((_ extract 2 0) (|Nic400Read2x2#155| state))))) ; $flatten\_threads.\_arb_inst_s1_ar_ch.$neg$probes.v:135$549_Y
-(define-fun |Nic400Read2x2#208| ((state |Nic400Read2x2_s|)) (_ BitVec 4) ((_ extract 3 0) (ite (bvsge (|Nic400Read2x2#207| state) #b000000000000000000000000000000000) (bvlshr #b000000000000000000000000000000001 (|Nic400Read2x2#207| state)) (bvshl #b000000000000000000000000000000001 (bvneg (|Nic400Read2x2#207| state)))))) ; $auto$wreduce.cc:514:run$2262 [3:0]
-(define-fun |Nic400Read2x2#209| ((state |Nic400Read2x2_s|)) (_ BitVec 4) (bvnot (|Nic400Read2x2#208| state))) ; $auto$wreduce.cc:514:run$2261 [3:0]
-(define-fun |Nic400Read2x2#210| ((state |Nic400Read2x2_s|)) (_ BitVec 4) (bvand (|Nic400Read2x2#206| state) (|Nic400Read2x2#209| state))) ; $auto$wreduce.cc:514:run$2260 [3:0]
-(define-fun |Nic400Read2x2#211| ((state |Nic400Read2x2_s|)) (_ BitVec 4) (bvor (|Nic400Read2x2#210| state) (|Nic400Read2x2#208| state))) ; $auto$wreduce.cc:514:run$2258 [3:0]
-(define-fun |Nic400Read2x2#212| ((state |Nic400Read2x2_s|)) (_ BitVec 4) (ite (|Nic400Read2x2#159| state) (|Nic400Read2x2#211| state) (|Nic400Read2x2#206| state))) ; $auto$wreduce.cc:514:run$2263 [3:0]
+(define-fun |Nic400Read2x2#208| ((state |Nic400Read2x2_s|)) (_ BitVec 4) ((_ extract 3 0) (ite (bvsge (|Nic400Read2x2#207| state) #b000000000000000000000000000000000) (bvlshr #b000000000000000000000000000000001 (|Nic400Read2x2#207| state)) (bvshl #b000000000000000000000000000000001 (bvneg (|Nic400Read2x2#207| state)))))) ; $auto$wreduce.cc:514:run$2320 [3:0]
+(define-fun |Nic400Read2x2#209| ((state |Nic400Read2x2_s|)) (_ BitVec 4) (bvnot (|Nic400Read2x2#208| state))) ; $auto$wreduce.cc:514:run$2319 [3:0]
+(define-fun |Nic400Read2x2#210| ((state |Nic400Read2x2_s|)) (_ BitVec 4) (bvand (|Nic400Read2x2#206| state) (|Nic400Read2x2#209| state))) ; $auto$wreduce.cc:514:run$2318 [3:0]
+(define-fun |Nic400Read2x2#211| ((state |Nic400Read2x2_s|)) (_ BitVec 4) (bvor (|Nic400Read2x2#210| state) (|Nic400Read2x2#208| state))) ; $auto$wreduce.cc:514:run$2316 [3:0]
+(define-fun |Nic400Read2x2#212| ((state |Nic400Read2x2_s|)) (_ BitVec 4) (ite (|Nic400Read2x2#159| state) (|Nic400Read2x2#211| state) (|Nic400Read2x2#206| state))) ; $auto$wreduce.cc:514:run$2322 [3:0]
 (define-fun |Nic400Read2x2#213| ((state |Nic400Read2x2_s|)) (_ BitVec 33) (bvneg (concat #b000000000000000000000000000000 (concat ((_ extract 0 0) (|Nic400Read2x2#161| state)) ((_ extract 1 0) (|Nic400Read2x2#138| state)))))) ; $flatten\_threads.\_arb_inst_s1_ar_ch.$neg$probes.v:135$572_Y
-(define-fun |Nic400Read2x2#214| ((state |Nic400Read2x2_s|)) (_ BitVec 4) ((_ extract 3 0) (ite (bvsge (|Nic400Read2x2#213| state) #b000000000000000000000000000000000) (bvlshr #b000000000000000000000000000000001 (|Nic400Read2x2#213| state)) (bvshl #b000000000000000000000000000000001 (bvneg (|Nic400Read2x2#213| state)))))) ; $auto$wreduce.cc:514:run$2255 [3:0]
-(define-fun |Nic400Read2x2#215| ((state |Nic400Read2x2_s|)) (_ BitVec 4) (bvnot (|Nic400Read2x2#214| state))) ; $auto$wreduce.cc:514:run$2254 [3:0]
-(define-fun |Nic400Read2x2#216| ((state |Nic400Read2x2_s|)) (_ BitVec 4) (bvand (|Nic400Read2x2#212| state) (|Nic400Read2x2#215| state))) ; $auto$wreduce.cc:514:run$2253 [3:0]
-(define-fun |Nic400Read2x2#217| ((state |Nic400Read2x2_s|)) (_ BitVec 4) (bvor (|Nic400Read2x2#216| state) (|Nic400Read2x2#214| state))) ; $auto$wreduce.cc:514:run$2251 [3:0]
-(define-fun |Nic400Read2x2#218| ((state |Nic400Read2x2_s|)) (_ BitVec 4) (ite (|Nic400Read2x2#165| state) (|Nic400Read2x2#217| state) (|Nic400Read2x2#212| state))) ; $auto$wreduce.cc:514:run$2256 [3:0]
+(define-fun |Nic400Read2x2#214| ((state |Nic400Read2x2_s|)) (_ BitVec 4) ((_ extract 3 0) (ite (bvsge (|Nic400Read2x2#213| state) #b000000000000000000000000000000000) (bvlshr #b000000000000000000000000000000001 (|Nic400Read2x2#213| state)) (bvshl #b000000000000000000000000000000001 (bvneg (|Nic400Read2x2#213| state)))))) ; $auto$wreduce.cc:514:run$2306 [3:0]
+(define-fun |Nic400Read2x2#215| ((state |Nic400Read2x2_s|)) (_ BitVec 4) (bvnot (|Nic400Read2x2#214| state))) ; $auto$wreduce.cc:514:run$2305 [3:0]
+(define-fun |Nic400Read2x2#216| ((state |Nic400Read2x2_s|)) (_ BitVec 4) (bvand (|Nic400Read2x2#212| state) (|Nic400Read2x2#215| state))) ; $auto$wreduce.cc:514:run$2304 [3:0]
+(define-fun |Nic400Read2x2#217| ((state |Nic400Read2x2_s|)) (_ BitVec 4) (bvor (|Nic400Read2x2#216| state) (|Nic400Read2x2#214| state))) ; $auto$wreduce.cc:514:run$2303 [3:0]
+(define-fun |Nic400Read2x2#218| ((state |Nic400Read2x2_s|)) (_ BitVec 4) (ite (|Nic400Read2x2#165| state) (|Nic400Read2x2#217| state) (|Nic400Read2x2#212| state))) ; $auto$wreduce.cc:514:run$2313 [3:0]
 (define-fun |Nic400Read2x2#219| ((state |Nic400Read2x2_s|)) (_ BitVec 33) (bvneg (concat #b000000000000000000000000000000 ((_ extract 2 0) (|Nic400Read2x2#167| state))))) ; $flatten\_threads.\_arb_inst_s1_ar_ch.$neg$probes.v:135$595_Y
-(define-fun |Nic400Read2x2#220| ((state |Nic400Read2x2_s|)) (_ BitVec 4) ((_ extract 3 0) (ite (bvsge (|Nic400Read2x2#219| state) #b000000000000000000000000000000000) (bvlshr #b000000000000000000000000000000001 (|Nic400Read2x2#219| state)) (bvshl #b000000000000000000000000000000001 (bvneg (|Nic400Read2x2#219| state)))))) ; $auto$wreduce.cc:514:run$2245 [3:0]
-(define-fun |Nic400Read2x2#221| ((state |Nic400Read2x2_s|)) (_ BitVec 4) (bvnot (|Nic400Read2x2#220| state))) ; $auto$wreduce.cc:514:run$2244 [3:0]
-(define-fun |Nic400Read2x2#222| ((state |Nic400Read2x2_s|)) (_ BitVec 4) (bvand (|Nic400Read2x2#218| state) (|Nic400Read2x2#221| state))) ; $auto$wreduce.cc:514:run$2243 [3:0]
-(define-fun |Nic400Read2x2#223| ((state |Nic400Read2x2_s|)) (_ BitVec 4) (bvor (|Nic400Read2x2#222| state) (|Nic400Read2x2#220| state))) ; $auto$wreduce.cc:514:run$2241 [3:0]
-(define-fun |Nic400Read2x2#224| ((state |Nic400Read2x2_s|)) (_ BitVec 4) (ite (|Nic400Read2x2#171| state) (|Nic400Read2x2#223| state) (|Nic400Read2x2#218| state))) ; $auto$wreduce.cc:514:run$2248 [3:0]
+(define-fun |Nic400Read2x2#220| ((state |Nic400Read2x2_s|)) (_ BitVec 4) ((_ extract 3 0) (ite (bvsge (|Nic400Read2x2#219| state) #b000000000000000000000000000000000) (bvlshr #b000000000000000000000000000000001 (|Nic400Read2x2#219| state)) (bvshl #b000000000000000000000000000000001 (bvneg (|Nic400Read2x2#219| state)))))) ; $auto$wreduce.cc:514:run$2298 [3:0]
+(define-fun |Nic400Read2x2#221| ((state |Nic400Read2x2_s|)) (_ BitVec 4) (bvnot (|Nic400Read2x2#220| state))) ; $auto$wreduce.cc:514:run$2297 [3:0]
+(define-fun |Nic400Read2x2#222| ((state |Nic400Read2x2_s|)) (_ BitVec 4) (bvand (|Nic400Read2x2#218| state) (|Nic400Read2x2#221| state))) ; $auto$wreduce.cc:514:run$2296 [3:0]
+(define-fun |Nic400Read2x2#223| ((state |Nic400Read2x2_s|)) (_ BitVec 4) (bvor (|Nic400Read2x2#222| state) (|Nic400Read2x2#220| state))) ; $auto$wreduce.cc:514:run$2295 [3:0]
+(define-fun |Nic400Read2x2#224| ((state |Nic400Read2x2_s|)) (_ BitVec 4) (ite (|Nic400Read2x2#171| state) (|Nic400Read2x2#223| state) (|Nic400Read2x2#218| state))) ; $auto$wreduce.cc:514:run$2301 [3:0]
 (define-fun |Nic400Read2x2#225| ((state |Nic400Read2x2_s|)) (_ BitVec 33) (bvneg (concat #b000000000000000000000000000000 (concat ((_ extract 1 0) (|Nic400Read2x2#173| state)) ((_ extract 0 0) (|Nic400Read2x2#138| state)))))) ; $flatten\_threads.\_arb_inst_s1_ar_ch.$neg$probes.v:135$618_Y
-(define-fun |Nic400Read2x2#226| ((state |Nic400Read2x2_s|)) (_ BitVec 4) ((_ extract 3 0) (ite (bvsge (|Nic400Read2x2#225| state) #b000000000000000000000000000000000) (bvlshr #b000000000000000000000000000000001 (|Nic400Read2x2#225| state)) (bvshl #b000000000000000000000000000000001 (bvneg (|Nic400Read2x2#225| state)))))) ; $auto$wreduce.cc:514:run$2238 [3:0]
-(define-fun |Nic400Read2x2#227| ((state |Nic400Read2x2_s|)) (_ BitVec 4) (bvnot (|Nic400Read2x2#226| state))) ; $auto$wreduce.cc:514:run$2237 [3:0]
-(define-fun |Nic400Read2x2#228| ((state |Nic400Read2x2_s|)) (_ BitVec 4) (bvand (|Nic400Read2x2#224| state) (|Nic400Read2x2#227| state))) ; $auto$wreduce.cc:514:run$2236 [3:0]
-(define-fun |Nic400Read2x2#229| ((state |Nic400Read2x2_s|)) (_ BitVec 4) (bvor (|Nic400Read2x2#228| state) (|Nic400Read2x2#226| state))) ; $auto$wreduce.cc:514:run$2234 [3:0]
-(define-fun |Nic400Read2x2#230| ((state |Nic400Read2x2_s|)) (_ BitVec 4) (ite (|Nic400Read2x2#177| state) (|Nic400Read2x2#229| state) (|Nic400Read2x2#224| state))) ; $auto$wreduce.cc:514:run$2239 [3:0]
+(define-fun |Nic400Read2x2#226| ((state |Nic400Read2x2_s|)) (_ BitVec 4) ((_ extract 3 0) (ite (bvsge (|Nic400Read2x2#225| state) #b000000000000000000000000000000000) (bvlshr #b000000000000000000000000000000001 (|Nic400Read2x2#225| state)) (bvshl #b000000000000000000000000000000001 (bvneg (|Nic400Read2x2#225| state)))))) ; $auto$wreduce.cc:514:run$2290 [3:0]
+(define-fun |Nic400Read2x2#227| ((state |Nic400Read2x2_s|)) (_ BitVec 4) (bvnot (|Nic400Read2x2#226| state))) ; $auto$wreduce.cc:514:run$2289 [3:0]
+(define-fun |Nic400Read2x2#228| ((state |Nic400Read2x2_s|)) (_ BitVec 4) (bvand (|Nic400Read2x2#224| state) (|Nic400Read2x2#227| state))) ; $auto$wreduce.cc:514:run$2288 [3:0]
+(define-fun |Nic400Read2x2#229| ((state |Nic400Read2x2_s|)) (_ BitVec 4) (bvor (|Nic400Read2x2#228| state) (|Nic400Read2x2#226| state))) ; $auto$wreduce.cc:514:run$2286 [3:0]
+(define-fun |Nic400Read2x2#230| ((state |Nic400Read2x2_s|)) (_ BitVec 4) (ite (|Nic400Read2x2#177| state) (|Nic400Read2x2#229| state) (|Nic400Read2x2#224| state))) ; $auto$wreduce.cc:514:run$2292 [3:0]
 (define-fun |Nic400Read2x2#231| ((state |Nic400Read2x2_s|)) (_ BitVec 33) (bvneg (concat #b000000000000000000000000000000 ((_ extract 2 0) (|Nic400Read2x2#179| state))))) ; $flatten\_threads.\_arb_inst_s1_ar_ch.$neg$probes.v:135$641_Y
-(define-fun |Nic400Read2x2#232| ((state |Nic400Read2x2_s|)) (_ BitVec 4) ((_ extract 3 0) (ite (bvsge (|Nic400Read2x2#231| state) #b000000000000000000000000000000000) (bvlshr #b000000000000000000000000000000001 (|Nic400Read2x2#231| state)) (bvshl #b000000000000000000000000000000001 (bvneg (|Nic400Read2x2#231| state)))))) ; $auto$wreduce.cc:514:run$2228 [3:0]
-(define-fun |Nic400Read2x2#233| ((state |Nic400Read2x2_s|)) (_ BitVec 4) (bvnot (|Nic400Read2x2#232| state))) ; $auto$wreduce.cc:514:run$2227 [3:0]
-(define-fun |Nic400Read2x2#234| ((state |Nic400Read2x2_s|)) (_ BitVec 4) (bvand (|Nic400Read2x2#230| state) (|Nic400Read2x2#233| state))) ; $auto$wreduce.cc:514:run$2226 [3:0]
-(define-fun |Nic400Read2x2#235| ((state |Nic400Read2x2_s|)) (_ BitVec 4) (bvor (|Nic400Read2x2#234| state) (|Nic400Read2x2#232| state))) ; $auto$wreduce.cc:514:run$2225 [3:0]
+(define-fun |Nic400Read2x2#232| ((state |Nic400Read2x2_s|)) (_ BitVec 4) ((_ extract 3 0) (ite (bvsge (|Nic400Read2x2#231| state) #b000000000000000000000000000000000) (bvlshr #b000000000000000000000000000000001 (|Nic400Read2x2#231| state)) (bvshl #b000000000000000000000000000000001 (bvneg (|Nic400Read2x2#231| state)))))) ; $auto$wreduce.cc:514:run$2279 [3:0]
+(define-fun |Nic400Read2x2#233| ((state |Nic400Read2x2_s|)) (_ BitVec 4) (bvnot (|Nic400Read2x2#232| state))) ; $auto$wreduce.cc:514:run$2278 [3:0]
+(define-fun |Nic400Read2x2#234| ((state |Nic400Read2x2_s|)) (_ BitVec 4) (bvand (|Nic400Read2x2#230| state) (|Nic400Read2x2#233| state))) ; $auto$wreduce.cc:514:run$2277 [3:0]
+(define-fun |Nic400Read2x2#235| ((state |Nic400Read2x2_s|)) (_ BitVec 4) (bvor (|Nic400Read2x2#234| state) (|Nic400Read2x2#232| state))) ; $auto$wreduce.cc:514:run$2276 [3:0]
 (define-fun |Nic400Read2x2#236| ((state |Nic400Read2x2_s|)) (_ BitVec 4) (ite (|Nic400Read2x2#183| state) (|Nic400Read2x2#235| state) (|Nic400Read2x2#230| state))) ; \_threads._arb_inst_s1_ar_ch.request_ready [3:0]
 ; yosys-smt2-wire _threads._arb_inst_s1_ar_ch.request_ready 8
 (define-fun |Nic400Read2x2_n _threads._arb_inst_s1_ar_ch.request_ready| ((state |Nic400Read2x2_s|)) (_ BitVec 8) (concat #b0000 (|Nic400Read2x2#236| state)))
 ; yosys-smt2-wire _threads._arb_inst_s1_ar_ch.rr_ptr_r 3
 (define-fun |Nic400Read2x2_n _threads._arb_inst_s1_ar_ch.rr_ptr_r| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (|Nic400Read2x2#138| state))
-; yosys-smt2-register $auto$async2sync.cc:253:execute$2349 3
-(define-fun |Nic400Read2x2_n $auto$async2sync.cc:253:execute$2349| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (|Nic400Read2x2#119| state))
-; yosys-smt2-register $auto$async2sync.cc:253:execute$2347 1
-(define-fun |Nic400Read2x2_n $auto$async2sync.cc:253:execute$2347| ((state |Nic400Read2x2_s|)) Bool (= ((_ extract 0 0) (|Nic400Read2x2#121| state)) #b1))
-; yosys-smt2-register $auto$async2sync.cc:253:execute$2345 3
-(define-fun |Nic400Read2x2_n $auto$async2sync.cc:253:execute$2345| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (|Nic400Read2x2#137| state))
-; yosys-smt2-register $auto$async2sync.cc:253:execute$2343 3
-(define-fun |Nic400Read2x2_n $auto$async2sync.cc:253:execute$2343| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (|Nic400Read2x2#0| state))
 ; yosys-smt2-wire _threads._s0_ar_ch_release_0 1
 (define-fun |Nic400Read2x2_n _threads._s0_ar_ch_release_0| ((state |Nic400Read2x2_s|)) Bool (= ((_ extract 0 0) (|Nic400Read2x2#12| state)) #b1))
-; yosys-smt2-register $auto$async2sync.cc:253:execute$2341 1
-(define-fun |Nic400Read2x2_n $auto$async2sync.cc:253:execute$2341| ((state |Nic400Read2x2_s|)) Bool (= ((_ extract 0 0) (|Nic400Read2x2#3| state)) #b1))
 ; yosys-smt2-wire _threads._s0_ar_ch_release_2 1
 (define-fun |Nic400Read2x2_n _threads._s0_ar_ch_release_2| ((state |Nic400Read2x2_s|)) Bool (= ((_ extract 0 0) (|Nic400Read2x2#14| state)) #b1))
-; yosys-smt2-register $auto$async2sync.cc:253:execute$2339 3
-(define-fun |Nic400Read2x2_n $auto$async2sync.cc:253:execute$2339| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (|Nic400Read2x2#19| state))
-; yosys-smt2-witness {"offset": 0, "path": ["$auto$async2sync.cc:253:execute$2337"], "smtname": 237, "smtoffset": 0, "type": "reg", "width": 1}
-(define-fun |Nic400Read2x2#237| ((state |Nic400Read2x2_s|)) (_ BitVec 1) ((_ extract 24 24) state)) ; $auto$async2sync.cc:253:execute$2337
-; yosys-smt2-register $auto$async2sync.cc:253:execute$2337 1
-(define-fun |Nic400Read2x2_n $auto$async2sync.cc:253:execute$2337| ((state |Nic400Read2x2_s|)) Bool (= ((_ extract 0 0) (|Nic400Read2x2#237| state)) #b1))
-; yosys-smt2-witness {"offset": 0, "path": ["$auto$async2sync.cc:253:execute$2335"], "smtname": 238, "smtoffset": 0, "type": "reg", "width": 1}
-(define-fun |Nic400Read2x2#238| ((state |Nic400Read2x2_s|)) (_ BitVec 1) ((_ extract 25 25) state)) ; $auto$async2sync.cc:253:execute$2335
-; yosys-smt2-register $auto$async2sync.cc:253:execute$2335 1
-(define-fun |Nic400Read2x2_n $auto$async2sync.cc:253:execute$2335| ((state |Nic400Read2x2_s|)) Bool (= ((_ extract 0 0) (|Nic400Read2x2#238| state)) #b1))
-; yosys-smt2-witness {"offset": 0, "path": ["$auto$async2sync.cc:253:execute$2333"], "smtname": 239, "smtoffset": 0, "type": "reg", "width": 1}
-(define-fun |Nic400Read2x2#239| ((state |Nic400Read2x2_s|)) (_ BitVec 1) ((_ extract 26 26) state)) ; $auto$async2sync.cc:253:execute$2333
-; yosys-smt2-register $auto$async2sync.cc:253:execute$2333 1
-(define-fun |Nic400Read2x2_n $auto$async2sync.cc:253:execute$2333| ((state |Nic400Read2x2_s|)) Bool (= ((_ extract 0 0) (|Nic400Read2x2#239| state)) #b1))
-; yosys-smt2-witness {"offset": 0, "path": ["$auto$async2sync.cc:253:execute$2331"], "smtname": 240, "smtoffset": 0, "type": "reg", "width": 1}
-(define-fun |Nic400Read2x2#240| ((state |Nic400Read2x2_s|)) (_ BitVec 1) ((_ extract 27 27) state)) ; $auto$async2sync.cc:253:execute$2331
-; yosys-smt2-register $auto$async2sync.cc:253:execute$2331 1
-(define-fun |Nic400Read2x2_n $auto$async2sync.cc:253:execute$2331| ((state |Nic400Read2x2_s|)) Bool (= ((_ extract 0 0) (|Nic400Read2x2#240| state)) #b1))
-; yosys-smt2-register $auto$async2sync.cc:253:execute$2329 1
-(define-fun |Nic400Read2x2_n $auto$async2sync.cc:253:execute$2329| ((state |Nic400Read2x2_s|)) Bool (= ((_ extract 0 0) (|Nic400Read2x2#125| state)) #b1))
-; yosys-smt2-register $auto$async2sync.cc:253:execute$2327 1
-(define-fun |Nic400Read2x2_n $auto$async2sync.cc:253:execute$2327| ((state |Nic400Read2x2_s|)) Bool (= ((_ extract 0 0) (|Nic400Read2x2#7| state)) #b1))
-; yosys-smt2-register $auto$async2sync.cc:253:execute$2325 1
-(define-fun |Nic400Read2x2_n $auto$async2sync.cc:253:execute$2325| ((state |Nic400Read2x2_s|)) Bool (= ((_ extract 0 0) (|Nic400Read2x2#123| state)) #b1))
-; yosys-smt2-register $auto$async2sync.cc:253:execute$2323 1
-(define-fun |Nic400Read2x2_n $auto$async2sync.cc:253:execute$2323| ((state |Nic400Read2x2_s|)) Bool (= ((_ extract 0 0) (|Nic400Read2x2#5| state)) #b1))
-; yosys-smt2-register $auto$async2sync.cc:253:execute$2313 1
-(define-fun |Nic400Read2x2_n $auto$async2sync.cc:253:execute$2313| ((state |Nic400Read2x2_s|)) Bool (= ((_ extract 0 0) (|Nic400Read2x2#131| state)) #b1))
-; yosys-smt2-register $auto$async2sync.cc:253:execute$2309 1
-(define-fun |Nic400Read2x2_n $auto$async2sync.cc:253:execute$2309| ((state |Nic400Read2x2_s|)) Bool (= ((_ extract 0 0) (|Nic400Read2x2#129| state)) #b1))
+; yosys-smt2-witness {"offset": 0, "path": ["$auto$async2sync.cc:253:execute$2416"], "smtname": 237, "smtoffset": 0, "type": "reg", "width": 1}
+(define-fun |Nic400Read2x2#237| ((state |Nic400Read2x2_s|)) (_ BitVec 1) ((_ extract 24 24) state)) ; $auto$async2sync.cc:253:execute$2416
+; yosys-smt2-register $auto$async2sync.cc:253:execute$2416 1
+(define-fun |Nic400Read2x2_n $auto$async2sync.cc:253:execute$2416| ((state |Nic400Read2x2_s|)) Bool (= ((_ extract 0 0) (|Nic400Read2x2#237| state)) #b1))
+; yosys-smt2-witness {"offset": 0, "path": ["$auto$async2sync.cc:253:execute$2414"], "smtname": 238, "smtoffset": 0, "type": "reg", "width": 8}
+(define-fun |Nic400Read2x2#238| ((state |Nic400Read2x2_s|)) (_ BitVec 8) ((_ extract 32 25) state)) ; $auto$async2sync.cc:253:execute$2414
+; yosys-smt2-register $auto$async2sync.cc:253:execute$2414 8
+(define-fun |Nic400Read2x2_n $auto$async2sync.cc:253:execute$2414| ((state |Nic400Read2x2_s|)) (_ BitVec 8) (|Nic400Read2x2#238| state))
+; yosys-smt2-witness {"offset": 0, "path": ["$auto$async2sync.cc:253:execute$2412"], "smtname": 239, "smtoffset": 0, "type": "reg", "width": 1}
+(define-fun |Nic400Read2x2#239| ((state |Nic400Read2x2_s|)) (_ BitVec 1) ((_ extract 33 33) state)) ; $auto$async2sync.cc:253:execute$2412
+; yosys-smt2-register $auto$async2sync.cc:253:execute$2412 1
+(define-fun |Nic400Read2x2_n $auto$async2sync.cc:253:execute$2412| ((state |Nic400Read2x2_s|)) Bool (= ((_ extract 0 0) (|Nic400Read2x2#239| state)) #b1))
+; yosys-smt2-witness {"offset": 0, "path": ["$auto$async2sync.cc:253:execute$2410"], "smtname": 240, "smtoffset": 0, "type": "reg", "width": 8}
+(define-fun |Nic400Read2x2#240| ((state |Nic400Read2x2_s|)) (_ BitVec 8) ((_ extract 41 34) state)) ; $auto$async2sync.cc:253:execute$2410
+; yosys-smt2-register $auto$async2sync.cc:253:execute$2410 8
+(define-fun |Nic400Read2x2_n $auto$async2sync.cc:253:execute$2410| ((state |Nic400Read2x2_s|)) (_ BitVec 8) (|Nic400Read2x2#240| state))
+; yosys-smt2-register $auto$async2sync.cc:253:execute$2408 3
+(define-fun |Nic400Read2x2_n $auto$async2sync.cc:253:execute$2408| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (|Nic400Read2x2#119| state))
+; yosys-smt2-register $auto$async2sync.cc:253:execute$2406 1
+(define-fun |Nic400Read2x2_n $auto$async2sync.cc:253:execute$2406| ((state |Nic400Read2x2_s|)) Bool (= ((_ extract 0 0) (|Nic400Read2x2#121| state)) #b1))
+; yosys-smt2-register $auto$async2sync.cc:253:execute$2404 3
+(define-fun |Nic400Read2x2_n $auto$async2sync.cc:253:execute$2404| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (|Nic400Read2x2#137| state))
+; yosys-smt2-register $auto$async2sync.cc:253:execute$2402 3
+(define-fun |Nic400Read2x2_n $auto$async2sync.cc:253:execute$2402| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (|Nic400Read2x2#0| state))
+; yosys-smt2-register $auto$async2sync.cc:253:execute$2400 1
+(define-fun |Nic400Read2x2_n $auto$async2sync.cc:253:execute$2400| ((state |Nic400Read2x2_s|)) Bool (= ((_ extract 0 0) (|Nic400Read2x2#3| state)) #b1))
+; yosys-smt2-register $auto$async2sync.cc:253:execute$2398 3
+(define-fun |Nic400Read2x2_n $auto$async2sync.cc:253:execute$2398| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (|Nic400Read2x2#19| state))
+; yosys-smt2-witness {"offset": 0, "path": ["$auto$async2sync.cc:253:execute$2396"], "smtname": 241, "smtoffset": 0, "type": "reg", "width": 1}
+(define-fun |Nic400Read2x2#241| ((state |Nic400Read2x2_s|)) (_ BitVec 1) ((_ extract 42 42) state)) ; $auto$async2sync.cc:253:execute$2396
+; yosys-smt2-register $auto$async2sync.cc:253:execute$2396 1
+(define-fun |Nic400Read2x2_n $auto$async2sync.cc:253:execute$2396| ((state |Nic400Read2x2_s|)) Bool (= ((_ extract 0 0) (|Nic400Read2x2#241| state)) #b1))
+; yosys-smt2-witness {"offset": 0, "path": ["$auto$async2sync.cc:253:execute$2394"], "smtname": 242, "smtoffset": 0, "type": "reg", "width": 1}
+(define-fun |Nic400Read2x2#242| ((state |Nic400Read2x2_s|)) (_ BitVec 1) ((_ extract 43 43) state)) ; $auto$async2sync.cc:253:execute$2394
+; yosys-smt2-register $auto$async2sync.cc:253:execute$2394 1
+(define-fun |Nic400Read2x2_n $auto$async2sync.cc:253:execute$2394| ((state |Nic400Read2x2_s|)) Bool (= ((_ extract 0 0) (|Nic400Read2x2#242| state)) #b1))
+; yosys-smt2-witness {"offset": 0, "path": ["$auto$async2sync.cc:253:execute$2392"], "smtname": 243, "smtoffset": 0, "type": "reg", "width": 1}
+(define-fun |Nic400Read2x2#243| ((state |Nic400Read2x2_s|)) (_ BitVec 1) ((_ extract 44 44) state)) ; $auto$async2sync.cc:253:execute$2392
+; yosys-smt2-register $auto$async2sync.cc:253:execute$2392 1
+(define-fun |Nic400Read2x2_n $auto$async2sync.cc:253:execute$2392| ((state |Nic400Read2x2_s|)) Bool (= ((_ extract 0 0) (|Nic400Read2x2#243| state)) #b1))
+; yosys-smt2-witness {"offset": 0, "path": ["$auto$async2sync.cc:253:execute$2390"], "smtname": 244, "smtoffset": 0, "type": "reg", "width": 1}
+(define-fun |Nic400Read2x2#244| ((state |Nic400Read2x2_s|)) (_ BitVec 1) ((_ extract 45 45) state)) ; $auto$async2sync.cc:253:execute$2390
+; yosys-smt2-register $auto$async2sync.cc:253:execute$2390 1
+(define-fun |Nic400Read2x2_n $auto$async2sync.cc:253:execute$2390| ((state |Nic400Read2x2_s|)) Bool (= ((_ extract 0 0) (|Nic400Read2x2#244| state)) #b1))
+; yosys-smt2-register $auto$async2sync.cc:253:execute$2388 1
+(define-fun |Nic400Read2x2_n $auto$async2sync.cc:253:execute$2388| ((state |Nic400Read2x2_s|)) Bool (= ((_ extract 0 0) (|Nic400Read2x2#125| state)) #b1))
+; yosys-smt2-register $auto$async2sync.cc:253:execute$2386 1
+(define-fun |Nic400Read2x2_n $auto$async2sync.cc:253:execute$2386| ((state |Nic400Read2x2_s|)) Bool (= ((_ extract 0 0) (|Nic400Read2x2#7| state)) #b1))
+; yosys-smt2-register $auto$async2sync.cc:253:execute$2384 1
+(define-fun |Nic400Read2x2_n $auto$async2sync.cc:253:execute$2384| ((state |Nic400Read2x2_s|)) Bool (= ((_ extract 0 0) (|Nic400Read2x2#123| state)) #b1))
 ; yosys-smt2-wire _threads._s1_ar_ch_release_1 1
 (define-fun |Nic400Read2x2_n _threads._s1_ar_ch_release_1| ((state |Nic400Read2x2_s|)) Bool (= ((_ extract 0 0) (|Nic400Read2x2#130| state)) #b1))
+; yosys-smt2-register $auto$async2sync.cc:253:execute$2382 1
+(define-fun |Nic400Read2x2_n $auto$async2sync.cc:253:execute$2382| ((state |Nic400Read2x2_s|)) Bool (= ((_ extract 0 0) (|Nic400Read2x2#5| state)) #b1))
 ; yosys-smt2-wire _threads._s1_ar_ch_release_3 1
 (define-fun |Nic400Read2x2_n _threads._s1_ar_ch_release_3| ((state |Nic400Read2x2_s|)) Bool (= ((_ extract 0 0) (|Nic400Read2x2#132| state)) #b1))
+; yosys-smt2-register $auto$async2sync.cc:253:execute$2372 1
+(define-fun |Nic400Read2x2_n $auto$async2sync.cc:253:execute$2372| ((state |Nic400Read2x2_s|)) Bool (= ((_ extract 0 0) (|Nic400Read2x2#131| state)) #b1))
+; yosys-smt2-register $auto$async2sync.cc:253:execute$2368 1
+(define-fun |Nic400Read2x2_n $auto$async2sync.cc:253:execute$2368| ((state |Nic400Read2x2_s|)) Bool (= ((_ extract 0 0) (|Nic400Read2x2#129| state)) #b1))
+; yosys-smt2-register $auto$async2sync.cc:253:execute$2354 1
+(define-fun |Nic400Read2x2_n $auto$async2sync.cc:253:execute$2354| ((state |Nic400Read2x2_s|)) Bool (= ((_ extract 0 0) (|Nic400Read2x2#13| state)) #b1))
 ; yosys-smt2-wire _threads._t0_state 1
 (define-fun |Nic400Read2x2_n _threads._t0_state| ((state |Nic400Read2x2_s|)) Bool (= ((_ extract 0 0) (|Nic400Read2x2#6| state)) #b1))
 ; yosys-smt2-wire _threads._t1_state 1
@@ -355,255 +373,391 @@
 (define-fun |Nic400Read2x2_n _threads._t2_state| ((state |Nic400Read2x2_s|)) Bool (= ((_ extract 0 0) (|Nic400Read2x2#8| state)) #b1))
 ; yosys-smt2-wire _threads._t3_state 1
 (define-fun |Nic400Read2x2_n _threads._t3_state| ((state |Nic400Read2x2_s|)) Bool (= ((_ extract 0 0) (|Nic400Read2x2#126| state)) #b1))
-(define-fun |Nic400Read2x2#241| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (bvand (|Nic400Read2x2#1| state) (|Nic400Read2x2#240| state))) ; \_threads._t4_state
+(define-fun |Nic400Read2x2#245| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (bvand (|Nic400Read2x2#1| state) (|Nic400Read2x2#244| state))) ; \_threads._t4_state
 ; yosys-smt2-wire _threads._t4_state 1
-(define-fun |Nic400Read2x2_n _threads._t4_state| ((state |Nic400Read2x2_s|)) Bool (= ((_ extract 0 0) (|Nic400Read2x2#241| state)) #b1))
-(define-fun |Nic400Read2x2#242| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (bvand (|Nic400Read2x2#1| state) (|Nic400Read2x2#239| state))) ; \_threads._t5_state
+(define-fun |Nic400Read2x2_n _threads._t4_state| ((state |Nic400Read2x2_s|)) Bool (= ((_ extract 0 0) (|Nic400Read2x2#245| state)) #b1))
+(define-fun |Nic400Read2x2#246| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (bvand (|Nic400Read2x2#1| state) (|Nic400Read2x2#243| state))) ; \_threads._t5_state
 ; yosys-smt2-wire _threads._t5_state 1
-(define-fun |Nic400Read2x2_n _threads._t5_state| ((state |Nic400Read2x2_s|)) Bool (= ((_ extract 0 0) (|Nic400Read2x2#242| state)) #b1))
-(define-fun |Nic400Read2x2#243| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (bvand (|Nic400Read2x2#1| state) (|Nic400Read2x2#238| state))) ; \_threads._t6_state
+(define-fun |Nic400Read2x2_n _threads._t5_state| ((state |Nic400Read2x2_s|)) Bool (= ((_ extract 0 0) (|Nic400Read2x2#246| state)) #b1))
+(define-fun |Nic400Read2x2#247| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (bvand (|Nic400Read2x2#1| state) (|Nic400Read2x2#242| state))) ; \_threads._t6_state
 ; yosys-smt2-wire _threads._t6_state 1
-(define-fun |Nic400Read2x2_n _threads._t6_state| ((state |Nic400Read2x2_s|)) Bool (= ((_ extract 0 0) (|Nic400Read2x2#243| state)) #b1))
-(define-fun |Nic400Read2x2#244| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (bvand (|Nic400Read2x2#1| state) (|Nic400Read2x2#237| state))) ; \_threads._t7_state
+(define-fun |Nic400Read2x2_n _threads._t6_state| ((state |Nic400Read2x2_s|)) Bool (= ((_ extract 0 0) (|Nic400Read2x2#247| state)) #b1))
+(define-fun |Nic400Read2x2#248| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (bvand (|Nic400Read2x2#1| state) (|Nic400Read2x2#241| state))) ; \_threads._t7_state
 ; yosys-smt2-wire _threads._t7_state 1
-(define-fun |Nic400Read2x2_n _threads._t7_state| ((state |Nic400Read2x2_s|)) Bool (= ((_ extract 0 0) (|Nic400Read2x2#244| state)) #b1))
-; yosys-smt2-register $auto$async2sync.cc:253:execute$2295 1
-(define-fun |Nic400Read2x2_n $auto$async2sync.cc:253:execute$2295| ((state |Nic400Read2x2_s|)) Bool (= ((_ extract 0 0) (|Nic400Read2x2#13| state)) #b1))
-; yosys-smt2-register $auto$async2sync.cc:253:execute$2291 1
-(define-fun |Nic400Read2x2_n $auto$async2sync.cc:253:execute$2291| ((state |Nic400Read2x2_s|)) Bool (= ((_ extract 0 0) (|Nic400Read2x2#11| state)) #b1))
+(define-fun |Nic400Read2x2_n _threads._t7_state| ((state |Nic400Read2x2_s|)) Bool (= ((_ extract 0 0) (|Nic400Read2x2#248| state)) #b1))
+; yosys-smt2-register $auto$async2sync.cc:253:execute$2350 1
+(define-fun |Nic400Read2x2_n $auto$async2sync.cc:253:execute$2350| ((state |Nic400Read2x2_s|)) Bool (= ((_ extract 0 0) (|Nic400Read2x2#11| state)) #b1))
+(define-fun |Nic400Read2x2#249| ((state |Nic400Read2x2_s|)) Bool (= ((_ extract 46 46) state) #b1)) ; \s0_r_valid
+(define-fun |Nic400Read2x2#250| ((state |Nic400Read2x2_s|)) (_ BitVec 1) ((_ extract 47 47) state)) ; \s0_r_id [3]
+(define-fun |Nic400Read2x2#251| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (bvnot (|Nic400Read2x2#250| state))) ; $eq$probes.v:972$918_Y
+(define-fun |Nic400Read2x2#252| ((state |Nic400Read2x2_s|)) Bool (and (or  (|Nic400Read2x2#249| state) false) (or  (= ((_ extract 0 0) (|Nic400Read2x2#251| state)) #b1) false))) ; \_threads.from0_m0
+; yosys-smt2-wire _threads.from0_m0 1
+(define-fun |Nic400Read2x2_n _threads.from0_m0| ((state |Nic400Read2x2_s|)) Bool (|Nic400Read2x2#252| state))
+(define-fun |Nic400Read2x2#253| ((state |Nic400Read2x2_s|)) Bool (and (or  (|Nic400Read2x2#249| state) false) (or  (= ((_ extract 0 0) (|Nic400Read2x2#250| state)) #b1) false))) ; \_threads.from0_m1
+; yosys-smt2-wire _threads.from0_m1 1
+(define-fun |Nic400Read2x2_n _threads.from0_m1| ((state |Nic400Read2x2_s|)) Bool (|Nic400Read2x2#253| state))
+(define-fun |Nic400Read2x2#254| ((state |Nic400Read2x2_s|)) (_ BitVec 8) (ite (= ((_ extract 0 0) (|Nic400Read2x2#1| state)) #b1) (|Nic400Read2x2#238| state) #b00000000)) ; \busy0
+(define-fun |Nic400Read2x2#255| ((state |Nic400Read2x2_s|)) (_ BitVec 3) ((_ extract 50 48) state)) ; \m0_ar_id
+(define-fun |Nic400Read2x2#256| ((state |Nic400Read2x2_s|)) (_ BitVec 8) (bvshl #b00000001 (concat #b00000 (|Nic400Read2x2#255| state)))) ; $shl$probes.v:975$925_Y
+(define-fun |Nic400Read2x2#257| ((state |Nic400Read2x2_s|)) (_ BitVec 8) (bvand (|Nic400Read2x2#254| state) (|Nic400Read2x2#256| state))) ; $and$probes.v:975$926_Y
+(define-fun |Nic400Read2x2#258| ((state |Nic400Read2x2_s|)) Bool (not (or  (= ((_ extract 0 0) (|Nic400Read2x2#257| state)) #b1) (= ((_ extract 1 1) (|Nic400Read2x2#257| state)) #b1) (= ((_ extract 2 2) (|Nic400Read2x2#257| state)) #b1) (= ((_ extract 3 3) (|Nic400Read2x2#257| state)) #b1) (= ((_ extract 4 4) (|Nic400Read2x2#257| state)) #b1) (= ((_ extract 5 5) (|Nic400Read2x2#257| state)) #b1) (= ((_ extract 6 6) (|Nic400Read2x2#257| state)) #b1) (= ((_ extract 7 7) (|Nic400Read2x2#257| state)) #b1)))) ; \_threads.id_free0
+; yosys-smt2-wire _threads.id_free0 1
+(define-fun |Nic400Read2x2_n _threads.id_free0| ((state |Nic400Read2x2_s|)) Bool (|Nic400Read2x2#258| state))
+(define-fun |Nic400Read2x2#259| ((state |Nic400Read2x2_s|)) (_ BitVec 8) (ite (= ((_ extract 0 0) (|Nic400Read2x2#1| state)) #b1) (|Nic400Read2x2#240| state) #b00000000)) ; \busy1
+(define-fun |Nic400Read2x2#260| ((state |Nic400Read2x2_s|)) (_ BitVec 3) ((_ extract 53 51) state)) ; \m1_ar_id
+(define-fun |Nic400Read2x2#261| ((state |Nic400Read2x2_s|)) (_ BitVec 8) (bvshl #b00000001 (concat #b00000 (|Nic400Read2x2#260| state)))) ; $shl$probes.v:983$942_Y
+(define-fun |Nic400Read2x2#262| ((state |Nic400Read2x2_s|)) (_ BitVec 8) (bvand (|Nic400Read2x2#259| state) (|Nic400Read2x2#261| state))) ; $and$probes.v:983$943_Y
+(define-fun |Nic400Read2x2#263| ((state |Nic400Read2x2_s|)) Bool (not (or  (= ((_ extract 0 0) (|Nic400Read2x2#262| state)) #b1) (= ((_ extract 1 1) (|Nic400Read2x2#262| state)) #b1) (= ((_ extract 2 2) (|Nic400Read2x2#262| state)) #b1) (= ((_ extract 3 3) (|Nic400Read2x2#262| state)) #b1) (= ((_ extract 4 4) (|Nic400Read2x2#262| state)) #b1) (= ((_ extract 5 5) (|Nic400Read2x2#262| state)) #b1) (= ((_ extract 6 6) (|Nic400Read2x2#262| state)) #b1) (= ((_ extract 7 7) (|Nic400Read2x2#262| state)) #b1)))) ; \_threads.id_free1
+; yosys-smt2-wire _threads.id_free1 1
+(define-fun |Nic400Read2x2_n _threads.id_free1| ((state |Nic400Read2x2_s|)) Bool (|Nic400Read2x2#263| state))
+(define-fun |Nic400Read2x2#264| ((state |Nic400Read2x2_s|)) (_ BitVec 1) ((_ extract 54 54) state)) ; \s0_ar_ready
+(define-fun |Nic400Read2x2#265| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (bvand ((_ extract 0 0) (|Nic400Read2x2#118| state)) (|Nic400Read2x2#264| state))) ; $flatten\_threads.$2\m0_ar_ready[0:0]
+(define-fun |Nic400Read2x2#266| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (bvand (|Nic400Read2x2#6| state) (|Nic400Read2x2#265| state))) ; $flatten\_threads.$1\m0_ar_ready[0:0]
+(define-fun |Nic400Read2x2#267| ((state |Nic400Read2x2_s|)) (_ BitVec 1) ((_ extract 55 55) state)) ; \s1_ar_ready
+(define-fun |Nic400Read2x2#268| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (bvor (|Nic400Read2x2#266| state) (|Nic400Read2x2#267| state))) ; $flatten\_threads.$or$probes.v:507$671_Y
+(define-fun |Nic400Read2x2#269| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (ite (= ((_ extract 1 1) (|Nic400Read2x2#236| state)) #b1) (|Nic400Read2x2#268| state) (|Nic400Read2x2#266| state))) ; $flatten\_threads.$4\m0_ar_ready[0:0]
+(define-fun |Nic400Read2x2#270| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (ite (= ((_ extract 0 0) (|Nic400Read2x2#124| state)) #b1) (|Nic400Read2x2#269| state) (|Nic400Read2x2#266| state))) ; \_threads.m0_ar_ready
+; yosys-smt2-wire _threads.m0_ar_ready 1
+(define-fun |Nic400Read2x2_n _threads.m0_ar_ready| ((state |Nic400Read2x2_s|)) Bool (= ((_ extract 0 0) (|Nic400Read2x2#270| state)) #b1))
+(define-fun |Nic400Read2x2#271| ((state |Nic400Read2x2_s|)) (_ BitVec 3) ((_ extract 58 56) state)) ; \s0_r_id [2:0]
+(define-fun |Nic400Read2x2#272| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (bvnot (|Nic400Read2x2#245| state))) ; \_threads.post_auto_thread_t4_wait_until_s0_complete
+(define-fun |Nic400Read2x2#273| ((state |Nic400Read2x2_s|)) Bool (and (or  (= ((_ extract 0 0) (|Nic400Read2x2#272| state)) #b1) false) (or  (|Nic400Read2x2#252| state) false))) ; $flatten\_threads.$logic_and$probes.v:538$692_Y
+(define-fun |Nic400Read2x2#274| ((state |Nic400Read2x2_s|)) Bool (= ((_ extract 59 59) state) #b1)) ; \s1_r_valid
+(define-fun |Nic400Read2x2#275| ((state |Nic400Read2x2_s|)) (_ BitVec 1) ((_ extract 60 60) state)) ; \s1_r_id [3]
+(define-fun |Nic400Read2x2#276| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (bvnot (|Nic400Read2x2#275| state))) ; $eq$probes.v:973$920_Y
+(define-fun |Nic400Read2x2#277| ((state |Nic400Read2x2_s|)) Bool (and (or  (|Nic400Read2x2#274| state) false) (or  (= ((_ extract 0 0) (|Nic400Read2x2#276| state)) #b1) false))) ; \from1_m0
+(define-fun |Nic400Read2x2#278| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (bvand (|Nic400Read2x2#1| state) (|Nic400Read2x2#237| state))) ; \prefer1_m0
+(define-fun |Nic400Read2x2#279| ((state |Nic400Read2x2_s|)) Bool (not (or  (|Nic400Read2x2#252| state) false))) ; $logic_not$probes.v:974$922_Y
+(define-fun |Nic400Read2x2#280| ((state |Nic400Read2x2_s|)) Bool (or  (= ((_ extract 0 0) (|Nic400Read2x2#278| state)) #b1) false  (|Nic400Read2x2#279| state) false)) ; $logic_or$probes.v:974$923_Y
+(define-fun |Nic400Read2x2#281| ((state |Nic400Read2x2_s|)) Bool (and (or  (|Nic400Read2x2#277| state) false) (or  (|Nic400Read2x2#280| state) false))) ; \_threads.pick1_m0
+(define-fun |Nic400Read2x2#282| ((state |Nic400Read2x2_s|)) Bool (not (or  (|Nic400Read2x2#281| state) false))) ; $flatten\_threads.$logic_not$probes.v:538$693_Y
+(define-fun |Nic400Read2x2#283| ((state |Nic400Read2x2_s|)) Bool (and (or  (|Nic400Read2x2#273| state) false) (or  (|Nic400Read2x2#282| state) false))) ; $flatten\_threads.$1\m0_r_valid[0:0]
+(define-fun |Nic400Read2x2#284| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (ite (|Nic400Read2x2#283| state) (|Nic400Read2x2#271| state) #b000)) ; $flatten\_threads.$1\m0_r_id[2:0]
+(define-fun |Nic400Read2x2#285| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (bvor (|Nic400Read2x2#284| state) (|Nic400Read2x2#271| state))) ; $flatten\_threads.$or$probes.v:549$704_Y
+(define-fun |Nic400Read2x2#286| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (ite (= ((_ extract 0 0) (|Nic400Read2x2#245| state)) #b1) (|Nic400Read2x2#285| state) (|Nic400Read2x2#284| state))) ; $flatten\_threads.$2\m0_r_id[2:0]
+(define-fun |Nic400Read2x2#287| ((state |Nic400Read2x2_s|)) (_ BitVec 3) ((_ extract 63 61) state)) ; \s1_r_id [2:0]
+(define-fun |Nic400Read2x2#288| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (bvor (|Nic400Read2x2#286| state) (|Nic400Read2x2#287| state))) ; $flatten\_threads.$or$probes.v:573$729_Y
+(define-fun |Nic400Read2x2#289| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (bvnot (|Nic400Read2x2#247| state))) ; \_threads.post_auto_thread_t6_wait_until_s0_complete
+(define-fun |Nic400Read2x2#290| ((state |Nic400Read2x2_s|)) Bool (and (or  (= ((_ extract 0 0) (|Nic400Read2x2#289| state)) #b1) false) (or  (|Nic400Read2x2#281| state) false))) ; $flatten\_threads.$logic_and$probes.v:570$726_Y
+(define-fun |Nic400Read2x2#291| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (ite (|Nic400Read2x2#290| state) (|Nic400Read2x2#288| state) (|Nic400Read2x2#286| state))) ; $flatten\_threads.$3\m0_r_id[2:0]
+(define-fun |Nic400Read2x2#292| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (bvor (|Nic400Read2x2#291| state) (|Nic400Read2x2#287| state))) ; $flatten\_threads.$or$probes.v:581$736_Y
+(define-fun |Nic400Read2x2#293| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (ite (= ((_ extract 0 0) (|Nic400Read2x2#247| state)) #b1) (|Nic400Read2x2#292| state) (|Nic400Read2x2#291| state))) ; \_threads.m0_r_id
+; yosys-smt2-wire _threads.m0_r_id 3
+(define-fun |Nic400Read2x2_n _threads.m0_r_id| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (|Nic400Read2x2#293| state))
+(define-fun |Nic400Read2x2#294| ((state |Nic400Read2x2_s|)) (_ BitVec 1) ((_ extract 64 64) state)) ; \s0_r_last
+(define-fun |Nic400Read2x2#295| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (bvand (ite (|Nic400Read2x2#283| state) #b1 #b0) (|Nic400Read2x2#294| state))) ; $flatten\_threads.$1\m0_r_last[0:0]
+(define-fun |Nic400Read2x2#296| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (bvor (|Nic400Read2x2#295| state) (|Nic400Read2x2#294| state))) ; $flatten\_threads.$or$probes.v:551$706_Y
+(define-fun |Nic400Read2x2#297| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (ite (= ((_ extract 0 0) (|Nic400Read2x2#245| state)) #b1) (|Nic400Read2x2#296| state) (|Nic400Read2x2#295| state))) ; $flatten\_threads.$2\m0_r_last[0:0]
+(define-fun |Nic400Read2x2#298| ((state |Nic400Read2x2_s|)) (_ BitVec 1) ((_ extract 65 65) state)) ; \s1_r_last
+(define-fun |Nic400Read2x2#299| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (bvor (|Nic400Read2x2#297| state) (|Nic400Read2x2#298| state))) ; $flatten\_threads.$or$probes.v:575$731_Y
+(define-fun |Nic400Read2x2#300| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (ite (|Nic400Read2x2#290| state) (|Nic400Read2x2#299| state) (|Nic400Read2x2#297| state))) ; $flatten\_threads.$3\m0_r_last[0:0]
+(define-fun |Nic400Read2x2#301| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (bvor (|Nic400Read2x2#300| state) (|Nic400Read2x2#298| state))) ; $flatten\_threads.$or$probes.v:583$738_Y
+(define-fun |Nic400Read2x2#302| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (ite (= ((_ extract 0 0) (|Nic400Read2x2#247| state)) #b1) (|Nic400Read2x2#301| state) (|Nic400Read2x2#300| state))) ; \_threads.m0_r_last
+; yosys-smt2-wire _threads.m0_r_last 1
+(define-fun |Nic400Read2x2_n _threads.m0_r_last| ((state |Nic400Read2x2_s|)) Bool (= ((_ extract 0 0) (|Nic400Read2x2#302| state)) #b1))
+(define-fun |Nic400Read2x2#303| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (bvor (ite (|Nic400Read2x2#283| state) #b1 #b0) (|Nic400Read2x2#245| state))) ; $flatten\_threads.$2\m0_r_valid[0:0]
+(define-fun |Nic400Read2x2#304| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (bvor (|Nic400Read2x2#303| state) (ite (|Nic400Read2x2#290| state) #b1 #b0))) ; $flatten\_threads.$3\m0_r_valid[0:0]
+(define-fun |Nic400Read2x2#305| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (bvor (|Nic400Read2x2#304| state) (|Nic400Read2x2#247| state))) ; \_threads.m0_r_valid
+; yosys-smt2-wire _threads.m0_r_valid 1
+(define-fun |Nic400Read2x2_n _threads.m0_r_valid| ((state |Nic400Read2x2_s|)) Bool (= ((_ extract 0 0) (|Nic400Read2x2#305| state)) #b1))
+(define-fun |Nic400Read2x2#306| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (bvand ((_ extract 2 2) (|Nic400Read2x2#118| state)) (|Nic400Read2x2#264| state))) ; $flatten\_threads.$2\m1_ar_ready[0:0]
+(define-fun |Nic400Read2x2#307| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (bvand (|Nic400Read2x2#8| state) (|Nic400Read2x2#306| state))) ; $flatten\_threads.$1\m1_ar_ready[0:0]
+(define-fun |Nic400Read2x2#308| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (bvor (|Nic400Read2x2#307| state) (|Nic400Read2x2#267| state))) ; $flatten\_threads.$or$probes.v:533$689_Y
+(define-fun |Nic400Read2x2#309| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (ite (= ((_ extract 3 3) (|Nic400Read2x2#236| state)) #b1) (|Nic400Read2x2#308| state) (|Nic400Read2x2#307| state))) ; $flatten\_threads.$4\m1_ar_ready[0:0]
+(define-fun |Nic400Read2x2#310| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (ite (= ((_ extract 0 0) (|Nic400Read2x2#126| state)) #b1) (|Nic400Read2x2#309| state) (|Nic400Read2x2#307| state))) ; \_threads.m1_ar_ready
+; yosys-smt2-wire _threads.m1_ar_ready 1
+(define-fun |Nic400Read2x2_n _threads.m1_ar_ready| ((state |Nic400Read2x2_s|)) Bool (= ((_ extract 0 0) (|Nic400Read2x2#310| state)) #b1))
+(define-fun |Nic400Read2x2#311| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (bvnot (|Nic400Read2x2#246| state))) ; \_threads.post_auto_thread_t5_wait_until_s0_complete
+(define-fun |Nic400Read2x2#312| ((state |Nic400Read2x2_s|)) Bool (and (or  (= ((_ extract 0 0) (|Nic400Read2x2#311| state)) #b1) false) (or  (|Nic400Read2x2#253| state) false))) ; $flatten\_threads.$logic_and$probes.v:554$709_Y
+(define-fun |Nic400Read2x2#313| ((state |Nic400Read2x2_s|)) Bool (and (or  (|Nic400Read2x2#274| state) false) (or  (= ((_ extract 0 0) (|Nic400Read2x2#275| state)) #b1) false))) ; \from1_m1
+(define-fun |Nic400Read2x2#314| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (bvand (|Nic400Read2x2#1| state) (|Nic400Read2x2#239| state))) ; \prefer1_m1
+(define-fun |Nic400Read2x2#315| ((state |Nic400Read2x2_s|)) Bool (not (or  (|Nic400Read2x2#253| state) false))) ; $logic_not$probes.v:982$939_Y
+(define-fun |Nic400Read2x2#316| ((state |Nic400Read2x2_s|)) Bool (or  (= ((_ extract 0 0) (|Nic400Read2x2#314| state)) #b1) false  (|Nic400Read2x2#315| state) false)) ; $logic_or$probes.v:982$940_Y
+(define-fun |Nic400Read2x2#317| ((state |Nic400Read2x2_s|)) Bool (and (or  (|Nic400Read2x2#313| state) false) (or  (|Nic400Read2x2#316| state) false))) ; \_threads.pick1_m1
+(define-fun |Nic400Read2x2#318| ((state |Nic400Read2x2_s|)) Bool (not (or  (|Nic400Read2x2#317| state) false))) ; $flatten\_threads.$logic_not$probes.v:554$710_Y
+(define-fun |Nic400Read2x2#319| ((state |Nic400Read2x2_s|)) Bool (and (or  (|Nic400Read2x2#312| state) false) (or  (|Nic400Read2x2#318| state) false))) ; $flatten\_threads.$1\m1_r_valid[0:0]
+(define-fun |Nic400Read2x2#320| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (ite (|Nic400Read2x2#319| state) (|Nic400Read2x2#271| state) #b000)) ; $flatten\_threads.$1\m1_r_id[2:0]
+(define-fun |Nic400Read2x2#321| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (bvor (|Nic400Read2x2#320| state) (|Nic400Read2x2#271| state))) ; $flatten\_threads.$or$probes.v:565$721_Y
+(define-fun |Nic400Read2x2#322| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (ite (= ((_ extract 0 0) (|Nic400Read2x2#246| state)) #b1) (|Nic400Read2x2#321| state) (|Nic400Read2x2#320| state))) ; $flatten\_threads.$2\m1_r_id[2:0]
+(define-fun |Nic400Read2x2#323| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (bvor (|Nic400Read2x2#322| state) (|Nic400Read2x2#287| state))) ; $flatten\_threads.$or$probes.v:589$744_Y
+(define-fun |Nic400Read2x2#324| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (bvnot (|Nic400Read2x2#248| state))) ; \_threads.post_auto_thread_t7_wait_until_s0_complete
+(define-fun |Nic400Read2x2#325| ((state |Nic400Read2x2_s|)) Bool (and (or  (= ((_ extract 0 0) (|Nic400Read2x2#324| state)) #b1) false) (or  (|Nic400Read2x2#317| state) false))) ; $flatten\_threads.$logic_and$probes.v:586$741_Y
+(define-fun |Nic400Read2x2#326| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (ite (|Nic400Read2x2#325| state) (|Nic400Read2x2#323| state) (|Nic400Read2x2#322| state))) ; $flatten\_threads.$3\m1_r_id[2:0]
+(define-fun |Nic400Read2x2#327| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (bvor (|Nic400Read2x2#326| state) (|Nic400Read2x2#287| state))) ; $flatten\_threads.$or$probes.v:597$751_Y
+(define-fun |Nic400Read2x2#328| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (ite (= ((_ extract 0 0) (|Nic400Read2x2#248| state)) #b1) (|Nic400Read2x2#327| state) (|Nic400Read2x2#326| state))) ; \_threads.m1_r_id
+; yosys-smt2-wire _threads.m1_r_id 3
+(define-fun |Nic400Read2x2_n _threads.m1_r_id| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (|Nic400Read2x2#328| state))
+(define-fun |Nic400Read2x2#329| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (bvand (ite (|Nic400Read2x2#319| state) #b1 #b0) (|Nic400Read2x2#294| state))) ; $flatten\_threads.$1\m1_r_last[0:0]
+(define-fun |Nic400Read2x2#330| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (bvor (|Nic400Read2x2#329| state) (|Nic400Read2x2#294| state))) ; $flatten\_threads.$or$probes.v:567$723_Y
+(define-fun |Nic400Read2x2#331| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (ite (= ((_ extract 0 0) (|Nic400Read2x2#246| state)) #b1) (|Nic400Read2x2#330| state) (|Nic400Read2x2#329| state))) ; $flatten\_threads.$2\m1_r_last[0:0]
+(define-fun |Nic400Read2x2#332| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (bvor (|Nic400Read2x2#331| state) (|Nic400Read2x2#298| state))) ; $flatten\_threads.$or$probes.v:591$746_Y
+(define-fun |Nic400Read2x2#333| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (ite (|Nic400Read2x2#325| state) (|Nic400Read2x2#332| state) (|Nic400Read2x2#331| state))) ; $flatten\_threads.$3\m1_r_last[0:0]
+(define-fun |Nic400Read2x2#334| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (bvor (|Nic400Read2x2#333| state) (|Nic400Read2x2#298| state))) ; $flatten\_threads.$or$probes.v:599$753_Y
+(define-fun |Nic400Read2x2#335| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (ite (= ((_ extract 0 0) (|Nic400Read2x2#248| state)) #b1) (|Nic400Read2x2#334| state) (|Nic400Read2x2#333| state))) ; \_threads.m1_r_last
+; yosys-smt2-wire _threads.m1_r_last 1
+(define-fun |Nic400Read2x2_n _threads.m1_r_last| ((state |Nic400Read2x2_s|)) Bool (= ((_ extract 0 0) (|Nic400Read2x2#335| state)) #b1))
+(define-fun |Nic400Read2x2#336| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (bvor (ite (|Nic400Read2x2#319| state) #b1 #b0) (|Nic400Read2x2#246| state))) ; $flatten\_threads.$2\m1_r_valid[0:0]
+(define-fun |Nic400Read2x2#337| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (bvor (|Nic400Read2x2#336| state) (ite (|Nic400Read2x2#325| state) #b1 #b0))) ; $flatten\_threads.$3\m1_r_valid[0:0]
+(define-fun |Nic400Read2x2#338| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (bvor (|Nic400Read2x2#337| state) (|Nic400Read2x2#248| state))) ; \_threads.m1_r_valid
+; yosys-smt2-wire _threads.m1_r_valid 1
+(define-fun |Nic400Read2x2_n _threads.m1_r_valid| ((state |Nic400Read2x2_s|)) Bool (= ((_ extract 0 0) (|Nic400Read2x2#338| state)) #b1))
+; yosys-smt2-wire _threads.pick1_m0 1
+(define-fun |Nic400Read2x2_n _threads.pick1_m0| ((state |Nic400Read2x2_s|)) Bool (|Nic400Read2x2#281| state))
+; yosys-smt2-wire _threads.pick1_m1 1
+(define-fun |Nic400Read2x2_n _threads.pick1_m1| ((state |Nic400Read2x2_s|)) Bool (|Nic400Read2x2#317| state))
 ; yosys-smt2-wire _threads.post_auto_thread_t0_wait_until_s0 1
 (define-fun |Nic400Read2x2_n _threads.post_auto_thread_t0_wait_until_s0| ((state |Nic400Read2x2_s|)) Bool (= ((_ extract 0 0) (|Nic400Read2x2#6| state)) #b1))
-(define-fun |Nic400Read2x2#245| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (bvnot (|Nic400Read2x2#6| state))) ; \_threads.post_auto_thread_t0_wait_until_s1
+(define-fun |Nic400Read2x2#339| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (bvnot (|Nic400Read2x2#6| state))) ; \_threads.post_auto_thread_t0_wait_until_s1
 ; yosys-smt2-wire _threads.post_auto_thread_t0_wait_until_s1 1
-(define-fun |Nic400Read2x2_n _threads.post_auto_thread_t0_wait_until_s1| ((state |Nic400Read2x2_s|)) Bool (= ((_ extract 0 0) (|Nic400Read2x2#245| state)) #b1))
+(define-fun |Nic400Read2x2_n _threads.post_auto_thread_t0_wait_until_s1| ((state |Nic400Read2x2_s|)) Bool (= ((_ extract 0 0) (|Nic400Read2x2#339| state)) #b1))
 ; yosys-smt2-wire _threads.post_auto_thread_t1_wait_until_s0 1
 (define-fun |Nic400Read2x2_n _threads.post_auto_thread_t1_wait_until_s0| ((state |Nic400Read2x2_s|)) Bool (= ((_ extract 0 0) (|Nic400Read2x2#124| state)) #b1))
-(define-fun |Nic400Read2x2#246| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (bvnot (|Nic400Read2x2#124| state))) ; \_threads.post_auto_thread_t1_wait_until_s1
+(define-fun |Nic400Read2x2#340| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (bvnot (|Nic400Read2x2#124| state))) ; \_threads.post_auto_thread_t1_wait_until_s1
 ; yosys-smt2-wire _threads.post_auto_thread_t1_wait_until_s1 1
-(define-fun |Nic400Read2x2_n _threads.post_auto_thread_t1_wait_until_s1| ((state |Nic400Read2x2_s|)) Bool (= ((_ extract 0 0) (|Nic400Read2x2#246| state)) #b1))
+(define-fun |Nic400Read2x2_n _threads.post_auto_thread_t1_wait_until_s1| ((state |Nic400Read2x2_s|)) Bool (= ((_ extract 0 0) (|Nic400Read2x2#340| state)) #b1))
 ; yosys-smt2-wire _threads.post_auto_thread_t2_wait_until_s0 1
 (define-fun |Nic400Read2x2_n _threads.post_auto_thread_t2_wait_until_s0| ((state |Nic400Read2x2_s|)) Bool (= ((_ extract 0 0) (|Nic400Read2x2#8| state)) #b1))
-(define-fun |Nic400Read2x2#247| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (bvnot (|Nic400Read2x2#8| state))) ; \_threads.post_auto_thread_t2_wait_until_s1
+(define-fun |Nic400Read2x2#341| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (bvnot (|Nic400Read2x2#8| state))) ; \_threads.post_auto_thread_t2_wait_until_s1
 ; yosys-smt2-wire _threads.post_auto_thread_t2_wait_until_s1 1
-(define-fun |Nic400Read2x2_n _threads.post_auto_thread_t2_wait_until_s1| ((state |Nic400Read2x2_s|)) Bool (= ((_ extract 0 0) (|Nic400Read2x2#247| state)) #b1))
+(define-fun |Nic400Read2x2_n _threads.post_auto_thread_t2_wait_until_s1| ((state |Nic400Read2x2_s|)) Bool (= ((_ extract 0 0) (|Nic400Read2x2#341| state)) #b1))
 ; yosys-smt2-wire _threads.post_auto_thread_t3_wait_until_s0 1
 (define-fun |Nic400Read2x2_n _threads.post_auto_thread_t3_wait_until_s0| ((state |Nic400Read2x2_s|)) Bool (= ((_ extract 0 0) (|Nic400Read2x2#126| state)) #b1))
-(define-fun |Nic400Read2x2#248| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (bvnot (|Nic400Read2x2#126| state))) ; \_threads.post_auto_thread_t3_wait_until_s1
+(define-fun |Nic400Read2x2#342| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (bvnot (|Nic400Read2x2#126| state))) ; \_threads.post_auto_thread_t3_wait_until_s1
 ; yosys-smt2-wire _threads.post_auto_thread_t3_wait_until_s1 1
-(define-fun |Nic400Read2x2_n _threads.post_auto_thread_t3_wait_until_s1| ((state |Nic400Read2x2_s|)) Bool (= ((_ extract 0 0) (|Nic400Read2x2#248| state)) #b1))
-(define-fun |Nic400Read2x2#249| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (bvnot (|Nic400Read2x2#241| state))) ; \_threads.post_auto_thread_t4_wait_until_s0_complete
+(define-fun |Nic400Read2x2_n _threads.post_auto_thread_t3_wait_until_s1| ((state |Nic400Read2x2_s|)) Bool (= ((_ extract 0 0) (|Nic400Read2x2#342| state)) #b1))
 ; yosys-smt2-wire _threads.post_auto_thread_t4_wait_until_s0_complete 1
-(define-fun |Nic400Read2x2_n _threads.post_auto_thread_t4_wait_until_s0_complete| ((state |Nic400Read2x2_s|)) Bool (= ((_ extract 0 0) (|Nic400Read2x2#249| state)) #b1))
+(define-fun |Nic400Read2x2_n _threads.post_auto_thread_t4_wait_until_s0_complete| ((state |Nic400Read2x2_s|)) Bool (= ((_ extract 0 0) (|Nic400Read2x2#272| state)) #b1))
 ; yosys-smt2-wire _threads.post_auto_thread_t4_wait_until_s0_pending 1
-(define-fun |Nic400Read2x2_n _threads.post_auto_thread_t4_wait_until_s0_pending| ((state |Nic400Read2x2_s|)) Bool (= ((_ extract 0 0) (|Nic400Read2x2#241| state)) #b1))
+(define-fun |Nic400Read2x2_n _threads.post_auto_thread_t4_wait_until_s0_pending| ((state |Nic400Read2x2_s|)) Bool (= ((_ extract 0 0) (|Nic400Read2x2#245| state)) #b1))
 ; yosys-smt2-wire _threads.post_auto_thread_t4_wait_until_s1 1
-(define-fun |Nic400Read2x2_n _threads.post_auto_thread_t4_wait_until_s1| ((state |Nic400Read2x2_s|)) Bool (= ((_ extract 0 0) (|Nic400Read2x2#249| state)) #b1))
-(define-fun |Nic400Read2x2#250| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (bvnot (|Nic400Read2x2#242| state))) ; \_threads.post_auto_thread_t5_wait_until_s0_complete
+(define-fun |Nic400Read2x2_n _threads.post_auto_thread_t4_wait_until_s1| ((state |Nic400Read2x2_s|)) Bool (= ((_ extract 0 0) (|Nic400Read2x2#272| state)) #b1))
 ; yosys-smt2-wire _threads.post_auto_thread_t5_wait_until_s0_complete 1
-(define-fun |Nic400Read2x2_n _threads.post_auto_thread_t5_wait_until_s0_complete| ((state |Nic400Read2x2_s|)) Bool (= ((_ extract 0 0) (|Nic400Read2x2#250| state)) #b1))
+(define-fun |Nic400Read2x2_n _threads.post_auto_thread_t5_wait_until_s0_complete| ((state |Nic400Read2x2_s|)) Bool (= ((_ extract 0 0) (|Nic400Read2x2#311| state)) #b1))
 ; yosys-smt2-wire _threads.post_auto_thread_t5_wait_until_s0_pending 1
-(define-fun |Nic400Read2x2_n _threads.post_auto_thread_t5_wait_until_s0_pending| ((state |Nic400Read2x2_s|)) Bool (= ((_ extract 0 0) (|Nic400Read2x2#242| state)) #b1))
+(define-fun |Nic400Read2x2_n _threads.post_auto_thread_t5_wait_until_s0_pending| ((state |Nic400Read2x2_s|)) Bool (= ((_ extract 0 0) (|Nic400Read2x2#246| state)) #b1))
 ; yosys-smt2-wire _threads.post_auto_thread_t5_wait_until_s1 1
-(define-fun |Nic400Read2x2_n _threads.post_auto_thread_t5_wait_until_s1| ((state |Nic400Read2x2_s|)) Bool (= ((_ extract 0 0) (|Nic400Read2x2#250| state)) #b1))
-(define-fun |Nic400Read2x2#251| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (bvnot (|Nic400Read2x2#243| state))) ; \_threads.post_auto_thread_t6_wait_until_s0_complete
+(define-fun |Nic400Read2x2_n _threads.post_auto_thread_t5_wait_until_s1| ((state |Nic400Read2x2_s|)) Bool (= ((_ extract 0 0) (|Nic400Read2x2#311| state)) #b1))
 ; yosys-smt2-wire _threads.post_auto_thread_t6_wait_until_s0_complete 1
-(define-fun |Nic400Read2x2_n _threads.post_auto_thread_t6_wait_until_s0_complete| ((state |Nic400Read2x2_s|)) Bool (= ((_ extract 0 0) (|Nic400Read2x2#251| state)) #b1))
+(define-fun |Nic400Read2x2_n _threads.post_auto_thread_t6_wait_until_s0_complete| ((state |Nic400Read2x2_s|)) Bool (= ((_ extract 0 0) (|Nic400Read2x2#289| state)) #b1))
 ; yosys-smt2-wire _threads.post_auto_thread_t6_wait_until_s0_pending 1
-(define-fun |Nic400Read2x2_n _threads.post_auto_thread_t6_wait_until_s0_pending| ((state |Nic400Read2x2_s|)) Bool (= ((_ extract 0 0) (|Nic400Read2x2#243| state)) #b1))
+(define-fun |Nic400Read2x2_n _threads.post_auto_thread_t6_wait_until_s0_pending| ((state |Nic400Read2x2_s|)) Bool (= ((_ extract 0 0) (|Nic400Read2x2#247| state)) #b1))
 ; yosys-smt2-wire _threads.post_auto_thread_t6_wait_until_s1 1
-(define-fun |Nic400Read2x2_n _threads.post_auto_thread_t6_wait_until_s1| ((state |Nic400Read2x2_s|)) Bool (= ((_ extract 0 0) (|Nic400Read2x2#251| state)) #b1))
-(define-fun |Nic400Read2x2#252| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (bvnot (|Nic400Read2x2#244| state))) ; \_threads.post_auto_thread_t7_wait_until_s0_complete
+(define-fun |Nic400Read2x2_n _threads.post_auto_thread_t6_wait_until_s1| ((state |Nic400Read2x2_s|)) Bool (= ((_ extract 0 0) (|Nic400Read2x2#289| state)) #b1))
 ; yosys-smt2-wire _threads.post_auto_thread_t7_wait_until_s0_complete 1
-(define-fun |Nic400Read2x2_n _threads.post_auto_thread_t7_wait_until_s0_complete| ((state |Nic400Read2x2_s|)) Bool (= ((_ extract 0 0) (|Nic400Read2x2#252| state)) #b1))
+(define-fun |Nic400Read2x2_n _threads.post_auto_thread_t7_wait_until_s0_complete| ((state |Nic400Read2x2_s|)) Bool (= ((_ extract 0 0) (|Nic400Read2x2#324| state)) #b1))
 ; yosys-smt2-wire _threads.post_auto_thread_t7_wait_until_s0_pending 1
-(define-fun |Nic400Read2x2_n _threads.post_auto_thread_t7_wait_until_s0_pending| ((state |Nic400Read2x2_s|)) Bool (= ((_ extract 0 0) (|Nic400Read2x2#244| state)) #b1))
+(define-fun |Nic400Read2x2_n _threads.post_auto_thread_t7_wait_until_s0_pending| ((state |Nic400Read2x2_s|)) Bool (= ((_ extract 0 0) (|Nic400Read2x2#248| state)) #b1))
 ; yosys-smt2-wire _threads.post_auto_thread_t7_wait_until_s1 1
-(define-fun |Nic400Read2x2_n _threads.post_auto_thread_t7_wait_until_s1| ((state |Nic400Read2x2_s|)) Bool (= ((_ extract 0 0) (|Nic400Read2x2#252| state)) #b1))
-(define-fun |Nic400Read2x2#253| ((state |Nic400Read2x2_s|)) Bool (and (or  (= ((_ extract 0 0) (|Nic400Read2x2#1| state)) #b1) false) (or  (= ((_ extract 0 0) (|Nic400Read2x2#245| state)) #b1) false))) ; $flatten\_threads.$logic_and$probes.v:794$810_Y
-(define-fun |Nic400Read2x2#254| ((state |Nic400Read2x2_s|)) Bool (= ((_ extract 28 28) state) #b1)) ; \m0_ar_valid
-(define-fun |Nic400Read2x2#255| ((state |Nic400Read2x2_s|)) Bool (and (or  (|Nic400Read2x2#253| state) false) (or  (|Nic400Read2x2#254| state) false))) ; $flatten\_threads.$logic_and$probes.v:794$811_Y
-(define-fun |Nic400Read2x2#256| ((state |Nic400Read2x2_s|)) (_ BitVec 1) ((_ extract 29 29) state)) ; \m0_ar_addr [28]
-(define-fun |Nic400Read2x2#257| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (bvnot (|Nic400Read2x2#256| state))) ; $flatten\_threads.$eq$probes.v:706$762_Y
-(define-fun |Nic400Read2x2#258| ((state |Nic400Read2x2_s|)) Bool (and (or  (|Nic400Read2x2#255| state) false) (or  (= ((_ extract 0 0) (|Nic400Read2x2#257| state)) #b1) false))) ; \_threads.pre_auto_thread_t0_wait_until_s0
+(define-fun |Nic400Read2x2_n _threads.post_auto_thread_t7_wait_until_s1| ((state |Nic400Read2x2_s|)) Bool (= ((_ extract 0 0) (|Nic400Read2x2#324| state)) #b1))
+(define-fun |Nic400Read2x2#343| ((state |Nic400Read2x2_s|)) Bool (and (or  (= ((_ extract 0 0) (|Nic400Read2x2#1| state)) #b1) false) (or  (= ((_ extract 0 0) (|Nic400Read2x2#339| state)) #b1) false))) ; $flatten\_threads.$logic_and$probes.v:802$802_Y
+(define-fun |Nic400Read2x2#344| ((state |Nic400Read2x2_s|)) Bool (= ((_ extract 66 66) state) #b1)) ; \m0_ar_valid
+(define-fun |Nic400Read2x2#345| ((state |Nic400Read2x2_s|)) Bool (and (or  (|Nic400Read2x2#343| state) false) (or  (|Nic400Read2x2#344| state) false))) ; $flatten\_threads.$logic_and$probes.v:802$803_Y
+(define-fun |Nic400Read2x2#346| ((state |Nic400Read2x2_s|)) (_ BitVec 1) ((_ extract 67 67) state)) ; \m0_ar_addr [28]
+(define-fun |Nic400Read2x2#347| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (bvnot (|Nic400Read2x2#346| state))) ; $flatten\_threads.$eq$probes.v:714$758_Y
+(define-fun |Nic400Read2x2#348| ((state |Nic400Read2x2_s|)) Bool (and (or  (|Nic400Read2x2#345| state) false) (or  (= ((_ extract 0 0) (|Nic400Read2x2#347| state)) #b1) false))) ; $flatten\_threads.$logic_and$probes.v:802$805_Y
+(define-fun |Nic400Read2x2#349| ((state |Nic400Read2x2_s|)) Bool (and (or  (|Nic400Read2x2#348| state) false) (or  (|Nic400Read2x2#258| state) false))) ; \_threads.pre_auto_thread_t0_wait_until_s0
 ; yosys-smt2-wire _threads.pre_auto_thread_t0_wait_until_s0 1
-(define-fun |Nic400Read2x2_n _threads.pre_auto_thread_t0_wait_until_s0| ((state |Nic400Read2x2_s|)) Bool (|Nic400Read2x2#258| state))
-(define-fun |Nic400Read2x2#259| ((state |Nic400Read2x2_s|)) Bool (and (or  (= ((_ extract 0 0) (|Nic400Read2x2#1| state)) #b1) false) (or  (= ((_ extract 0 0) (|Nic400Read2x2#6| state)) #b1) false))) ; $flatten\_threads.$logic_and$probes.v:796$816_Y
-(define-fun |Nic400Read2x2#260| ((state |Nic400Read2x2_s|)) Bool (and (or  (|Nic400Read2x2#259| state) false) (or  (= ((_ extract 0 0) (|Nic400Read2x2#118| state)) #b1) false))) ; $flatten\_threads.$logic_and$probes.v:796$817_Y
-(define-fun |Nic400Read2x2#261| ((state |Nic400Read2x2_s|)) Bool (= ((_ extract 30 30) state) #b1)) ; \s0_ar_ready
-(define-fun |Nic400Read2x2#262| ((state |Nic400Read2x2_s|)) Bool (and (or  (|Nic400Read2x2#260| state) false) (or  (|Nic400Read2x2#261| state) false))) ; \_threads.pre_auto_thread_t0_wait_until_s1
+(define-fun |Nic400Read2x2_n _threads.pre_auto_thread_t0_wait_until_s0| ((state |Nic400Read2x2_s|)) Bool (|Nic400Read2x2#349| state))
+(define-fun |Nic400Read2x2#350| ((state |Nic400Read2x2_s|)) Bool (and (or  (= ((_ extract 0 0) (|Nic400Read2x2#1| state)) #b1) false) (or  (= ((_ extract 0 0) (|Nic400Read2x2#6| state)) #b1) false))) ; $flatten\_threads.$logic_and$probes.v:804$809_Y
+(define-fun |Nic400Read2x2#351| ((state |Nic400Read2x2_s|)) Bool (and (or  (|Nic400Read2x2#350| state) false) (or  (= ((_ extract 0 0) (|Nic400Read2x2#118| state)) #b1) false))) ; $flatten\_threads.$logic_and$probes.v:804$810_Y
+(define-fun |Nic400Read2x2#352| ((state |Nic400Read2x2_s|)) Bool (and (or  (|Nic400Read2x2#351| state) false) (or  (= ((_ extract 0 0) (|Nic400Read2x2#264| state)) #b1) false))) ; \_threads.pre_auto_thread_t0_wait_until_s1
 ; yosys-smt2-wire _threads.pre_auto_thread_t0_wait_until_s1 1
-(define-fun |Nic400Read2x2_n _threads.pre_auto_thread_t0_wait_until_s1| ((state |Nic400Read2x2_s|)) Bool (|Nic400Read2x2#262| state))
-(define-fun |Nic400Read2x2#263| ((state |Nic400Read2x2_s|)) Bool (and (or  (= ((_ extract 0 0) (|Nic400Read2x2#1| state)) #b1) false) (or  (= ((_ extract 0 0) (|Nic400Read2x2#246| state)) #b1) false))) ; $flatten\_threads.$logic_and$probes.v:798$821_Y
-(define-fun |Nic400Read2x2#264| ((state |Nic400Read2x2_s|)) Bool (and (or  (|Nic400Read2x2#263| state) false) (or  (|Nic400Read2x2#254| state) false))) ; $flatten\_threads.$logic_and$probes.v:798$822_Y
-(define-fun |Nic400Read2x2#265| ((state |Nic400Read2x2_s|)) Bool (and (or  (|Nic400Read2x2#264| state) false) (or  (= ((_ extract 0 0) (|Nic400Read2x2#256| state)) #b1) false))) ; \_threads.pre_auto_thread_t1_wait_until_s0
+(define-fun |Nic400Read2x2_n _threads.pre_auto_thread_t0_wait_until_s1| ((state |Nic400Read2x2_s|)) Bool (|Nic400Read2x2#352| state))
+(define-fun |Nic400Read2x2#353| ((state |Nic400Read2x2_s|)) Bool (and (or  (= ((_ extract 0 0) (|Nic400Read2x2#1| state)) #b1) false) (or  (= ((_ extract 0 0) (|Nic400Read2x2#340| state)) #b1) false))) ; $flatten\_threads.$logic_and$probes.v:806$814_Y
+(define-fun |Nic400Read2x2#354| ((state |Nic400Read2x2_s|)) Bool (and (or  (|Nic400Read2x2#353| state) false) (or  (|Nic400Read2x2#344| state) false))) ; $flatten\_threads.$logic_and$probes.v:806$815_Y
+(define-fun |Nic400Read2x2#355| ((state |Nic400Read2x2_s|)) Bool (and (or  (|Nic400Read2x2#354| state) false) (or  (= ((_ extract 0 0) (|Nic400Read2x2#346| state)) #b1) false))) ; $flatten\_threads.$logic_and$probes.v:806$817_Y
+(define-fun |Nic400Read2x2#356| ((state |Nic400Read2x2_s|)) Bool (and (or  (|Nic400Read2x2#355| state) false) (or  (|Nic400Read2x2#258| state) false))) ; \_threads.pre_auto_thread_t1_wait_until_s0
 ; yosys-smt2-wire _threads.pre_auto_thread_t1_wait_until_s0 1
-(define-fun |Nic400Read2x2_n _threads.pre_auto_thread_t1_wait_until_s0| ((state |Nic400Read2x2_s|)) Bool (|Nic400Read2x2#265| state))
-(define-fun |Nic400Read2x2#266| ((state |Nic400Read2x2_s|)) Bool (and (or  (= ((_ extract 0 0) (|Nic400Read2x2#1| state)) #b1) false) (or  (= ((_ extract 0 0) (|Nic400Read2x2#124| state)) #b1) false))) ; $flatten\_threads.$logic_and$probes.v:800$827_Y
-(define-fun |Nic400Read2x2#267| ((state |Nic400Read2x2_s|)) Bool (and (or  (|Nic400Read2x2#266| state) false) (or  (= ((_ extract 1 1) (|Nic400Read2x2#236| state)) #b1) false))) ; $flatten\_threads.$logic_and$probes.v:800$828_Y
-(define-fun |Nic400Read2x2#268| ((state |Nic400Read2x2_s|)) Bool (= ((_ extract 31 31) state) #b1)) ; \s1_ar_ready
-(define-fun |Nic400Read2x2#269| ((state |Nic400Read2x2_s|)) Bool (and (or  (|Nic400Read2x2#267| state) false) (or  (|Nic400Read2x2#268| state) false))) ; \_threads.pre_auto_thread_t1_wait_until_s1
+(define-fun |Nic400Read2x2_n _threads.pre_auto_thread_t1_wait_until_s0| ((state |Nic400Read2x2_s|)) Bool (|Nic400Read2x2#356| state))
+(define-fun |Nic400Read2x2#357| ((state |Nic400Read2x2_s|)) Bool (and (or  (= ((_ extract 0 0) (|Nic400Read2x2#1| state)) #b1) false) (or  (= ((_ extract 0 0) (|Nic400Read2x2#124| state)) #b1) false))) ; $flatten\_threads.$logic_and$probes.v:808$821_Y
+(define-fun |Nic400Read2x2#358| ((state |Nic400Read2x2_s|)) Bool (and (or  (|Nic400Read2x2#357| state) false) (or  (= ((_ extract 1 1) (|Nic400Read2x2#236| state)) #b1) false))) ; $flatten\_threads.$logic_and$probes.v:808$822_Y
+(define-fun |Nic400Read2x2#359| ((state |Nic400Read2x2_s|)) Bool (and (or  (|Nic400Read2x2#358| state) false) (or  (= ((_ extract 0 0) (|Nic400Read2x2#267| state)) #b1) false))) ; \_threads.pre_auto_thread_t1_wait_until_s1
 ; yosys-smt2-wire _threads.pre_auto_thread_t1_wait_until_s1 1
-(define-fun |Nic400Read2x2_n _threads.pre_auto_thread_t1_wait_until_s1| ((state |Nic400Read2x2_s|)) Bool (|Nic400Read2x2#269| state))
-(define-fun |Nic400Read2x2#270| ((state |Nic400Read2x2_s|)) Bool (and (or  (= ((_ extract 0 0) (|Nic400Read2x2#1| state)) #b1) false) (or  (= ((_ extract 0 0) (|Nic400Read2x2#247| state)) #b1) false))) ; $flatten\_threads.$logic_and$probes.v:802$832_Y
-(define-fun |Nic400Read2x2#271| ((state |Nic400Read2x2_s|)) Bool (= ((_ extract 32 32) state) #b1)) ; \m1_ar_valid
-(define-fun |Nic400Read2x2#272| ((state |Nic400Read2x2_s|)) Bool (and (or  (|Nic400Read2x2#270| state) false) (or  (|Nic400Read2x2#271| state) false))) ; $flatten\_threads.$logic_and$probes.v:802$833_Y
-(define-fun |Nic400Read2x2#273| ((state |Nic400Read2x2_s|)) (_ BitVec 1) ((_ extract 33 33) state)) ; \m1_ar_addr [28]
-(define-fun |Nic400Read2x2#274| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (bvnot (|Nic400Read2x2#273| state))) ; $flatten\_threads.$eq$probes.v:726$774_Y
-(define-fun |Nic400Read2x2#275| ((state |Nic400Read2x2_s|)) Bool (and (or  (|Nic400Read2x2#272| state) false) (or  (= ((_ extract 0 0) (|Nic400Read2x2#274| state)) #b1) false))) ; \_threads.pre_auto_thread_t2_wait_until_s0
+(define-fun |Nic400Read2x2_n _threads.pre_auto_thread_t1_wait_until_s1| ((state |Nic400Read2x2_s|)) Bool (|Nic400Read2x2#359| state))
+(define-fun |Nic400Read2x2#360| ((state |Nic400Read2x2_s|)) Bool (and (or  (= ((_ extract 0 0) (|Nic400Read2x2#1| state)) #b1) false) (or  (= ((_ extract 0 0) (|Nic400Read2x2#341| state)) #b1) false))) ; $flatten\_threads.$logic_and$probes.v:810$826_Y
+(define-fun |Nic400Read2x2#361| ((state |Nic400Read2x2_s|)) Bool (= ((_ extract 68 68) state) #b1)) ; \m1_ar_valid
+(define-fun |Nic400Read2x2#362| ((state |Nic400Read2x2_s|)) Bool (and (or  (|Nic400Read2x2#360| state) false) (or  (|Nic400Read2x2#361| state) false))) ; $flatten\_threads.$logic_and$probes.v:810$827_Y
+(define-fun |Nic400Read2x2#363| ((state |Nic400Read2x2_s|)) (_ BitVec 1) ((_ extract 69 69) state)) ; \m1_ar_addr [28]
+(define-fun |Nic400Read2x2#364| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (bvnot (|Nic400Read2x2#363| state))) ; $flatten\_threads.$eq$probes.v:734$772_Y
+(define-fun |Nic400Read2x2#365| ((state |Nic400Read2x2_s|)) Bool (and (or  (|Nic400Read2x2#362| state) false) (or  (= ((_ extract 0 0) (|Nic400Read2x2#364| state)) #b1) false))) ; $flatten\_threads.$logic_and$probes.v:810$829_Y
+(define-fun |Nic400Read2x2#366| ((state |Nic400Read2x2_s|)) Bool (and (or  (|Nic400Read2x2#365| state) false) (or  (|Nic400Read2x2#263| state) false))) ; \_threads.pre_auto_thread_t2_wait_until_s0
 ; yosys-smt2-wire _threads.pre_auto_thread_t2_wait_until_s0 1
-(define-fun |Nic400Read2x2_n _threads.pre_auto_thread_t2_wait_until_s0| ((state |Nic400Read2x2_s|)) Bool (|Nic400Read2x2#275| state))
-(define-fun |Nic400Read2x2#276| ((state |Nic400Read2x2_s|)) Bool (and (or  (= ((_ extract 0 0) (|Nic400Read2x2#1| state)) #b1) false) (or  (= ((_ extract 0 0) (|Nic400Read2x2#8| state)) #b1) false))) ; $flatten\_threads.$logic_and$probes.v:804$838_Y
-(define-fun |Nic400Read2x2#277| ((state |Nic400Read2x2_s|)) Bool (and (or  (|Nic400Read2x2#276| state) false) (or  (= ((_ extract 2 2) (|Nic400Read2x2#118| state)) #b1) false))) ; $flatten\_threads.$logic_and$probes.v:804$839_Y
-(define-fun |Nic400Read2x2#278| ((state |Nic400Read2x2_s|)) Bool (and (or  (|Nic400Read2x2#277| state) false) (or  (|Nic400Read2x2#261| state) false))) ; \_threads.pre_auto_thread_t2_wait_until_s1
+(define-fun |Nic400Read2x2_n _threads.pre_auto_thread_t2_wait_until_s0| ((state |Nic400Read2x2_s|)) Bool (|Nic400Read2x2#366| state))
+(define-fun |Nic400Read2x2#367| ((state |Nic400Read2x2_s|)) Bool (and (or  (= ((_ extract 0 0) (|Nic400Read2x2#1| state)) #b1) false) (or  (= ((_ extract 0 0) (|Nic400Read2x2#8| state)) #b1) false))) ; $flatten\_threads.$logic_and$probes.v:812$833_Y
+(define-fun |Nic400Read2x2#368| ((state |Nic400Read2x2_s|)) Bool (and (or  (|Nic400Read2x2#367| state) false) (or  (= ((_ extract 2 2) (|Nic400Read2x2#118| state)) #b1) false))) ; $flatten\_threads.$logic_and$probes.v:812$834_Y
+(define-fun |Nic400Read2x2#369| ((state |Nic400Read2x2_s|)) Bool (and (or  (|Nic400Read2x2#368| state) false) (or  (= ((_ extract 0 0) (|Nic400Read2x2#264| state)) #b1) false))) ; \_threads.pre_auto_thread_t2_wait_until_s1
 ; yosys-smt2-wire _threads.pre_auto_thread_t2_wait_until_s1 1
-(define-fun |Nic400Read2x2_n _threads.pre_auto_thread_t2_wait_until_s1| ((state |Nic400Read2x2_s|)) Bool (|Nic400Read2x2#278| state))
-(define-fun |Nic400Read2x2#279| ((state |Nic400Read2x2_s|)) Bool (and (or  (= ((_ extract 0 0) (|Nic400Read2x2#1| state)) #b1) false) (or  (= ((_ extract 0 0) (|Nic400Read2x2#248| state)) #b1) false))) ; $flatten\_threads.$logic_and$probes.v:806$843_Y
-(define-fun |Nic400Read2x2#280| ((state |Nic400Read2x2_s|)) Bool (and (or  (|Nic400Read2x2#279| state) false) (or  (|Nic400Read2x2#271| state) false))) ; $flatten\_threads.$logic_and$probes.v:806$844_Y
-(define-fun |Nic400Read2x2#281| ((state |Nic400Read2x2_s|)) Bool (and (or  (|Nic400Read2x2#280| state) false) (or  (= ((_ extract 0 0) (|Nic400Read2x2#273| state)) #b1) false))) ; \_threads.pre_auto_thread_t3_wait_until_s0
+(define-fun |Nic400Read2x2_n _threads.pre_auto_thread_t2_wait_until_s1| ((state |Nic400Read2x2_s|)) Bool (|Nic400Read2x2#369| state))
+(define-fun |Nic400Read2x2#370| ((state |Nic400Read2x2_s|)) Bool (and (or  (= ((_ extract 0 0) (|Nic400Read2x2#1| state)) #b1) false) (or  (= ((_ extract 0 0) (|Nic400Read2x2#342| state)) #b1) false))) ; $flatten\_threads.$logic_and$probes.v:814$838_Y
+(define-fun |Nic400Read2x2#371| ((state |Nic400Read2x2_s|)) Bool (and (or  (|Nic400Read2x2#370| state) false) (or  (|Nic400Read2x2#361| state) false))) ; $flatten\_threads.$logic_and$probes.v:814$839_Y
+(define-fun |Nic400Read2x2#372| ((state |Nic400Read2x2_s|)) Bool (and (or  (|Nic400Read2x2#371| state) false) (or  (= ((_ extract 0 0) (|Nic400Read2x2#363| state)) #b1) false))) ; $flatten\_threads.$logic_and$probes.v:814$841_Y
+(define-fun |Nic400Read2x2#373| ((state |Nic400Read2x2_s|)) Bool (and (or  (|Nic400Read2x2#372| state) false) (or  (|Nic400Read2x2#263| state) false))) ; \_threads.pre_auto_thread_t3_wait_until_s0
 ; yosys-smt2-wire _threads.pre_auto_thread_t3_wait_until_s0 1
-(define-fun |Nic400Read2x2_n _threads.pre_auto_thread_t3_wait_until_s0| ((state |Nic400Read2x2_s|)) Bool (|Nic400Read2x2#281| state))
-(define-fun |Nic400Read2x2#282| ((state |Nic400Read2x2_s|)) Bool (and (or  (= ((_ extract 0 0) (|Nic400Read2x2#1| state)) #b1) false) (or  (= ((_ extract 0 0) (|Nic400Read2x2#126| state)) #b1) false))) ; $flatten\_threads.$logic_and$probes.v:808$849_Y
-(define-fun |Nic400Read2x2#283| ((state |Nic400Read2x2_s|)) Bool (and (or  (|Nic400Read2x2#282| state) false) (or  (= ((_ extract 3 3) (|Nic400Read2x2#236| state)) #b1) false))) ; $flatten\_threads.$logic_and$probes.v:808$850_Y
-(define-fun |Nic400Read2x2#284| ((state |Nic400Read2x2_s|)) Bool (and (or  (|Nic400Read2x2#283| state) false) (or  (|Nic400Read2x2#268| state) false))) ; \_threads.pre_auto_thread_t3_wait_until_s1
+(define-fun |Nic400Read2x2_n _threads.pre_auto_thread_t3_wait_until_s0| ((state |Nic400Read2x2_s|)) Bool (|Nic400Read2x2#373| state))
+(define-fun |Nic400Read2x2#374| ((state |Nic400Read2x2_s|)) Bool (and (or  (= ((_ extract 0 0) (|Nic400Read2x2#1| state)) #b1) false) (or  (= ((_ extract 0 0) (|Nic400Read2x2#126| state)) #b1) false))) ; $flatten\_threads.$logic_and$probes.v:816$845_Y
+(define-fun |Nic400Read2x2#375| ((state |Nic400Read2x2_s|)) Bool (and (or  (|Nic400Read2x2#374| state) false) (or  (= ((_ extract 3 3) (|Nic400Read2x2#236| state)) #b1) false))) ; $flatten\_threads.$logic_and$probes.v:816$846_Y
+(define-fun |Nic400Read2x2#376| ((state |Nic400Read2x2_s|)) Bool (and (or  (|Nic400Read2x2#375| state) false) (or  (= ((_ extract 0 0) (|Nic400Read2x2#267| state)) #b1) false))) ; \_threads.pre_auto_thread_t3_wait_until_s1
 ; yosys-smt2-wire _threads.pre_auto_thread_t3_wait_until_s1 1
-(define-fun |Nic400Read2x2_n _threads.pre_auto_thread_t3_wait_until_s1| ((state |Nic400Read2x2_s|)) Bool (|Nic400Read2x2#284| state))
-(define-fun |Nic400Read2x2#285| ((state |Nic400Read2x2_s|)) Bool (and (or  (= ((_ extract 0 0) (|Nic400Read2x2#1| state)) #b1) false) (or  (= ((_ extract 0 0) (|Nic400Read2x2#249| state)) #b1) false))) ; $flatten\_threads.$logic_and$probes.v:810$854_Y
-(define-fun |Nic400Read2x2#286| ((state |Nic400Read2x2_s|)) Bool (= ((_ extract 34 34) state) #b1)) ; \s0_r_valid
-(define-fun |Nic400Read2x2#287| ((state |Nic400Read2x2_s|)) Bool (and (or  (|Nic400Read2x2#285| state) false) (or  (|Nic400Read2x2#286| state) false))) ; $flatten\_threads.$logic_and$probes.v:810$855_Y
-(define-fun |Nic400Read2x2#288| ((state |Nic400Read2x2_s|)) (_ BitVec 1) ((_ extract 35 35) state)) ; \s0_r_id [3]
-(define-fun |Nic400Read2x2#289| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (bvnot (|Nic400Read2x2#288| state))) ; $flatten\_threads.$eq$probes.v:530$693_Y
-(define-fun |Nic400Read2x2#290| ((state |Nic400Read2x2_s|)) Bool (and (or  (|Nic400Read2x2#287| state) false) (or  (= ((_ extract 0 0) (|Nic400Read2x2#289| state)) #b1) false))) ; $flatten\_threads.$logic_and$probes.v:810$857_Y
-(define-fun |Nic400Read2x2#291| ((state |Nic400Read2x2_s|)) Bool (= ((_ extract 36 36) state) #b1)) ; \m0_r_ready
-(define-fun |Nic400Read2x2#292| ((state |Nic400Read2x2_s|)) Bool (and (or  (|Nic400Read2x2#290| state) false) (or  (|Nic400Read2x2#291| state) false))) ; \_threads.pre_auto_thread_t4_wait_until_s0_complete
+(define-fun |Nic400Read2x2_n _threads.pre_auto_thread_t3_wait_until_s1| ((state |Nic400Read2x2_s|)) Bool (|Nic400Read2x2#376| state))
+(define-fun |Nic400Read2x2#377| ((state |Nic400Read2x2_s|)) Bool (and (or  (= ((_ extract 0 0) (|Nic400Read2x2#1| state)) #b1) false) (or  (= ((_ extract 0 0) (|Nic400Read2x2#272| state)) #b1) false))) ; $flatten\_threads.$logic_and$probes.v:818$850_Y
+(define-fun |Nic400Read2x2#378| ((state |Nic400Read2x2_s|)) Bool (and (or  (|Nic400Read2x2#377| state) false) (or  (|Nic400Read2x2#252| state) false))) ; $flatten\_threads.$logic_and$probes.v:818$851_Y
+(define-fun |Nic400Read2x2#379| ((state |Nic400Read2x2_s|)) Bool (and (or  (|Nic400Read2x2#378| state) false) (or  (|Nic400Read2x2#282| state) false))) ; $flatten\_threads.$logic_and$probes.v:818$853_Y
+(define-fun |Nic400Read2x2#380| ((state |Nic400Read2x2_s|)) Bool (= ((_ extract 70 70) state) #b1)) ; \m0_r_ready
+(define-fun |Nic400Read2x2#381| ((state |Nic400Read2x2_s|)) Bool (and (or  (|Nic400Read2x2#379| state) false) (or  (|Nic400Read2x2#380| state) false))) ; \_threads.pre_auto_thread_t4_wait_until_s0_complete
 ; yosys-smt2-wire _threads.pre_auto_thread_t4_wait_until_s0_complete 1
-(define-fun |Nic400Read2x2_n _threads.pre_auto_thread_t4_wait_until_s0_complete| ((state |Nic400Read2x2_s|)) Bool (|Nic400Read2x2#292| state))
-(define-fun |Nic400Read2x2#293| ((state |Nic400Read2x2_s|)) Bool (not (or  (|Nic400Read2x2#291| state) false))) ; $flatten\_threads.$logic_not$probes.v:810$858_Y
-(define-fun |Nic400Read2x2#294| ((state |Nic400Read2x2_s|)) Bool (and (or  (|Nic400Read2x2#290| state) false) (or  (|Nic400Read2x2#293| state) false))) ; \_threads.pre_auto_thread_t4_wait_until_s0_pending
+(define-fun |Nic400Read2x2_n _threads.pre_auto_thread_t4_wait_until_s0_complete| ((state |Nic400Read2x2_s|)) Bool (|Nic400Read2x2#381| state))
+(define-fun |Nic400Read2x2#382| ((state |Nic400Read2x2_s|)) Bool (not (or  (|Nic400Read2x2#380| state) false))) ; $flatten\_threads.$logic_not$probes.v:818$854_Y
+(define-fun |Nic400Read2x2#383| ((state |Nic400Read2x2_s|)) Bool (and (or  (|Nic400Read2x2#379| state) false) (or  (|Nic400Read2x2#382| state) false))) ; \_threads.pre_auto_thread_t4_wait_until_s0_pending
 ; yosys-smt2-wire _threads.pre_auto_thread_t4_wait_until_s0_pending 1
-(define-fun |Nic400Read2x2_n _threads.pre_auto_thread_t4_wait_until_s0_pending| ((state |Nic400Read2x2_s|)) Bool (|Nic400Read2x2#294| state))
-(define-fun |Nic400Read2x2#295| ((state |Nic400Read2x2_s|)) Bool (and (or  (= ((_ extract 0 0) (|Nic400Read2x2#1| state)) #b1) false) (or  (= ((_ extract 0 0) (|Nic400Read2x2#241| state)) #b1) false))) ; $flatten\_threads.$logic_and$probes.v:814$869_Y
-(define-fun |Nic400Read2x2#296| ((state |Nic400Read2x2_s|)) Bool (and (or  (|Nic400Read2x2#295| state) false) (or  (|Nic400Read2x2#291| state) false))) ; \_threads.pre_auto_thread_t4_wait_until_s1
+(define-fun |Nic400Read2x2_n _threads.pre_auto_thread_t4_wait_until_s0_pending| ((state |Nic400Read2x2_s|)) Bool (|Nic400Read2x2#383| state))
+(define-fun |Nic400Read2x2#384| ((state |Nic400Read2x2_s|)) Bool (and (or  (= ((_ extract 0 0) (|Nic400Read2x2#1| state)) #b1) false) (or  (= ((_ extract 0 0) (|Nic400Read2x2#245| state)) #b1) false))) ; $flatten\_threads.$logic_and$probes.v:822$865_Y
+(define-fun |Nic400Read2x2#385| ((state |Nic400Read2x2_s|)) Bool (and (or  (|Nic400Read2x2#384| state) false) (or  (|Nic400Read2x2#380| state) false))) ; \_threads.pre_auto_thread_t4_wait_until_s1
 ; yosys-smt2-wire _threads.pre_auto_thread_t4_wait_until_s1 1
-(define-fun |Nic400Read2x2_n _threads.pre_auto_thread_t4_wait_until_s1| ((state |Nic400Read2x2_s|)) Bool (|Nic400Read2x2#296| state))
-(define-fun |Nic400Read2x2#297| ((state |Nic400Read2x2_s|)) Bool (and (or  (= ((_ extract 0 0) (|Nic400Read2x2#1| state)) #b1) false) (or  (= ((_ extract 0 0) (|Nic400Read2x2#250| state)) #b1) false))) ; $flatten\_threads.$logic_and$probes.v:816$873_Y
-(define-fun |Nic400Read2x2#298| ((state |Nic400Read2x2_s|)) Bool (and (or  (|Nic400Read2x2#297| state) false) (or  (|Nic400Read2x2#286| state) false))) ; $flatten\_threads.$logic_and$probes.v:816$874_Y
-(define-fun |Nic400Read2x2#299| ((state |Nic400Read2x2_s|)) Bool (and (or  (|Nic400Read2x2#298| state) false) (or  (= ((_ extract 0 0) (|Nic400Read2x2#288| state)) #b1) false))) ; $flatten\_threads.$logic_and$probes.v:816$876_Y
-(define-fun |Nic400Read2x2#300| ((state |Nic400Read2x2_s|)) Bool (= ((_ extract 37 37) state) #b1)) ; \m1_r_ready
-(define-fun |Nic400Read2x2#301| ((state |Nic400Read2x2_s|)) Bool (and (or  (|Nic400Read2x2#299| state) false) (or  (|Nic400Read2x2#300| state) false))) ; \_threads.pre_auto_thread_t5_wait_until_s0_complete
+(define-fun |Nic400Read2x2_n _threads.pre_auto_thread_t4_wait_until_s1| ((state |Nic400Read2x2_s|)) Bool (|Nic400Read2x2#385| state))
+(define-fun |Nic400Read2x2#386| ((state |Nic400Read2x2_s|)) Bool (and (or  (= ((_ extract 0 0) (|Nic400Read2x2#1| state)) #b1) false) (or  (= ((_ extract 0 0) (|Nic400Read2x2#311| state)) #b1) false))) ; $flatten\_threads.$logic_and$probes.v:824$869_Y
+(define-fun |Nic400Read2x2#387| ((state |Nic400Read2x2_s|)) Bool (and (or  (|Nic400Read2x2#386| state) false) (or  (|Nic400Read2x2#253| state) false))) ; $flatten\_threads.$logic_and$probes.v:824$870_Y
+(define-fun |Nic400Read2x2#388| ((state |Nic400Read2x2_s|)) Bool (and (or  (|Nic400Read2x2#387| state) false) (or  (|Nic400Read2x2#318| state) false))) ; $flatten\_threads.$logic_and$probes.v:824$872_Y
+(define-fun |Nic400Read2x2#389| ((state |Nic400Read2x2_s|)) Bool (= ((_ extract 71 71) state) #b1)) ; \m1_r_ready
+(define-fun |Nic400Read2x2#390| ((state |Nic400Read2x2_s|)) Bool (and (or  (|Nic400Read2x2#388| state) false) (or  (|Nic400Read2x2#389| state) false))) ; \_threads.pre_auto_thread_t5_wait_until_s0_complete
 ; yosys-smt2-wire _threads.pre_auto_thread_t5_wait_until_s0_complete 1
-(define-fun |Nic400Read2x2_n _threads.pre_auto_thread_t5_wait_until_s0_complete| ((state |Nic400Read2x2_s|)) Bool (|Nic400Read2x2#301| state))
-(define-fun |Nic400Read2x2#302| ((state |Nic400Read2x2_s|)) Bool (not (or  (|Nic400Read2x2#300| state) false))) ; $flatten\_threads.$logic_not$probes.v:816$877_Y
-(define-fun |Nic400Read2x2#303| ((state |Nic400Read2x2_s|)) Bool (and (or  (|Nic400Read2x2#299| state) false) (or  (|Nic400Read2x2#302| state) false))) ; \_threads.pre_auto_thread_t5_wait_until_s0_pending
+(define-fun |Nic400Read2x2_n _threads.pre_auto_thread_t5_wait_until_s0_complete| ((state |Nic400Read2x2_s|)) Bool (|Nic400Read2x2#390| state))
+(define-fun |Nic400Read2x2#391| ((state |Nic400Read2x2_s|)) Bool (not (or  (|Nic400Read2x2#389| state) false))) ; $flatten\_threads.$logic_not$probes.v:824$873_Y
+(define-fun |Nic400Read2x2#392| ((state |Nic400Read2x2_s|)) Bool (and (or  (|Nic400Read2x2#388| state) false) (or  (|Nic400Read2x2#391| state) false))) ; \_threads.pre_auto_thread_t5_wait_until_s0_pending
 ; yosys-smt2-wire _threads.pre_auto_thread_t5_wait_until_s0_pending 1
-(define-fun |Nic400Read2x2_n _threads.pre_auto_thread_t5_wait_until_s0_pending| ((state |Nic400Read2x2_s|)) Bool (|Nic400Read2x2#303| state))
-(define-fun |Nic400Read2x2#304| ((state |Nic400Read2x2_s|)) Bool (and (or  (= ((_ extract 0 0) (|Nic400Read2x2#1| state)) #b1) false) (or  (= ((_ extract 0 0) (|Nic400Read2x2#242| state)) #b1) false))) ; $flatten\_threads.$logic_and$probes.v:820$888_Y
-(define-fun |Nic400Read2x2#305| ((state |Nic400Read2x2_s|)) Bool (and (or  (|Nic400Read2x2#304| state) false) (or  (|Nic400Read2x2#300| state) false))) ; \_threads.pre_auto_thread_t5_wait_until_s1
+(define-fun |Nic400Read2x2_n _threads.pre_auto_thread_t5_wait_until_s0_pending| ((state |Nic400Read2x2_s|)) Bool (|Nic400Read2x2#392| state))
+(define-fun |Nic400Read2x2#393| ((state |Nic400Read2x2_s|)) Bool (and (or  (= ((_ extract 0 0) (|Nic400Read2x2#1| state)) #b1) false) (or  (= ((_ extract 0 0) (|Nic400Read2x2#246| state)) #b1) false))) ; $flatten\_threads.$logic_and$probes.v:828$884_Y
+(define-fun |Nic400Read2x2#394| ((state |Nic400Read2x2_s|)) Bool (and (or  (|Nic400Read2x2#393| state) false) (or  (|Nic400Read2x2#389| state) false))) ; \_threads.pre_auto_thread_t5_wait_until_s1
 ; yosys-smt2-wire _threads.pre_auto_thread_t5_wait_until_s1 1
-(define-fun |Nic400Read2x2_n _threads.pre_auto_thread_t5_wait_until_s1| ((state |Nic400Read2x2_s|)) Bool (|Nic400Read2x2#305| state))
-(define-fun |Nic400Read2x2#306| ((state |Nic400Read2x2_s|)) Bool (and (or  (= ((_ extract 0 0) (|Nic400Read2x2#1| state)) #b1) false) (or  (= ((_ extract 0 0) (|Nic400Read2x2#251| state)) #b1) false))) ; $flatten\_threads.$logic_and$probes.v:822$892_Y
-(define-fun |Nic400Read2x2#307| ((state |Nic400Read2x2_s|)) Bool (= ((_ extract 38 38) state) #b1)) ; \s1_r_valid
-(define-fun |Nic400Read2x2#308| ((state |Nic400Read2x2_s|)) Bool (and (or  (|Nic400Read2x2#306| state) false) (or  (|Nic400Read2x2#307| state) false))) ; $flatten\_threads.$logic_and$probes.v:822$893_Y
-(define-fun |Nic400Read2x2#309| ((state |Nic400Read2x2_s|)) (_ BitVec 1) ((_ extract 39 39) state)) ; \s1_r_id [3]
-(define-fun |Nic400Read2x2#310| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (bvnot (|Nic400Read2x2#309| state))) ; $flatten\_threads.$eq$probes.v:562$727_Y
-(define-fun |Nic400Read2x2#311| ((state |Nic400Read2x2_s|)) Bool (and (or  (|Nic400Read2x2#308| state) false) (or  (= ((_ extract 0 0) (|Nic400Read2x2#310| state)) #b1) false))) ; $flatten\_threads.$logic_and$probes.v:822$895_Y
-(define-fun |Nic400Read2x2#312| ((state |Nic400Read2x2_s|)) Bool (and (or  (|Nic400Read2x2#311| state) false) (or  (|Nic400Read2x2#291| state) false))) ; \_threads.pre_auto_thread_t6_wait_until_s0_complete
+(define-fun |Nic400Read2x2_n _threads.pre_auto_thread_t5_wait_until_s1| ((state |Nic400Read2x2_s|)) Bool (|Nic400Read2x2#394| state))
+(define-fun |Nic400Read2x2#395| ((state |Nic400Read2x2_s|)) Bool (and (or  (= ((_ extract 0 0) (|Nic400Read2x2#1| state)) #b1) false) (or  (= ((_ extract 0 0) (|Nic400Read2x2#289| state)) #b1) false))) ; $flatten\_threads.$logic_and$probes.v:830$888_Y
+(define-fun |Nic400Read2x2#396| ((state |Nic400Read2x2_s|)) Bool (and (or  (|Nic400Read2x2#395| state) false) (or  (|Nic400Read2x2#281| state) false))) ; $flatten\_threads.$logic_and$probes.v:830$889_Y
+(define-fun |Nic400Read2x2#397| ((state |Nic400Read2x2_s|)) Bool (and (or  (|Nic400Read2x2#396| state) false) (or  (|Nic400Read2x2#380| state) false))) ; \_threads.pre_auto_thread_t6_wait_until_s0_complete
 ; yosys-smt2-wire _threads.pre_auto_thread_t6_wait_until_s0_complete 1
-(define-fun |Nic400Read2x2_n _threads.pre_auto_thread_t6_wait_until_s0_complete| ((state |Nic400Read2x2_s|)) Bool (|Nic400Read2x2#312| state))
-(define-fun |Nic400Read2x2#313| ((state |Nic400Read2x2_s|)) Bool (and (or  (|Nic400Read2x2#311| state) false) (or  (|Nic400Read2x2#293| state) false))) ; \_threads.pre_auto_thread_t6_wait_until_s0_pending
+(define-fun |Nic400Read2x2_n _threads.pre_auto_thread_t6_wait_until_s0_complete| ((state |Nic400Read2x2_s|)) Bool (|Nic400Read2x2#397| state))
+(define-fun |Nic400Read2x2#398| ((state |Nic400Read2x2_s|)) Bool (and (or  (|Nic400Read2x2#396| state) false) (or  (|Nic400Read2x2#382| state) false))) ; \_threads.pre_auto_thread_t6_wait_until_s0_pending
 ; yosys-smt2-wire _threads.pre_auto_thread_t6_wait_until_s0_pending 1
-(define-fun |Nic400Read2x2_n _threads.pre_auto_thread_t6_wait_until_s0_pending| ((state |Nic400Read2x2_s|)) Bool (|Nic400Read2x2#313| state))
-(define-fun |Nic400Read2x2#314| ((state |Nic400Read2x2_s|)) Bool (and (or  (= ((_ extract 0 0) (|Nic400Read2x2#1| state)) #b1) false) (or  (= ((_ extract 0 0) (|Nic400Read2x2#243| state)) #b1) false))) ; $flatten\_threads.$logic_and$probes.v:826$907_Y
-(define-fun |Nic400Read2x2#315| ((state |Nic400Read2x2_s|)) Bool (and (or  (|Nic400Read2x2#314| state) false) (or  (|Nic400Read2x2#291| state) false))) ; \_threads.pre_auto_thread_t6_wait_until_s1
+(define-fun |Nic400Read2x2_n _threads.pre_auto_thread_t6_wait_until_s0_pending| ((state |Nic400Read2x2_s|)) Bool (|Nic400Read2x2#398| state))
+(define-fun |Nic400Read2x2#399| ((state |Nic400Read2x2_s|)) Bool (and (or  (= ((_ extract 0 0) (|Nic400Read2x2#1| state)) #b1) false) (or  (= ((_ extract 0 0) (|Nic400Read2x2#247| state)) #b1) false))) ; $flatten\_threads.$logic_and$probes.v:834$899_Y
+(define-fun |Nic400Read2x2#400| ((state |Nic400Read2x2_s|)) Bool (and (or  (|Nic400Read2x2#399| state) false) (or  (|Nic400Read2x2#380| state) false))) ; \_threads.pre_auto_thread_t6_wait_until_s1
 ; yosys-smt2-wire _threads.pre_auto_thread_t6_wait_until_s1 1
-(define-fun |Nic400Read2x2_n _threads.pre_auto_thread_t6_wait_until_s1| ((state |Nic400Read2x2_s|)) Bool (|Nic400Read2x2#315| state))
-(define-fun |Nic400Read2x2#316| ((state |Nic400Read2x2_s|)) Bool (and (or  (= ((_ extract 0 0) (|Nic400Read2x2#1| state)) #b1) false) (or  (= ((_ extract 0 0) (|Nic400Read2x2#252| state)) #b1) false))) ; $flatten\_threads.$logic_and$probes.v:828$911_Y
-(define-fun |Nic400Read2x2#317| ((state |Nic400Read2x2_s|)) Bool (and (or  (|Nic400Read2x2#316| state) false) (or  (|Nic400Read2x2#307| state) false))) ; $flatten\_threads.$logic_and$probes.v:828$912_Y
-(define-fun |Nic400Read2x2#318| ((state |Nic400Read2x2_s|)) Bool (and (or  (|Nic400Read2x2#317| state) false) (or  (= ((_ extract 0 0) (|Nic400Read2x2#309| state)) #b1) false))) ; $flatten\_threads.$logic_and$probes.v:828$914_Y
-(define-fun |Nic400Read2x2#319| ((state |Nic400Read2x2_s|)) Bool (and (or  (|Nic400Read2x2#318| state) false) (or  (|Nic400Read2x2#300| state) false))) ; \_threads.pre_auto_thread_t7_wait_until_s0_complete
+(define-fun |Nic400Read2x2_n _threads.pre_auto_thread_t6_wait_until_s1| ((state |Nic400Read2x2_s|)) Bool (|Nic400Read2x2#400| state))
+(define-fun |Nic400Read2x2#401| ((state |Nic400Read2x2_s|)) Bool (and (or  (= ((_ extract 0 0) (|Nic400Read2x2#1| state)) #b1) false) (or  (= ((_ extract 0 0) (|Nic400Read2x2#324| state)) #b1) false))) ; $flatten\_threads.$logic_and$probes.v:836$903_Y
+(define-fun |Nic400Read2x2#402| ((state |Nic400Read2x2_s|)) Bool (and (or  (|Nic400Read2x2#401| state) false) (or  (|Nic400Read2x2#317| state) false))) ; $flatten\_threads.$logic_and$probes.v:836$904_Y
+(define-fun |Nic400Read2x2#403| ((state |Nic400Read2x2_s|)) Bool (and (or  (|Nic400Read2x2#402| state) false) (or  (|Nic400Read2x2#389| state) false))) ; \_threads.pre_auto_thread_t7_wait_until_s0_complete
 ; yosys-smt2-wire _threads.pre_auto_thread_t7_wait_until_s0_complete 1
-(define-fun |Nic400Read2x2_n _threads.pre_auto_thread_t7_wait_until_s0_complete| ((state |Nic400Read2x2_s|)) Bool (|Nic400Read2x2#319| state))
-(define-fun |Nic400Read2x2#320| ((state |Nic400Read2x2_s|)) Bool (and (or  (|Nic400Read2x2#318| state) false) (or  (|Nic400Read2x2#302| state) false))) ; \_threads.pre_auto_thread_t7_wait_until_s0_pending
+(define-fun |Nic400Read2x2_n _threads.pre_auto_thread_t7_wait_until_s0_complete| ((state |Nic400Read2x2_s|)) Bool (|Nic400Read2x2#403| state))
+(define-fun |Nic400Read2x2#404| ((state |Nic400Read2x2_s|)) Bool (and (or  (|Nic400Read2x2#402| state) false) (or  (|Nic400Read2x2#391| state) false))) ; \_threads.pre_auto_thread_t7_wait_until_s0_pending
 ; yosys-smt2-wire _threads.pre_auto_thread_t7_wait_until_s0_pending 1
-(define-fun |Nic400Read2x2_n _threads.pre_auto_thread_t7_wait_until_s0_pending| ((state |Nic400Read2x2_s|)) Bool (|Nic400Read2x2#320| state))
-(define-fun |Nic400Read2x2#321| ((state |Nic400Read2x2_s|)) Bool (and (or  (= ((_ extract 0 0) (|Nic400Read2x2#1| state)) #b1) false) (or  (= ((_ extract 0 0) (|Nic400Read2x2#244| state)) #b1) false))) ; $flatten\_threads.$logic_and$probes.v:832$926_Y
-(define-fun |Nic400Read2x2#322| ((state |Nic400Read2x2_s|)) Bool (and (or  (|Nic400Read2x2#321| state) false) (or  (|Nic400Read2x2#300| state) false))) ; \_threads.pre_auto_thread_t7_wait_until_s1
+(define-fun |Nic400Read2x2_n _threads.pre_auto_thread_t7_wait_until_s0_pending| ((state |Nic400Read2x2_s|)) Bool (|Nic400Read2x2#404| state))
+(define-fun |Nic400Read2x2#405| ((state |Nic400Read2x2_s|)) Bool (and (or  (= ((_ extract 0 0) (|Nic400Read2x2#1| state)) #b1) false) (or  (= ((_ extract 0 0) (|Nic400Read2x2#248| state)) #b1) false))) ; $flatten\_threads.$logic_and$probes.v:840$914_Y
+(define-fun |Nic400Read2x2#406| ((state |Nic400Read2x2_s|)) Bool (and (or  (|Nic400Read2x2#405| state) false) (or  (|Nic400Read2x2#389| state) false))) ; \_threads.pre_auto_thread_t7_wait_until_s1
 ; yosys-smt2-wire _threads.pre_auto_thread_t7_wait_until_s1 1
-(define-fun |Nic400Read2x2_n _threads.pre_auto_thread_t7_wait_until_s1| ((state |Nic400Read2x2_s|)) Bool (|Nic400Read2x2#322| state))
-(define-fun |Nic400Read2x2#323| ((state |Nic400Read2x2_s|)) Bool (= ((_ extract 40 40) state) #b1)) ; \clk
+(define-fun |Nic400Read2x2_n _threads.pre_auto_thread_t7_wait_until_s1| ((state |Nic400Read2x2_s|)) Bool (|Nic400Read2x2#406| state))
+; yosys-smt2-wire busy0 8
+(define-fun |Nic400Read2x2_n busy0| ((state |Nic400Read2x2_s|)) (_ BitVec 8) (|Nic400Read2x2#254| state))
+; yosys-smt2-wire busy1 8
+(define-fun |Nic400Read2x2_n busy1| ((state |Nic400Read2x2_s|)) (_ BitVec 8) (|Nic400Read2x2#259| state))
+(define-fun |Nic400Read2x2#407| ((state |Nic400Read2x2_s|)) Bool (= ((_ extract 72 72) state) #b1)) ; \clk
 ; yosys-smt2-input clk 1
 ; yosys-smt2-wire clk 1
 ; yosys-smt2-clock clk posedge
 ; yosys-smt2-witness {"offset": 0, "path": ["\\clk"], "smtname": "clk", "smtoffset": 0, "type": "posedge", "width": 1}
 ; yosys-smt2-witness {"offset": 0, "path": ["\\clk"], "smtname": "clk", "smtoffset": 0, "type": "input", "width": 1}
-(define-fun |Nic400Read2x2_n clk| ((state |Nic400Read2x2_s|)) Bool (|Nic400Read2x2#323| state))
-(define-fun |Nic400Read2x2#324| ((state |Nic400Read2x2_s|)) (_ BitVec 28) ((_ extract 68 41) state)) ; \m0_ar_addr [27:0]
-(define-fun |Nic400Read2x2#325| ((state |Nic400Read2x2_s|)) (_ BitVec 3) ((_ extract 71 69) state)) ; \m0_ar_addr [31:29]
+(define-fun |Nic400Read2x2_n clk| ((state |Nic400Read2x2_s|)) Bool (|Nic400Read2x2#407| state))
+; yosys-smt2-wire from1_m0 1
+(define-fun |Nic400Read2x2_n from1_m0| ((state |Nic400Read2x2_s|)) Bool (|Nic400Read2x2#277| state))
+; yosys-smt2-wire from1_m1 1
+(define-fun |Nic400Read2x2_n from1_m1| ((state |Nic400Read2x2_s|)) Bool (|Nic400Read2x2#313| state))
+(define-fun |Nic400Read2x2#408| ((state |Nic400Read2x2_s|)) Bool (and (or  (|Nic400Read2x2#344| state) false) (or  (= ((_ extract 0 0) (|Nic400Read2x2#270| state)) #b1) false))) ; $logic_and$probes.v:976$928_Y
+(define-fun |Nic400Read2x2#409| ((state |Nic400Read2x2_s|)) (_ BitVec 8) (ite (|Nic400Read2x2#408| state) (|Nic400Read2x2#256| state) #b00000000)) ; \issue0
+; yosys-smt2-wire issue0 8
+(define-fun |Nic400Read2x2_n issue0| ((state |Nic400Read2x2_s|)) (_ BitVec 8) (|Nic400Read2x2#409| state))
+(define-fun |Nic400Read2x2#410| ((state |Nic400Read2x2_s|)) Bool (and (or  (|Nic400Read2x2#361| state) false) (or  (= ((_ extract 0 0) (|Nic400Read2x2#310| state)) #b1) false))) ; $logic_and$probes.v:984$945_Y
+(define-fun |Nic400Read2x2#411| ((state |Nic400Read2x2_s|)) (_ BitVec 8) (ite (|Nic400Read2x2#410| state) (|Nic400Read2x2#261| state) #b00000000)) ; \issue1
+; yosys-smt2-wire issue1 8
+(define-fun |Nic400Read2x2_n issue1| ((state |Nic400Read2x2_s|)) (_ BitVec 8) (|Nic400Read2x2#411| state))
+(define-fun |Nic400Read2x2#412| ((state |Nic400Read2x2_s|)) (_ BitVec 28) ((_ extract 100 73) state)) ; \m0_ar_addr [27:0]
+(define-fun |Nic400Read2x2#413| ((state |Nic400Read2x2_s|)) (_ BitVec 3) ((_ extract 103 101) state)) ; \m0_ar_addr [31:29]
 ; yosys-smt2-input m0_ar_addr 32
 ; yosys-smt2-wire m0_ar_addr 32
 ; yosys-smt2-witness {"offset": 0, "path": ["\\m0_ar_addr"], "smtname": "m0_ar_addr", "smtoffset": 0, "type": "input", "width": 32}
-(define-fun |Nic400Read2x2_n m0_ar_addr| ((state |Nic400Read2x2_s|)) (_ BitVec 32) (concat (|Nic400Read2x2#325| state) (concat (|Nic400Read2x2#256| state) (|Nic400Read2x2#324| state))))
-(define-fun |Nic400Read2x2#326| ((state |Nic400Read2x2_s|)) (_ BitVec 2) ((_ extract 73 72) state)) ; \m0_ar_burst
+(define-fun |Nic400Read2x2_n m0_ar_addr| ((state |Nic400Read2x2_s|)) (_ BitVec 32) (concat (|Nic400Read2x2#413| state) (concat (|Nic400Read2x2#346| state) (|Nic400Read2x2#412| state))))
+(define-fun |Nic400Read2x2#414| ((state |Nic400Read2x2_s|)) (_ BitVec 2) ((_ extract 105 104) state)) ; \m0_ar_burst
 ; yosys-smt2-input m0_ar_burst 2
 ; yosys-smt2-wire m0_ar_burst 2
 ; yosys-smt2-witness {"offset": 0, "path": ["\\m0_ar_burst"], "smtname": "m0_ar_burst", "smtoffset": 0, "type": "input", "width": 2}
-(define-fun |Nic400Read2x2_n m0_ar_burst| ((state |Nic400Read2x2_s|)) (_ BitVec 2) (|Nic400Read2x2#326| state))
-(define-fun |Nic400Read2x2#327| ((state |Nic400Read2x2_s|)) (_ BitVec 3) ((_ extract 76 74) state)) ; \m0_ar_id
+(define-fun |Nic400Read2x2_n m0_ar_burst| ((state |Nic400Read2x2_s|)) (_ BitVec 2) (|Nic400Read2x2#414| state))
 ; yosys-smt2-input m0_ar_id 3
 ; yosys-smt2-wire m0_ar_id 3
 ; yosys-smt2-witness {"offset": 0, "path": ["\\m0_ar_id"], "smtname": "m0_ar_id", "smtoffset": 0, "type": "input", "width": 3}
-(define-fun |Nic400Read2x2_n m0_ar_id| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (|Nic400Read2x2#327| state))
-(define-fun |Nic400Read2x2#328| ((state |Nic400Read2x2_s|)) (_ BitVec 8) ((_ extract 84 77) state)) ; \m0_ar_len
+(define-fun |Nic400Read2x2_n m0_ar_id| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (|Nic400Read2x2#255| state))
+(define-fun |Nic400Read2x2#415| ((state |Nic400Read2x2_s|)) (_ BitVec 8) ((_ extract 113 106) state)) ; \m0_ar_len
 ; yosys-smt2-input m0_ar_len 8
 ; yosys-smt2-wire m0_ar_len 8
 ; yosys-smt2-witness {"offset": 0, "path": ["\\m0_ar_len"], "smtname": "m0_ar_len", "smtoffset": 0, "type": "input", "width": 8}
-(define-fun |Nic400Read2x2_n m0_ar_len| ((state |Nic400Read2x2_s|)) (_ BitVec 8) (|Nic400Read2x2#328| state))
-(define-fun |Nic400Read2x2#329| ((state |Nic400Read2x2_s|)) (_ BitVec 3) ((_ extract 87 85) state)) ; \m0_ar_size
+(define-fun |Nic400Read2x2_n m0_ar_len| ((state |Nic400Read2x2_s|)) (_ BitVec 8) (|Nic400Read2x2#415| state))
+(define-fun |Nic400Read2x2#416| ((state |Nic400Read2x2_s|)) (_ BitVec 3) ((_ extract 116 114) state)) ; \m0_ar_size
 ; yosys-smt2-input m0_ar_size 3
 ; yosys-smt2-wire m0_ar_size 3
 ; yosys-smt2-witness {"offset": 0, "path": ["\\m0_ar_size"], "smtname": "m0_ar_size", "smtoffset": 0, "type": "input", "width": 3}
-(define-fun |Nic400Read2x2_n m0_ar_size| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (|Nic400Read2x2#329| state))
+(define-fun |Nic400Read2x2_n m0_ar_size| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (|Nic400Read2x2#416| state))
 ; yosys-smt2-input m0_ar_valid 1
 ; yosys-smt2-wire m0_ar_valid 1
 ; yosys-smt2-witness {"offset": 0, "path": ["\\m0_ar_valid"], "smtname": "m0_ar_valid", "smtoffset": 0, "type": "input", "width": 1}
-(define-fun |Nic400Read2x2_n m0_ar_valid| ((state |Nic400Read2x2_s|)) Bool (|Nic400Read2x2#254| state))
+(define-fun |Nic400Read2x2_n m0_ar_valid| ((state |Nic400Read2x2_s|)) Bool (|Nic400Read2x2#344| state))
 ; yosys-smt2-input m0_r_ready 1
 ; yosys-smt2-wire m0_r_ready 1
 ; yosys-smt2-witness {"offset": 0, "path": ["\\m0_r_ready"], "smtname": "m0_r_ready", "smtoffset": 0, "type": "input", "width": 1}
-(define-fun |Nic400Read2x2_n m0_r_ready| ((state |Nic400Read2x2_s|)) Bool (|Nic400Read2x2#291| state))
-(define-fun |Nic400Read2x2#330| ((state |Nic400Read2x2_s|)) (_ BitVec 28) ((_ extract 115 88) state)) ; \m1_ar_addr [27:0]
-(define-fun |Nic400Read2x2#331| ((state |Nic400Read2x2_s|)) (_ BitVec 3) ((_ extract 118 116) state)) ; \m1_ar_addr [31:29]
+(define-fun |Nic400Read2x2_n m0_r_ready| ((state |Nic400Read2x2_s|)) Bool (|Nic400Read2x2#380| state))
+(define-fun |Nic400Read2x2#417| ((state |Nic400Read2x2_s|)) (_ BitVec 28) ((_ extract 144 117) state)) ; \m1_ar_addr [27:0]
+(define-fun |Nic400Read2x2#418| ((state |Nic400Read2x2_s|)) (_ BitVec 3) ((_ extract 147 145) state)) ; \m1_ar_addr [31:29]
 ; yosys-smt2-input m1_ar_addr 32
 ; yosys-smt2-wire m1_ar_addr 32
 ; yosys-smt2-witness {"offset": 0, "path": ["\\m1_ar_addr"], "smtname": "m1_ar_addr", "smtoffset": 0, "type": "input", "width": 32}
-(define-fun |Nic400Read2x2_n m1_ar_addr| ((state |Nic400Read2x2_s|)) (_ BitVec 32) (concat (|Nic400Read2x2#331| state) (concat (|Nic400Read2x2#273| state) (|Nic400Read2x2#330| state))))
-(define-fun |Nic400Read2x2#332| ((state |Nic400Read2x2_s|)) (_ BitVec 2) ((_ extract 120 119) state)) ; \m1_ar_burst
+(define-fun |Nic400Read2x2_n m1_ar_addr| ((state |Nic400Read2x2_s|)) (_ BitVec 32) (concat (|Nic400Read2x2#418| state) (concat (|Nic400Read2x2#363| state) (|Nic400Read2x2#417| state))))
+(define-fun |Nic400Read2x2#419| ((state |Nic400Read2x2_s|)) (_ BitVec 2) ((_ extract 149 148) state)) ; \m1_ar_burst
 ; yosys-smt2-input m1_ar_burst 2
 ; yosys-smt2-wire m1_ar_burst 2
 ; yosys-smt2-witness {"offset": 0, "path": ["\\m1_ar_burst"], "smtname": "m1_ar_burst", "smtoffset": 0, "type": "input", "width": 2}
-(define-fun |Nic400Read2x2_n m1_ar_burst| ((state |Nic400Read2x2_s|)) (_ BitVec 2) (|Nic400Read2x2#332| state))
-(define-fun |Nic400Read2x2#333| ((state |Nic400Read2x2_s|)) (_ BitVec 3) ((_ extract 123 121) state)) ; \m1_ar_id
+(define-fun |Nic400Read2x2_n m1_ar_burst| ((state |Nic400Read2x2_s|)) (_ BitVec 2) (|Nic400Read2x2#419| state))
 ; yosys-smt2-input m1_ar_id 3
 ; yosys-smt2-wire m1_ar_id 3
 ; yosys-smt2-witness {"offset": 0, "path": ["\\m1_ar_id"], "smtname": "m1_ar_id", "smtoffset": 0, "type": "input", "width": 3}
-(define-fun |Nic400Read2x2_n m1_ar_id| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (|Nic400Read2x2#333| state))
-(define-fun |Nic400Read2x2#334| ((state |Nic400Read2x2_s|)) (_ BitVec 8) ((_ extract 131 124) state)) ; \m1_ar_len
+(define-fun |Nic400Read2x2_n m1_ar_id| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (|Nic400Read2x2#260| state))
+(define-fun |Nic400Read2x2#420| ((state |Nic400Read2x2_s|)) (_ BitVec 8) ((_ extract 157 150) state)) ; \m1_ar_len
 ; yosys-smt2-input m1_ar_len 8
 ; yosys-smt2-wire m1_ar_len 8
 ; yosys-smt2-witness {"offset": 0, "path": ["\\m1_ar_len"], "smtname": "m1_ar_len", "smtoffset": 0, "type": "input", "width": 8}
-(define-fun |Nic400Read2x2_n m1_ar_len| ((state |Nic400Read2x2_s|)) (_ BitVec 8) (|Nic400Read2x2#334| state))
-(define-fun |Nic400Read2x2#335| ((state |Nic400Read2x2_s|)) (_ BitVec 3) ((_ extract 134 132) state)) ; \m1_ar_size
+(define-fun |Nic400Read2x2_n m1_ar_len| ((state |Nic400Read2x2_s|)) (_ BitVec 8) (|Nic400Read2x2#420| state))
+(define-fun |Nic400Read2x2#421| ((state |Nic400Read2x2_s|)) (_ BitVec 3) ((_ extract 160 158) state)) ; \m1_ar_size
 ; yosys-smt2-input m1_ar_size 3
 ; yosys-smt2-wire m1_ar_size 3
 ; yosys-smt2-witness {"offset": 0, "path": ["\\m1_ar_size"], "smtname": "m1_ar_size", "smtoffset": 0, "type": "input", "width": 3}
-(define-fun |Nic400Read2x2_n m1_ar_size| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (|Nic400Read2x2#335| state))
+(define-fun |Nic400Read2x2_n m1_ar_size| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (|Nic400Read2x2#421| state))
 ; yosys-smt2-input m1_ar_valid 1
 ; yosys-smt2-wire m1_ar_valid 1
 ; yosys-smt2-witness {"offset": 0, "path": ["\\m1_ar_valid"], "smtname": "m1_ar_valid", "smtoffset": 0, "type": "input", "width": 1}
-(define-fun |Nic400Read2x2_n m1_ar_valid| ((state |Nic400Read2x2_s|)) Bool (|Nic400Read2x2#271| state))
+(define-fun |Nic400Read2x2_n m1_ar_valid| ((state |Nic400Read2x2_s|)) Bool (|Nic400Read2x2#361| state))
 ; yosys-smt2-input m1_r_ready 1
 ; yosys-smt2-wire m1_r_ready 1
 ; yosys-smt2-witness {"offset": 0, "path": ["\\m1_r_ready"], "smtname": "m1_r_ready", "smtoffset": 0, "type": "input", "width": 1}
-(define-fun |Nic400Read2x2_n m1_r_ready| ((state |Nic400Read2x2_s|)) Bool (|Nic400Read2x2#300| state))
+(define-fun |Nic400Read2x2_n m1_r_ready| ((state |Nic400Read2x2_s|)) Bool (|Nic400Read2x2#389| state))
+; yosys-smt2-wire prefer1_m0 1
+(define-fun |Nic400Read2x2_n prefer1_m0| ((state |Nic400Read2x2_s|)) Bool (= ((_ extract 0 0) (|Nic400Read2x2#278| state)) #b1))
+; yosys-smt2-wire prefer1_m1 1
+(define-fun |Nic400Read2x2_n prefer1_m1| ((state |Nic400Read2x2_s|)) Bool (= ((_ extract 0 0) (|Nic400Read2x2#314| state)) #b1))
+(define-fun |Nic400Read2x2#422| ((state |Nic400Read2x2_s|)) (_ BitVec 8) (bvshl #b00000001 (concat #b00000 (|Nic400Read2x2#293| state)))) ; $shl$probes.v:977$933_Y
+(define-fun |Nic400Read2x2#423| ((state |Nic400Read2x2_s|)) Bool (and (or  (= ((_ extract 0 0) (|Nic400Read2x2#305| state)) #b1) false) (or  (|Nic400Read2x2#380| state) false))) ; $logic_and$probes.v:977$931_Y
+(define-fun |Nic400Read2x2#424| ((state |Nic400Read2x2_s|)) Bool (and (or  (|Nic400Read2x2#423| state) false) (or  (= ((_ extract 0 0) (|Nic400Read2x2#302| state)) #b1) false))) ; $logic_and$probes.v:977$932_Y
+(define-fun |Nic400Read2x2#425| ((state |Nic400Read2x2_s|)) (_ BitVec 8) (ite (|Nic400Read2x2#424| state) (|Nic400Read2x2#422| state) #b00000000)) ; \retire0
+; yosys-smt2-wire retire0 8
+(define-fun |Nic400Read2x2_n retire0| ((state |Nic400Read2x2_s|)) (_ BitVec 8) (|Nic400Read2x2#425| state))
+(define-fun |Nic400Read2x2#426| ((state |Nic400Read2x2_s|)) (_ BitVec 8) (bvshl #b00000001 (concat #b00000 (|Nic400Read2x2#328| state)))) ; $shl$probes.v:985$950_Y
+(define-fun |Nic400Read2x2#427| ((state |Nic400Read2x2_s|)) Bool (and (or  (= ((_ extract 0 0) (|Nic400Read2x2#338| state)) #b1) false) (or  (|Nic400Read2x2#389| state) false))) ; $logic_and$probes.v:985$948_Y
+(define-fun |Nic400Read2x2#428| ((state |Nic400Read2x2_s|)) Bool (and (or  (|Nic400Read2x2#427| state) false) (or  (= ((_ extract 0 0) (|Nic400Read2x2#335| state)) #b1) false))) ; $logic_and$probes.v:985$949_Y
+(define-fun |Nic400Read2x2#429| ((state |Nic400Read2x2_s|)) (_ BitVec 8) (ite (|Nic400Read2x2#428| state) (|Nic400Read2x2#426| state) #b00000000)) ; \retire1
+; yosys-smt2-wire retire1 8
+(define-fun |Nic400Read2x2_n retire1| ((state |Nic400Read2x2_s|)) (_ BitVec 8) (|Nic400Read2x2#429| state))
 ; yosys-smt2-input rst 1
 ; yosys-smt2-wire rst 1
 ; yosys-smt2-witness {"offset": 0, "path": ["\\rst"], "smtname": "rst", "smtoffset": 0, "type": "input", "width": 1}
@@ -611,168 +765,184 @@
 ; yosys-smt2-input s0_ar_ready 1
 ; yosys-smt2-wire s0_ar_ready 1
 ; yosys-smt2-witness {"offset": 0, "path": ["\\s0_ar_ready"], "smtname": "s0_ar_ready", "smtoffset": 0, "type": "input", "width": 1}
-(define-fun |Nic400Read2x2_n s0_ar_ready| ((state |Nic400Read2x2_s|)) Bool (|Nic400Read2x2#261| state))
-(define-fun |Nic400Read2x2#336| ((state |Nic400Read2x2_s|)) (_ BitVec 32) ((_ extract 166 135) state)) ; \s0_r_data
+(define-fun |Nic400Read2x2_n s0_ar_ready| ((state |Nic400Read2x2_s|)) Bool (= ((_ extract 0 0) (|Nic400Read2x2#264| state)) #b1))
+(define-fun |Nic400Read2x2#430| ((state |Nic400Read2x2_s|)) (_ BitVec 32) ((_ extract 192 161) state)) ; \s0_r_data
 ; yosys-smt2-input s0_r_data 32
 ; yosys-smt2-wire s0_r_data 32
 ; yosys-smt2-witness {"offset": 0, "path": ["\\s0_r_data"], "smtname": "s0_r_data", "smtoffset": 0, "type": "input", "width": 32}
-(define-fun |Nic400Read2x2_n s0_r_data| ((state |Nic400Read2x2_s|)) (_ BitVec 32) (|Nic400Read2x2#336| state))
-(define-fun |Nic400Read2x2#337| ((state |Nic400Read2x2_s|)) (_ BitVec 3) ((_ extract 169 167) state)) ; \s0_r_id [2:0]
+(define-fun |Nic400Read2x2_n s0_r_data| ((state |Nic400Read2x2_s|)) (_ BitVec 32) (|Nic400Read2x2#430| state))
 ; yosys-smt2-input s0_r_id 4
 ; yosys-smt2-wire s0_r_id 4
 ; yosys-smt2-witness {"offset": 0, "path": ["\\s0_r_id"], "smtname": "s0_r_id", "smtoffset": 0, "type": "input", "width": 4}
-(define-fun |Nic400Read2x2_n s0_r_id| ((state |Nic400Read2x2_s|)) (_ BitVec 4) (concat (|Nic400Read2x2#288| state) (|Nic400Read2x2#337| state)))
-(define-fun |Nic400Read2x2#338| ((state |Nic400Read2x2_s|)) Bool (= ((_ extract 170 170) state) #b1)) ; \s0_r_last
+(define-fun |Nic400Read2x2_n s0_r_id| ((state |Nic400Read2x2_s|)) (_ BitVec 4) (concat (|Nic400Read2x2#250| state) (|Nic400Read2x2#271| state)))
 ; yosys-smt2-input s0_r_last 1
 ; yosys-smt2-wire s0_r_last 1
 ; yosys-smt2-witness {"offset": 0, "path": ["\\s0_r_last"], "smtname": "s0_r_last", "smtoffset": 0, "type": "input", "width": 1}
-(define-fun |Nic400Read2x2_n s0_r_last| ((state |Nic400Read2x2_s|)) Bool (|Nic400Read2x2#338| state))
-(define-fun |Nic400Read2x2#339| ((state |Nic400Read2x2_s|)) (_ BitVec 2) ((_ extract 172 171) state)) ; \s0_r_resp
+(define-fun |Nic400Read2x2_n s0_r_last| ((state |Nic400Read2x2_s|)) Bool (= ((_ extract 0 0) (|Nic400Read2x2#294| state)) #b1))
+(define-fun |Nic400Read2x2#431| ((state |Nic400Read2x2_s|)) (_ BitVec 2) ((_ extract 194 193) state)) ; \s0_r_resp
 ; yosys-smt2-input s0_r_resp 2
 ; yosys-smt2-wire s0_r_resp 2
 ; yosys-smt2-witness {"offset": 0, "path": ["\\s0_r_resp"], "smtname": "s0_r_resp", "smtoffset": 0, "type": "input", "width": 2}
-(define-fun |Nic400Read2x2_n s0_r_resp| ((state |Nic400Read2x2_s|)) (_ BitVec 2) (|Nic400Read2x2#339| state))
+(define-fun |Nic400Read2x2_n s0_r_resp| ((state |Nic400Read2x2_s|)) (_ BitVec 2) (|Nic400Read2x2#431| state))
 ; yosys-smt2-input s0_r_valid 1
 ; yosys-smt2-wire s0_r_valid 1
 ; yosys-smt2-witness {"offset": 0, "path": ["\\s0_r_valid"], "smtname": "s0_r_valid", "smtoffset": 0, "type": "input", "width": 1}
-(define-fun |Nic400Read2x2_n s0_r_valid| ((state |Nic400Read2x2_s|)) Bool (|Nic400Read2x2#286| state))
+(define-fun |Nic400Read2x2_n s0_r_valid| ((state |Nic400Read2x2_s|)) Bool (|Nic400Read2x2#249| state))
 ; yosys-smt2-input s1_ar_ready 1
 ; yosys-smt2-wire s1_ar_ready 1
 ; yosys-smt2-witness {"offset": 0, "path": ["\\s1_ar_ready"], "smtname": "s1_ar_ready", "smtoffset": 0, "type": "input", "width": 1}
-(define-fun |Nic400Read2x2_n s1_ar_ready| ((state |Nic400Read2x2_s|)) Bool (|Nic400Read2x2#268| state))
-(define-fun |Nic400Read2x2#340| ((state |Nic400Read2x2_s|)) (_ BitVec 32) ((_ extract 204 173) state)) ; \s1_r_data
+(define-fun |Nic400Read2x2_n s1_ar_ready| ((state |Nic400Read2x2_s|)) Bool (= ((_ extract 0 0) (|Nic400Read2x2#267| state)) #b1))
+(define-fun |Nic400Read2x2#432| ((state |Nic400Read2x2_s|)) (_ BitVec 32) ((_ extract 226 195) state)) ; \s1_r_data
 ; yosys-smt2-input s1_r_data 32
 ; yosys-smt2-wire s1_r_data 32
 ; yosys-smt2-witness {"offset": 0, "path": ["\\s1_r_data"], "smtname": "s1_r_data", "smtoffset": 0, "type": "input", "width": 32}
-(define-fun |Nic400Read2x2_n s1_r_data| ((state |Nic400Read2x2_s|)) (_ BitVec 32) (|Nic400Read2x2#340| state))
-(define-fun |Nic400Read2x2#341| ((state |Nic400Read2x2_s|)) (_ BitVec 3) ((_ extract 207 205) state)) ; \s1_r_id [2:0]
+(define-fun |Nic400Read2x2_n s1_r_data| ((state |Nic400Read2x2_s|)) (_ BitVec 32) (|Nic400Read2x2#432| state))
 ; yosys-smt2-input s1_r_id 4
 ; yosys-smt2-wire s1_r_id 4
 ; yosys-smt2-witness {"offset": 0, "path": ["\\s1_r_id"], "smtname": "s1_r_id", "smtoffset": 0, "type": "input", "width": 4}
-(define-fun |Nic400Read2x2_n s1_r_id| ((state |Nic400Read2x2_s|)) (_ BitVec 4) (concat (|Nic400Read2x2#309| state) (|Nic400Read2x2#341| state)))
-(define-fun |Nic400Read2x2#342| ((state |Nic400Read2x2_s|)) Bool (= ((_ extract 208 208) state) #b1)) ; \s1_r_last
+(define-fun |Nic400Read2x2_n s1_r_id| ((state |Nic400Read2x2_s|)) (_ BitVec 4) (concat (|Nic400Read2x2#275| state) (|Nic400Read2x2#287| state)))
 ; yosys-smt2-input s1_r_last 1
 ; yosys-smt2-wire s1_r_last 1
 ; yosys-smt2-witness {"offset": 0, "path": ["\\s1_r_last"], "smtname": "s1_r_last", "smtoffset": 0, "type": "input", "width": 1}
-(define-fun |Nic400Read2x2_n s1_r_last| ((state |Nic400Read2x2_s|)) Bool (|Nic400Read2x2#342| state))
-(define-fun |Nic400Read2x2#343| ((state |Nic400Read2x2_s|)) (_ BitVec 2) ((_ extract 210 209) state)) ; \s1_r_resp
+(define-fun |Nic400Read2x2_n s1_r_last| ((state |Nic400Read2x2_s|)) Bool (= ((_ extract 0 0) (|Nic400Read2x2#298| state)) #b1))
+(define-fun |Nic400Read2x2#433| ((state |Nic400Read2x2_s|)) (_ BitVec 2) ((_ extract 228 227) state)) ; \s1_r_resp
 ; yosys-smt2-input s1_r_resp 2
 ; yosys-smt2-wire s1_r_resp 2
 ; yosys-smt2-witness {"offset": 0, "path": ["\\s1_r_resp"], "smtname": "s1_r_resp", "smtoffset": 0, "type": "input", "width": 2}
-(define-fun |Nic400Read2x2_n s1_r_resp| ((state |Nic400Read2x2_s|)) (_ BitVec 2) (|Nic400Read2x2#343| state))
+(define-fun |Nic400Read2x2_n s1_r_resp| ((state |Nic400Read2x2_s|)) (_ BitVec 2) (|Nic400Read2x2#433| state))
 ; yosys-smt2-input s1_r_valid 1
 ; yosys-smt2-wire s1_r_valid 1
 ; yosys-smt2-witness {"offset": 0, "path": ["\\s1_r_valid"], "smtname": "s1_r_valid", "smtoffset": 0, "type": "input", "width": 1}
-(define-fun |Nic400Read2x2_n s1_r_valid| ((state |Nic400Read2x2_s|)) Bool (|Nic400Read2x2#307| state))
-(define-fun |Nic400Read2x2#344| ((state |Nic400Read2x2_s|)) Bool (and (or  (|Nic400Read2x2#286| state) false) (or  (= ((_ extract 0 0) (|Nic400Read2x2#289| state)) #b1) false))) ; $flatten\_threads.$logic_and$probes.v:746$787_Y
-(define-fun |Nic400Read2x2#345| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (bvor (|Nic400Read2x2#241| state) (ite (|Nic400Read2x2#344| state) #b1 #b0))) ; $flatten\_threads.$procmux$982_Y
-(define-fun |Nic400Read2x2#346| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (ite (|Nic400Read2x2#291| state) #b0 (|Nic400Read2x2#345| state))) ; $flatten\_threads.$procmux$984_Y
-(define-fun |Nic400Read2x2#347| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (ite (|Nic400Read2x2#344| state) (|Nic400Read2x2#346| state) (|Nic400Read2x2#345| state))) ; $flatten\_threads.$procmux$986_Y
-(define-fun |Nic400Read2x2#348| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (bvor (|Nic400Read2x2#347| state) (|Nic400Read2x2#241| state))) ; $flatten\_threads.$procmux$988_Y
-(define-fun |Nic400Read2x2#349| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (ite (|Nic400Read2x2#291| state) #b0 (|Nic400Read2x2#348| state))) ; $flatten\_threads.$procmux$990_Y
-(define-fun |Nic400Read2x2#350| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (ite (= ((_ extract 0 0) (|Nic400Read2x2#241| state)) #b1) (|Nic400Read2x2#349| state) (|Nic400Read2x2#348| state))) ; $flatten\_threads.$0\_t4_state[0:0]
-(define-fun |Nic400Read2x2#351| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (ite (= ((_ extract 0 0) (|Nic400Read2x2#1| state)) #b1) (|Nic400Read2x2#350| state) #b0)) ; $auto$rtlil.cc:3399:Mux$2512
-(define-fun |Nic400Read2x2#352| ((state |Nic400Read2x2_s|)) Bool (and (or  (|Nic400Read2x2#286| state) false) (or  (= ((_ extract 0 0) (|Nic400Read2x2#288| state)) #b1) false))) ; $flatten\_threads.$logic_and$probes.v:758$793_Y
-(define-fun |Nic400Read2x2#353| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (bvor (|Nic400Read2x2#242| state) (ite (|Nic400Read2x2#352| state) #b1 #b0))) ; $flatten\_threads.$procmux$970_Y
-(define-fun |Nic400Read2x2#354| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (ite (|Nic400Read2x2#300| state) #b0 (|Nic400Read2x2#353| state))) ; $flatten\_threads.$procmux$972_Y
-(define-fun |Nic400Read2x2#355| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (ite (|Nic400Read2x2#352| state) (|Nic400Read2x2#354| state) (|Nic400Read2x2#353| state))) ; $flatten\_threads.$procmux$974_Y
-(define-fun |Nic400Read2x2#356| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (bvor (|Nic400Read2x2#355| state) (|Nic400Read2x2#242| state))) ; $flatten\_threads.$procmux$976_Y
-(define-fun |Nic400Read2x2#357| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (ite (|Nic400Read2x2#300| state) #b0 (|Nic400Read2x2#356| state))) ; $flatten\_threads.$procmux$978_Y
-(define-fun |Nic400Read2x2#358| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (ite (= ((_ extract 0 0) (|Nic400Read2x2#242| state)) #b1) (|Nic400Read2x2#357| state) (|Nic400Read2x2#356| state))) ; $flatten\_threads.$0\_t5_state[0:0]
-(define-fun |Nic400Read2x2#359| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (ite (= ((_ extract 0 0) (|Nic400Read2x2#1| state)) #b1) (|Nic400Read2x2#358| state) #b0)) ; $auto$rtlil.cc:3399:Mux$2528
-(define-fun |Nic400Read2x2#360| ((state |Nic400Read2x2_s|)) Bool (and (or  (|Nic400Read2x2#307| state) false) (or  (= ((_ extract 0 0) (|Nic400Read2x2#310| state)) #b1) false))) ; $flatten\_threads.$logic_and$probes.v:770$799_Y
-(define-fun |Nic400Read2x2#361| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (bvor (|Nic400Read2x2#243| state) (ite (|Nic400Read2x2#360| state) #b1 #b0))) ; $flatten\_threads.$procmux$958_Y
-(define-fun |Nic400Read2x2#362| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (ite (|Nic400Read2x2#291| state) #b0 (|Nic400Read2x2#361| state))) ; $flatten\_threads.$procmux$960_Y
-(define-fun |Nic400Read2x2#363| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (ite (|Nic400Read2x2#360| state) (|Nic400Read2x2#362| state) (|Nic400Read2x2#361| state))) ; $flatten\_threads.$procmux$962_Y
-(define-fun |Nic400Read2x2#364| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (bvor (|Nic400Read2x2#363| state) (|Nic400Read2x2#243| state))) ; $flatten\_threads.$procmux$964_Y
-(define-fun |Nic400Read2x2#365| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (ite (|Nic400Read2x2#291| state) #b0 (|Nic400Read2x2#364| state))) ; $flatten\_threads.$procmux$966_Y
-(define-fun |Nic400Read2x2#366| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (ite (= ((_ extract 0 0) (|Nic400Read2x2#243| state)) #b1) (|Nic400Read2x2#365| state) (|Nic400Read2x2#364| state))) ; $flatten\_threads.$0\_t6_state[0:0]
-(define-fun |Nic400Read2x2#367| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (ite (= ((_ extract 0 0) (|Nic400Read2x2#1| state)) #b1) (|Nic400Read2x2#366| state) #b0)) ; $auto$rtlil.cc:3399:Mux$2524
-(define-fun |Nic400Read2x2#368| ((state |Nic400Read2x2_s|)) Bool (and (or  (|Nic400Read2x2#307| state) false) (or  (= ((_ extract 0 0) (|Nic400Read2x2#309| state)) #b1) false))) ; $flatten\_threads.$logic_and$probes.v:782$805_Y
-(define-fun |Nic400Read2x2#369| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (bvor (|Nic400Read2x2#244| state) (ite (|Nic400Read2x2#368| state) #b1 #b0))) ; $flatten\_threads.$procmux$946_Y
-(define-fun |Nic400Read2x2#370| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (ite (|Nic400Read2x2#300| state) #b0 (|Nic400Read2x2#369| state))) ; $flatten\_threads.$procmux$948_Y
-(define-fun |Nic400Read2x2#371| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (ite (|Nic400Read2x2#368| state) (|Nic400Read2x2#370| state) (|Nic400Read2x2#369| state))) ; $flatten\_threads.$procmux$950_Y
-(define-fun |Nic400Read2x2#372| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (bvor (|Nic400Read2x2#371| state) (|Nic400Read2x2#244| state))) ; $flatten\_threads.$procmux$952_Y
-(define-fun |Nic400Read2x2#373| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (ite (|Nic400Read2x2#300| state) #b0 (|Nic400Read2x2#372| state))) ; $flatten\_threads.$procmux$954_Y
-(define-fun |Nic400Read2x2#374| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (ite (= ((_ extract 0 0) (|Nic400Read2x2#244| state)) #b1) (|Nic400Read2x2#373| state) (|Nic400Read2x2#372| state))) ; $flatten\_threads.$0\_t7_state[0:0]
-(define-fun |Nic400Read2x2#375| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (ite (= ((_ extract 0 0) (|Nic400Read2x2#1| state)) #b1) (|Nic400Read2x2#374| state) #b0)) ; $auto$rtlil.cc:3399:Mux$2526
-(define-fun |Nic400Read2x2#376| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (bvadd (|Nic400Read2x2#184| state) #b001)) ; $flatten\_threads.\_arb_inst_s1_ar_ch.$add$probes.v:108$375_Y
-(define-fun |Nic400Read2x2#377| ((state |Nic400Read2x2_s|)) Bool (= (|Nic400Read2x2#184| state) #b111)) ; $flatten\_threads.\_arb_inst_s1_ar_ch.$eq$probes.v:108$374_Y
-(define-fun |Nic400Read2x2#378| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (ite (|Nic400Read2x2#377| state) #b000 (|Nic400Read2x2#376| state))) ; $flatten\_threads.\_arb_inst_s1_ar_ch.$ternary$probes.v:108$376_Y
-(define-fun |Nic400Read2x2#379| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (ite (= ((_ extract 0 0) (|Nic400Read2x2#185| state)) #b1) (|Nic400Read2x2#378| state) (|Nic400Read2x2#138| state))) ; $flatten\_threads.\_arb_inst_s1_ar_ch.$0\rr_ptr_r[2:0]
-(define-fun |Nic400Read2x2#380| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (ite (= ((_ extract 0 0) (|Nic400Read2x2#1| state)) #b1) (|Nic400Read2x2#379| state) #b000)) ; $auto$rtlil.cc:3399:Mux$2546
-(define-fun |Nic400Read2x2#381| ((state |Nic400Read2x2_s|)) Bool (and (or  (= ((_ extract 3 3) (|Nic400Read2x2#236| state)) #b1) false) (or  (|Nic400Read2x2#268| state) false))) ; $flatten\_threads.$logic_and$probes.v:740$783_Y
-(define-fun |Nic400Read2x2#382| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (bvand (|Nic400Read2x2#126| state) (ite (|Nic400Read2x2#381| state) #b1 #b0))) ; $flatten\_threads.$0\_s1_ar_ch_release_3[0:0]
-(define-fun |Nic400Read2x2#383| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (ite (= ((_ extract 0 0) (|Nic400Read2x2#1| state)) #b1) (|Nic400Read2x2#382| state) #b0)) ; $auto$rtlil.cc:3399:Mux$2534
-(define-fun |Nic400Read2x2#384| ((state |Nic400Read2x2_s|)) Bool (and (or  (= ((_ extract 1 1) (|Nic400Read2x2#236| state)) #b1) false) (or  (|Nic400Read2x2#268| state) false))) ; $flatten\_threads.$logic_and$probes.v:720$771_Y
-(define-fun |Nic400Read2x2#385| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (bvand (|Nic400Read2x2#124| state) (ite (|Nic400Read2x2#384| state) #b1 #b0))) ; $flatten\_threads.$0\_s1_ar_ch_release_1[0:0]
-(define-fun |Nic400Read2x2#386| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (ite (= ((_ extract 0 0) (|Nic400Read2x2#1| state)) #b1) (|Nic400Read2x2#385| state) #b0)) ; $auto$rtlil.cc:3399:Mux$2530
-(define-fun |Nic400Read2x2#387| ((state |Nic400Read2x2_s|)) Bool (and (or  (|Nic400Read2x2#271| state) false) (or  (= ((_ extract 0 0) (|Nic400Read2x2#273| state)) #b1) false))) ; $flatten\_threads.$logic_and$probes.v:736$781_Y
-(define-fun |Nic400Read2x2#388| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (bvor (ite (|Nic400Read2x2#387| state) #b1 #b0) (|Nic400Read2x2#126| state))) ; $flatten\_threads.$procmux$996_Y
-(define-fun |Nic400Read2x2#389| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (ite (|Nic400Read2x2#381| state) #b0 (|Nic400Read2x2#388| state))) ; $flatten\_threads.$procmux$998_Y
-(define-fun |Nic400Read2x2#390| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (ite (= ((_ extract 0 0) (|Nic400Read2x2#126| state)) #b1) (|Nic400Read2x2#389| state) (|Nic400Read2x2#388| state))) ; $flatten\_threads.$0\_t3_state[0:0]
-(define-fun |Nic400Read2x2#391| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (ite (= ((_ extract 0 0) (|Nic400Read2x2#1| state)) #b1) (|Nic400Read2x2#390| state) #b0)) ; $auto$rtlil.cc:3399:Mux$2514
-(define-fun |Nic400Read2x2#392| ((state |Nic400Read2x2_s|)) Bool (and (or  (|Nic400Read2x2#254| state) false) (or  (= ((_ extract 0 0) (|Nic400Read2x2#256| state)) #b1) false))) ; $flatten\_threads.$logic_and$probes.v:716$769_Y
-(define-fun |Nic400Read2x2#393| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (bvor (ite (|Nic400Read2x2#392| state) #b1 #b0) (|Nic400Read2x2#124| state))) ; $flatten\_threads.$procmux$1012_Y
-(define-fun |Nic400Read2x2#394| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (ite (|Nic400Read2x2#384| state) #b0 (|Nic400Read2x2#393| state))) ; $flatten\_threads.$procmux$1014_Y
-(define-fun |Nic400Read2x2#395| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (ite (= ((_ extract 0 0) (|Nic400Read2x2#124| state)) #b1) (|Nic400Read2x2#394| state) (|Nic400Read2x2#393| state))) ; $flatten\_threads.$0\_t1_state[0:0]
-(define-fun |Nic400Read2x2#396| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (ite (= ((_ extract 0 0) (|Nic400Read2x2#1| state)) #b1) (|Nic400Read2x2#395| state) #b0)) ; $auto$rtlil.cc:3399:Mux$2516
-(define-fun |Nic400Read2x2#397| ((state |Nic400Read2x2_s|)) (_ BitVec 1) ((_ extract 0 0) (bvlshr (concat #b0000 (concat (|Nic400Read2x2#132| state) (concat #b0 (concat (|Nic400Read2x2#130| state) #b0)))) (concat #b00000 (|Nic400Read2x2#184| state))))) ; $flatten\_threads.\_arb_inst_s1_ar_ch.$shiftx$probes.v:97$369_Y
-(define-fun |Nic400Read2x2#398| ((state |Nic400Read2x2_s|)) Bool (not (or  (= ((_ extract 0 0) (|Nic400Read2x2#397| state)) #b1) false))) ; $flatten\_threads.\_arb_inst_s1_ar_ch.$logic_not$probes.v:97$370_Y
-(define-fun |Nic400Read2x2#399| ((state |Nic400Read2x2_s|)) Bool (and (or  (= ((_ extract 0 0) (|Nic400Read2x2#185| state)) #b1) false) (or  (|Nic400Read2x2#398| state) false))) ; $flatten\_threads.\_arb_inst_s1_ar_ch.$0\hold_valid_r[0:0]
-(define-fun |Nic400Read2x2#400| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (ite (= ((_ extract 0 0) (|Nic400Read2x2#1| state)) #b1) (ite (|Nic400Read2x2#399| state) #b1 #b0) #b0)) ; $auto$rtlil.cc:3399:Mux$2542
-(define-fun |Nic400Read2x2#401| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (ite (= ((_ extract 0 0) (|Nic400Read2x2#185| state)) #b1) (|Nic400Read2x2#184| state) (|Nic400Read2x2#120| state))) ; $flatten\_threads.\_arb_inst_s1_ar_ch.$0\hold_owner_r[2:0]
-(define-fun |Nic400Read2x2#402| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (ite (= ((_ extract 0 0) (|Nic400Read2x2#1| state)) #b1) (|Nic400Read2x2#401| state) #b000)) ; $auto$rtlil.cc:3399:Mux$2540
-(define-fun |Nic400Read2x2#403| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (bvadd (|Nic400Read2x2#66| state) #b001)) ; $flatten\_threads.\_arb_inst_s0_ar_ch.$add$probes.v:39$52_Y
-(define-fun |Nic400Read2x2#404| ((state |Nic400Read2x2_s|)) Bool (= (|Nic400Read2x2#66| state) #b111)) ; $flatten\_threads.\_arb_inst_s0_ar_ch.$eq$probes.v:39$51_Y
-(define-fun |Nic400Read2x2#405| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (ite (|Nic400Read2x2#404| state) #b000 (|Nic400Read2x2#403| state))) ; $flatten\_threads.\_arb_inst_s0_ar_ch.$ternary$probes.v:39$53_Y
-(define-fun |Nic400Read2x2#406| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (ite (= ((_ extract 0 0) (|Nic400Read2x2#67| state)) #b1) (|Nic400Read2x2#405| state) (|Nic400Read2x2#20| state))) ; $flatten\_threads.\_arb_inst_s0_ar_ch.$0\rr_ptr_r[2:0]
-(define-fun |Nic400Read2x2#407| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (ite (= ((_ extract 0 0) (|Nic400Read2x2#1| state)) #b1) (|Nic400Read2x2#406| state) #b000)) ; $auto$rtlil.cc:3399:Mux$2532
-(define-fun |Nic400Read2x2#408| ((state |Nic400Read2x2_s|)) Bool (and (or  (= ((_ extract 2 2) (|Nic400Read2x2#118| state)) #b1) false) (or  (|Nic400Read2x2#261| state) false))) ; $flatten\_threads.$logic_and$probes.v:730$777_Y
-(define-fun |Nic400Read2x2#409| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (bvand (|Nic400Read2x2#8| state) (ite (|Nic400Read2x2#408| state) #b1 #b0))) ; $flatten\_threads.$0\_s0_ar_ch_release_2[0:0]
-(define-fun |Nic400Read2x2#410| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (ite (= ((_ extract 0 0) (|Nic400Read2x2#1| state)) #b1) (|Nic400Read2x2#409| state) #b0)) ; $auto$rtlil.cc:3399:Mux$2520
-(define-fun |Nic400Read2x2#411| ((state |Nic400Read2x2_s|)) Bool (and (or  (= ((_ extract 0 0) (|Nic400Read2x2#118| state)) #b1) false) (or  (|Nic400Read2x2#261| state) false))) ; $flatten\_threads.$logic_and$probes.v:710$765_Y
-(define-fun |Nic400Read2x2#412| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (bvand (|Nic400Read2x2#6| state) (ite (|Nic400Read2x2#411| state) #b1 #b0))) ; $flatten\_threads.$0\_s0_ar_ch_release_0[0:0]
-(define-fun |Nic400Read2x2#413| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (ite (= ((_ extract 0 0) (|Nic400Read2x2#1| state)) #b1) (|Nic400Read2x2#412| state) #b0)) ; $auto$rtlil.cc:3399:Mux$2518
-(define-fun |Nic400Read2x2#414| ((state |Nic400Read2x2_s|)) Bool (and (or  (|Nic400Read2x2#271| state) false) (or  (= ((_ extract 0 0) (|Nic400Read2x2#274| state)) #b1) false))) ; $flatten\_threads.$logic_and$probes.v:726$775_Y
-(define-fun |Nic400Read2x2#415| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (bvor (ite (|Nic400Read2x2#414| state) #b1 #b0) (|Nic400Read2x2#8| state))) ; $flatten\_threads.$procmux$1004_Y
-(define-fun |Nic400Read2x2#416| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (ite (|Nic400Read2x2#408| state) #b0 (|Nic400Read2x2#415| state))) ; $flatten\_threads.$procmux$1006_Y
-(define-fun |Nic400Read2x2#417| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (ite (= ((_ extract 0 0) (|Nic400Read2x2#8| state)) #b1) (|Nic400Read2x2#416| state) (|Nic400Read2x2#415| state))) ; $flatten\_threads.$0\_t2_state[0:0]
-(define-fun |Nic400Read2x2#418| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (ite (= ((_ extract 0 0) (|Nic400Read2x2#1| state)) #b1) (|Nic400Read2x2#417| state) #b0)) ; $auto$rtlil.cc:3399:Mux$2522
-(define-fun |Nic400Read2x2#419| ((state |Nic400Read2x2_s|)) Bool (and (or  (|Nic400Read2x2#254| state) false) (or  (= ((_ extract 0 0) (|Nic400Read2x2#257| state)) #b1) false))) ; $flatten\_threads.$logic_and$probes.v:706$763_Y
-(define-fun |Nic400Read2x2#420| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (bvor (ite (|Nic400Read2x2#419| state) #b1 #b0) (|Nic400Read2x2#6| state))) ; $flatten\_threads.$procmux$1020_Y
-(define-fun |Nic400Read2x2#421| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (ite (|Nic400Read2x2#411| state) #b0 (|Nic400Read2x2#420| state))) ; $flatten\_threads.$procmux$1022_Y
-(define-fun |Nic400Read2x2#422| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (ite (= ((_ extract 0 0) (|Nic400Read2x2#6| state)) #b1) (|Nic400Read2x2#421| state) (|Nic400Read2x2#420| state))) ; $flatten\_threads.$0\_t0_state[0:0]
-(define-fun |Nic400Read2x2#423| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (ite (= ((_ extract 0 0) (|Nic400Read2x2#1| state)) #b1) (|Nic400Read2x2#422| state) #b0)) ; $auto$rtlil.cc:3399:Mux$2538
-(define-fun |Nic400Read2x2#424| ((state |Nic400Read2x2_s|)) (_ BitVec 1) ((_ extract 0 0) (bvlshr (concat #b00000 (concat (|Nic400Read2x2#14| state) (concat #b0 (|Nic400Read2x2#12| state)))) (concat #b00000 (|Nic400Read2x2#66| state))))) ; $flatten\_threads.\_arb_inst_s0_ar_ch.$shiftx$probes.v:28$46_Y
-(define-fun |Nic400Read2x2#425| ((state |Nic400Read2x2_s|)) Bool (not (or  (= ((_ extract 0 0) (|Nic400Read2x2#424| state)) #b1) false))) ; $flatten\_threads.\_arb_inst_s0_ar_ch.$logic_not$probes.v:28$47_Y
-(define-fun |Nic400Read2x2#426| ((state |Nic400Read2x2_s|)) Bool (and (or  (= ((_ extract 0 0) (|Nic400Read2x2#67| state)) #b1) false) (or  (|Nic400Read2x2#425| state) false))) ; $flatten\_threads.\_arb_inst_s0_ar_ch.$0\hold_valid_r[0:0]
-(define-fun |Nic400Read2x2#427| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (ite (= ((_ extract 0 0) (|Nic400Read2x2#1| state)) #b1) (ite (|Nic400Read2x2#426| state) #b1 #b0) #b0)) ; $auto$rtlil.cc:3399:Mux$2536
-(define-fun |Nic400Read2x2#428| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (ite (= ((_ extract 0 0) (|Nic400Read2x2#67| state)) #b1) (|Nic400Read2x2#66| state) (|Nic400Read2x2#2| state))) ; $flatten\_threads.\_arb_inst_s0_ar_ch.$0\hold_owner_r[2:0]
-(define-fun |Nic400Read2x2#429| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (ite (= ((_ extract 0 0) (|Nic400Read2x2#1| state)) #b1) (|Nic400Read2x2#428| state) #b000)) ; $auto$rtlil.cc:3399:Mux$2544
+(define-fun |Nic400Read2x2_n s1_r_valid| ((state |Nic400Read2x2_s|)) Bool (|Nic400Read2x2#274| state))
+(define-fun |Nic400Read2x2#434| ((state |Nic400Read2x2_s|)) Bool (and (or  (|Nic400Read2x2#252| state) false) (or  (|Nic400Read2x2#282| state) false))) ; $flatten\_threads.$logic_and$probes.v:754$787_Y
+(define-fun |Nic400Read2x2#435| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (bvor (|Nic400Read2x2#245| state) (ite (|Nic400Read2x2#434| state) #b1 #b0))) ; $flatten\_threads.$procmux$1022_Y
+(define-fun |Nic400Read2x2#436| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (ite (|Nic400Read2x2#380| state) #b0 (|Nic400Read2x2#435| state))) ; $flatten\_threads.$procmux$1024_Y
+(define-fun |Nic400Read2x2#437| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (ite (|Nic400Read2x2#434| state) (|Nic400Read2x2#436| state) (|Nic400Read2x2#435| state))) ; $flatten\_threads.$procmux$1026_Y
+(define-fun |Nic400Read2x2#438| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (bvor (|Nic400Read2x2#437| state) (|Nic400Read2x2#245| state))) ; $flatten\_threads.$procmux$1028_Y
+(define-fun |Nic400Read2x2#439| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (ite (|Nic400Read2x2#380| state) #b0 (|Nic400Read2x2#438| state))) ; $flatten\_threads.$procmux$1030_Y
+(define-fun |Nic400Read2x2#440| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (ite (= ((_ extract 0 0) (|Nic400Read2x2#245| state)) #b1) (|Nic400Read2x2#439| state) (|Nic400Read2x2#438| state))) ; $flatten\_threads.$0\_t4_state[0:0]
+(define-fun |Nic400Read2x2#441| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (ite (= ((_ extract 0 0) (|Nic400Read2x2#1| state)) #b1) (|Nic400Read2x2#440| state) #b0)) ; $auto$rtlil.cc:3399:Mux$2579
+(define-fun |Nic400Read2x2#442| ((state |Nic400Read2x2_s|)) Bool (and (or  (|Nic400Read2x2#253| state) false) (or  (|Nic400Read2x2#318| state) false))) ; $flatten\_threads.$logic_and$probes.v:766$793_Y
+(define-fun |Nic400Read2x2#443| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (bvor (|Nic400Read2x2#246| state) (ite (|Nic400Read2x2#442| state) #b1 #b0))) ; $flatten\_threads.$procmux$1010_Y
+(define-fun |Nic400Read2x2#444| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (ite (|Nic400Read2x2#389| state) #b0 (|Nic400Read2x2#443| state))) ; $flatten\_threads.$procmux$1012_Y
+(define-fun |Nic400Read2x2#445| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (ite (|Nic400Read2x2#442| state) (|Nic400Read2x2#444| state) (|Nic400Read2x2#443| state))) ; $flatten\_threads.$procmux$1014_Y
+(define-fun |Nic400Read2x2#446| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (bvor (|Nic400Read2x2#445| state) (|Nic400Read2x2#246| state))) ; $flatten\_threads.$procmux$1016_Y
+(define-fun |Nic400Read2x2#447| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (ite (|Nic400Read2x2#389| state) #b0 (|Nic400Read2x2#446| state))) ; $flatten\_threads.$procmux$1018_Y
+(define-fun |Nic400Read2x2#448| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (ite (= ((_ extract 0 0) (|Nic400Read2x2#246| state)) #b1) (|Nic400Read2x2#447| state) (|Nic400Read2x2#446| state))) ; $flatten\_threads.$0\_t5_state[0:0]
+(define-fun |Nic400Read2x2#449| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (ite (= ((_ extract 0 0) (|Nic400Read2x2#1| state)) #b1) (|Nic400Read2x2#448| state) #b0)) ; $auto$rtlil.cc:3399:Mux$2611
+(define-fun |Nic400Read2x2#450| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (bvor (|Nic400Read2x2#247| state) (ite (|Nic400Read2x2#281| state) #b1 #b0))) ; $flatten\_threads.$procmux$998_Y
+(define-fun |Nic400Read2x2#451| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (ite (|Nic400Read2x2#380| state) #b0 (|Nic400Read2x2#450| state))) ; $flatten\_threads.$procmux$1000_Y
+(define-fun |Nic400Read2x2#452| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (ite (|Nic400Read2x2#281| state) (|Nic400Read2x2#451| state) (|Nic400Read2x2#450| state))) ; $flatten\_threads.$procmux$1002_Y
+(define-fun |Nic400Read2x2#453| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (bvor (|Nic400Read2x2#452| state) (|Nic400Read2x2#247| state))) ; $flatten\_threads.$procmux$1004_Y
+(define-fun |Nic400Read2x2#454| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (ite (|Nic400Read2x2#380| state) #b0 (|Nic400Read2x2#453| state))) ; $flatten\_threads.$procmux$1006_Y
+(define-fun |Nic400Read2x2#455| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (ite (= ((_ extract 0 0) (|Nic400Read2x2#247| state)) #b1) (|Nic400Read2x2#454| state) (|Nic400Read2x2#453| state))) ; $flatten\_threads.$0\_t6_state[0:0]
+(define-fun |Nic400Read2x2#456| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (ite (= ((_ extract 0 0) (|Nic400Read2x2#1| state)) #b1) (|Nic400Read2x2#455| state) #b0)) ; $auto$rtlil.cc:3399:Mux$2607
+(define-fun |Nic400Read2x2#457| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (bvor (|Nic400Read2x2#248| state) (ite (|Nic400Read2x2#317| state) #b1 #b0))) ; $flatten\_threads.$procmux$986_Y
+(define-fun |Nic400Read2x2#458| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (ite (|Nic400Read2x2#389| state) #b0 (|Nic400Read2x2#457| state))) ; $flatten\_threads.$procmux$988_Y
+(define-fun |Nic400Read2x2#459| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (ite (|Nic400Read2x2#317| state) (|Nic400Read2x2#458| state) (|Nic400Read2x2#457| state))) ; $flatten\_threads.$procmux$990_Y
+(define-fun |Nic400Read2x2#460| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (bvor (|Nic400Read2x2#459| state) (|Nic400Read2x2#248| state))) ; $flatten\_threads.$procmux$992_Y
+(define-fun |Nic400Read2x2#461| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (ite (|Nic400Read2x2#389| state) #b0 (|Nic400Read2x2#460| state))) ; $flatten\_threads.$procmux$994_Y
+(define-fun |Nic400Read2x2#462| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (ite (= ((_ extract 0 0) (|Nic400Read2x2#248| state)) #b1) (|Nic400Read2x2#461| state) (|Nic400Read2x2#460| state))) ; $flatten\_threads.$0\_t7_state[0:0]
+(define-fun |Nic400Read2x2#463| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (ite (= ((_ extract 0 0) (|Nic400Read2x2#1| state)) #b1) (|Nic400Read2x2#462| state) #b0)) ; $auto$rtlil.cc:3399:Mux$2605
+(define-fun |Nic400Read2x2#464| ((state |Nic400Read2x2_s|)) (_ BitVec 8) (bvnot (|Nic400Read2x2#429| state))) ; $not$probes.v:1002$961_Y
+(define-fun |Nic400Read2x2#465| ((state |Nic400Read2x2_s|)) (_ BitVec 8) (bvand (|Nic400Read2x2#259| state) (|Nic400Read2x2#464| state))) ; $and$probes.v:1002$962_Y
+(define-fun |Nic400Read2x2#466| ((state |Nic400Read2x2_s|)) (_ BitVec 8) (bvor (|Nic400Read2x2#465| state) (|Nic400Read2x2#411| state))) ; $0\busy1[7:0]
+(define-fun |Nic400Read2x2#467| ((state |Nic400Read2x2_s|)) (_ BitVec 8) (ite (= ((_ extract 0 0) (|Nic400Read2x2#1| state)) #b1) (|Nic400Read2x2#466| state) #b00000000)) ; $auto$rtlil.cc:3399:Mux$2619
+(define-fun |Nic400Read2x2#468| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (ite (|Nic400Read2x2#389| state) (ite (|Nic400Read2x2#318| state) #b1 #b0) (ite (|Nic400Read2x2#317| state) #b1 #b0))) ; $ternary$probes.v:1004$965_Y
+(define-fun |Nic400Read2x2#469| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (ite (= ((_ extract 0 0) (|Nic400Read2x2#338| state)) #b1) (|Nic400Read2x2#468| state) (|Nic400Read2x2#314| state))) ; $0\prefer1_m1[0:0]
+(define-fun |Nic400Read2x2#470| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (ite (= ((_ extract 0 0) (|Nic400Read2x2#1| state)) #b1) (|Nic400Read2x2#469| state) #b0)) ; $auto$rtlil.cc:3399:Mux$2621
+(define-fun |Nic400Read2x2#471| ((state |Nic400Read2x2_s|)) (_ BitVec 8) (bvnot (|Nic400Read2x2#425| state))) ; $not$probes.v:992$954_Y
+(define-fun |Nic400Read2x2#472| ((state |Nic400Read2x2_s|)) (_ BitVec 8) (bvand (|Nic400Read2x2#254| state) (|Nic400Read2x2#471| state))) ; $and$probes.v:992$955_Y
+(define-fun |Nic400Read2x2#473| ((state |Nic400Read2x2_s|)) (_ BitVec 8) (bvor (|Nic400Read2x2#472| state) (|Nic400Read2x2#409| state))) ; $0\busy0[7:0]
+(define-fun |Nic400Read2x2#474| ((state |Nic400Read2x2_s|)) (_ BitVec 8) (ite (= ((_ extract 0 0) (|Nic400Read2x2#1| state)) #b1) (|Nic400Read2x2#473| state) #b00000000)) ; $auto$rtlil.cc:3399:Mux$2617
+(define-fun |Nic400Read2x2#475| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (ite (|Nic400Read2x2#380| state) (ite (|Nic400Read2x2#282| state) #b1 #b0) (ite (|Nic400Read2x2#281| state) #b1 #b0))) ; $ternary$probes.v:994$958_Y
+(define-fun |Nic400Read2x2#476| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (ite (= ((_ extract 0 0) (|Nic400Read2x2#305| state)) #b1) (|Nic400Read2x2#475| state) (|Nic400Read2x2#278| state))) ; $0\prefer1_m0[0:0]
+(define-fun |Nic400Read2x2#477| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (ite (= ((_ extract 0 0) (|Nic400Read2x2#1| state)) #b1) (|Nic400Read2x2#476| state) #b0)) ; $auto$rtlil.cc:3399:Mux$2615
+(define-fun |Nic400Read2x2#478| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (bvadd (|Nic400Read2x2#184| state) #b001)) ; $flatten\_threads.\_arb_inst_s1_ar_ch.$add$probes.v:108$375_Y
+(define-fun |Nic400Read2x2#479| ((state |Nic400Read2x2_s|)) Bool (= (|Nic400Read2x2#184| state) #b111)) ; $flatten\_threads.\_arb_inst_s1_ar_ch.$eq$probes.v:108$374_Y
+(define-fun |Nic400Read2x2#480| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (ite (|Nic400Read2x2#479| state) #b000 (|Nic400Read2x2#478| state))) ; $flatten\_threads.\_arb_inst_s1_ar_ch.$ternary$probes.v:108$376_Y
+(define-fun |Nic400Read2x2#481| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (ite (= ((_ extract 0 0) (|Nic400Read2x2#185| state)) #b1) (|Nic400Read2x2#480| state) (|Nic400Read2x2#138| state))) ; $flatten\_threads.\_arb_inst_s1_ar_ch.$0\rr_ptr_r[2:0]
+(define-fun |Nic400Read2x2#482| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (ite (= ((_ extract 0 0) (|Nic400Read2x2#1| state)) #b1) (|Nic400Read2x2#481| state) #b000)) ; $auto$rtlil.cc:3399:Mux$2597
+(define-fun |Nic400Read2x2#483| ((state |Nic400Read2x2_s|)) Bool (and (or  (= ((_ extract 3 3) (|Nic400Read2x2#236| state)) #b1) false) (or  (= ((_ extract 0 0) (|Nic400Read2x2#267| state)) #b1) false))) ; $flatten\_threads.$logic_and$probes.v:748$783_Y
+(define-fun |Nic400Read2x2#484| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (bvand (|Nic400Read2x2#126| state) (ite (|Nic400Read2x2#483| state) #b1 #b0))) ; $flatten\_threads.$0\_s1_ar_ch_release_3[0:0]
+(define-fun |Nic400Read2x2#485| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (ite (= ((_ extract 0 0) (|Nic400Read2x2#1| state)) #b1) (|Nic400Read2x2#484| state) #b0)) ; $auto$rtlil.cc:3399:Mux$2591
+(define-fun |Nic400Read2x2#486| ((state |Nic400Read2x2_s|)) Bool (and (or  (= ((_ extract 1 1) (|Nic400Read2x2#236| state)) #b1) false) (or  (= ((_ extract 0 0) (|Nic400Read2x2#267| state)) #b1) false))) ; $flatten\_threads.$logic_and$probes.v:728$769_Y
+(define-fun |Nic400Read2x2#487| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (bvand (|Nic400Read2x2#124| state) (ite (|Nic400Read2x2#486| state) #b1 #b0))) ; $flatten\_threads.$0\_s1_ar_ch_release_1[0:0]
+(define-fun |Nic400Read2x2#488| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (ite (= ((_ extract 0 0) (|Nic400Read2x2#1| state)) #b1) (|Nic400Read2x2#487| state) #b0)) ; $auto$rtlil.cc:3399:Mux$2595
+(define-fun |Nic400Read2x2#489| ((state |Nic400Read2x2_s|)) Bool (and (or  (|Nic400Read2x2#361| state) false) (or  (= ((_ extract 0 0) (|Nic400Read2x2#363| state)) #b1) false))) ; $flatten\_threads.$logic_and$probes.v:744$780_Y
+(define-fun |Nic400Read2x2#490| ((state |Nic400Read2x2_s|)) Bool (and (or  (|Nic400Read2x2#489| state) false) (or  (|Nic400Read2x2#263| state) false))) ; $flatten\_threads.$logic_and$probes.v:744$781_Y
+(define-fun |Nic400Read2x2#491| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (bvor (ite (|Nic400Read2x2#490| state) #b1 #b0) (|Nic400Read2x2#126| state))) ; $flatten\_threads.$procmux$1036_Y
+(define-fun |Nic400Read2x2#492| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (ite (|Nic400Read2x2#483| state) #b0 (|Nic400Read2x2#491| state))) ; $flatten\_threads.$procmux$1038_Y
+(define-fun |Nic400Read2x2#493| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (ite (= ((_ extract 0 0) (|Nic400Read2x2#126| state)) #b1) (|Nic400Read2x2#492| state) (|Nic400Read2x2#491| state))) ; $flatten\_threads.$0\_t3_state[0:0]
+(define-fun |Nic400Read2x2#494| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (ite (= ((_ extract 0 0) (|Nic400Read2x2#1| state)) #b1) (|Nic400Read2x2#493| state) #b0)) ; $auto$rtlil.cc:3399:Mux$2581
+(define-fun |Nic400Read2x2#495| ((state |Nic400Read2x2_s|)) Bool (and (or  (|Nic400Read2x2#344| state) false) (or  (= ((_ extract 0 0) (|Nic400Read2x2#346| state)) #b1) false))) ; $flatten\_threads.$logic_and$probes.v:724$766_Y
+(define-fun |Nic400Read2x2#496| ((state |Nic400Read2x2_s|)) Bool (and (or  (|Nic400Read2x2#495| state) false) (or  (|Nic400Read2x2#258| state) false))) ; $flatten\_threads.$logic_and$probes.v:724$767_Y
+(define-fun |Nic400Read2x2#497| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (bvor (ite (|Nic400Read2x2#496| state) #b1 #b0) (|Nic400Read2x2#124| state))) ; $flatten\_threads.$procmux$1052_Y
+(define-fun |Nic400Read2x2#498| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (ite (|Nic400Read2x2#486| state) #b0 (|Nic400Read2x2#497| state))) ; $flatten\_threads.$procmux$1054_Y
+(define-fun |Nic400Read2x2#499| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (ite (= ((_ extract 0 0) (|Nic400Read2x2#124| state)) #b1) (|Nic400Read2x2#498| state) (|Nic400Read2x2#497| state))) ; $flatten\_threads.$0\_t1_state[0:0]
+(define-fun |Nic400Read2x2#500| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (ite (= ((_ extract 0 0) (|Nic400Read2x2#1| state)) #b1) (|Nic400Read2x2#499| state) #b0)) ; $auto$rtlil.cc:3399:Mux$2585
+(define-fun |Nic400Read2x2#501| ((state |Nic400Read2x2_s|)) (_ BitVec 1) ((_ extract 0 0) (bvlshr (concat #b0000 (concat (|Nic400Read2x2#132| state) (concat #b0 (concat (|Nic400Read2x2#130| state) #b0)))) (concat #b00000 (|Nic400Read2x2#184| state))))) ; $flatten\_threads.\_arb_inst_s1_ar_ch.$shiftx$probes.v:97$369_Y
+(define-fun |Nic400Read2x2#502| ((state |Nic400Read2x2_s|)) Bool (not (or  (= ((_ extract 0 0) (|Nic400Read2x2#501| state)) #b1) false))) ; $flatten\_threads.\_arb_inst_s1_ar_ch.$logic_not$probes.v:97$370_Y
+(define-fun |Nic400Read2x2#503| ((state |Nic400Read2x2_s|)) Bool (and (or  (= ((_ extract 0 0) (|Nic400Read2x2#185| state)) #b1) false) (or  (|Nic400Read2x2#502| state) false))) ; $flatten\_threads.\_arb_inst_s1_ar_ch.$0\hold_valid_r[0:0]
+(define-fun |Nic400Read2x2#504| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (ite (= ((_ extract 0 0) (|Nic400Read2x2#1| state)) #b1) (ite (|Nic400Read2x2#503| state) #b1 #b0) #b0)) ; $auto$rtlil.cc:3399:Mux$2593
+(define-fun |Nic400Read2x2#505| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (ite (= ((_ extract 0 0) (|Nic400Read2x2#185| state)) #b1) (|Nic400Read2x2#184| state) (|Nic400Read2x2#120| state))) ; $flatten\_threads.\_arb_inst_s1_ar_ch.$0\hold_owner_r[2:0]
+(define-fun |Nic400Read2x2#506| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (ite (= ((_ extract 0 0) (|Nic400Read2x2#1| state)) #b1) (|Nic400Read2x2#505| state) #b000)) ; $auto$rtlil.cc:3399:Mux$2589
+(define-fun |Nic400Read2x2#507| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (bvadd (|Nic400Read2x2#66| state) #b001)) ; $flatten\_threads.\_arb_inst_s0_ar_ch.$add$probes.v:39$52_Y
+(define-fun |Nic400Read2x2#508| ((state |Nic400Read2x2_s|)) Bool (= (|Nic400Read2x2#66| state) #b111)) ; $flatten\_threads.\_arb_inst_s0_ar_ch.$eq$probes.v:39$51_Y
+(define-fun |Nic400Read2x2#509| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (ite (|Nic400Read2x2#508| state) #b000 (|Nic400Read2x2#507| state))) ; $flatten\_threads.\_arb_inst_s0_ar_ch.$ternary$probes.v:39$53_Y
+(define-fun |Nic400Read2x2#510| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (ite (= ((_ extract 0 0) (|Nic400Read2x2#67| state)) #b1) (|Nic400Read2x2#509| state) (|Nic400Read2x2#20| state))) ; $flatten\_threads.\_arb_inst_s0_ar_ch.$0\rr_ptr_r[2:0]
+(define-fun |Nic400Read2x2#511| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (ite (= ((_ extract 0 0) (|Nic400Read2x2#1| state)) #b1) (|Nic400Read2x2#510| state) #b000)) ; $auto$rtlil.cc:3399:Mux$2603
+(define-fun |Nic400Read2x2#512| ((state |Nic400Read2x2_s|)) Bool (and (or  (= ((_ extract 2 2) (|Nic400Read2x2#118| state)) #b1) false) (or  (= ((_ extract 0 0) (|Nic400Read2x2#264| state)) #b1) false))) ; $flatten\_threads.$logic_and$probes.v:738$776_Y
+(define-fun |Nic400Read2x2#513| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (bvand (|Nic400Read2x2#8| state) (ite (|Nic400Read2x2#512| state) #b1 #b0))) ; $flatten\_threads.$0\_s0_ar_ch_release_2[0:0]
+(define-fun |Nic400Read2x2#514| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (ite (= ((_ extract 0 0) (|Nic400Read2x2#1| state)) #b1) (|Nic400Read2x2#513| state) #b0)) ; $auto$rtlil.cc:3399:Mux$2609
+(define-fun |Nic400Read2x2#515| ((state |Nic400Read2x2_s|)) Bool (and (or  (= ((_ extract 0 0) (|Nic400Read2x2#118| state)) #b1) false) (or  (= ((_ extract 0 0) (|Nic400Read2x2#264| state)) #b1) false))) ; $flatten\_threads.$logic_and$probes.v:718$762_Y
+(define-fun |Nic400Read2x2#516| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (bvand (|Nic400Read2x2#6| state) (ite (|Nic400Read2x2#515| state) #b1 #b0))) ; $flatten\_threads.$0\_s0_ar_ch_release_0[0:0]
+(define-fun |Nic400Read2x2#517| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (ite (= ((_ extract 0 0) (|Nic400Read2x2#1| state)) #b1) (|Nic400Read2x2#516| state) #b0)) ; $auto$rtlil.cc:3399:Mux$2613
+(define-fun |Nic400Read2x2#518| ((state |Nic400Read2x2_s|)) Bool (and (or  (|Nic400Read2x2#361| state) false) (or  (= ((_ extract 0 0) (|Nic400Read2x2#364| state)) #b1) false))) ; $flatten\_threads.$logic_and$probes.v:734$773_Y
+(define-fun |Nic400Read2x2#519| ((state |Nic400Read2x2_s|)) Bool (and (or  (|Nic400Read2x2#518| state) false) (or  (|Nic400Read2x2#263| state) false))) ; $flatten\_threads.$logic_and$probes.v:734$774_Y
+(define-fun |Nic400Read2x2#520| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (bvor (ite (|Nic400Read2x2#519| state) #b1 #b0) (|Nic400Read2x2#8| state))) ; $flatten\_threads.$procmux$1044_Y
+(define-fun |Nic400Read2x2#521| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (ite (|Nic400Read2x2#512| state) #b0 (|Nic400Read2x2#520| state))) ; $flatten\_threads.$procmux$1046_Y
+(define-fun |Nic400Read2x2#522| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (ite (= ((_ extract 0 0) (|Nic400Read2x2#8| state)) #b1) (|Nic400Read2x2#521| state) (|Nic400Read2x2#520| state))) ; $flatten\_threads.$0\_t2_state[0:0]
+(define-fun |Nic400Read2x2#523| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (ite (= ((_ extract 0 0) (|Nic400Read2x2#1| state)) #b1) (|Nic400Read2x2#522| state) #b0)) ; $auto$rtlil.cc:3399:Mux$2583
+(define-fun |Nic400Read2x2#524| ((state |Nic400Read2x2_s|)) Bool (and (or  (|Nic400Read2x2#344| state) false) (or  (= ((_ extract 0 0) (|Nic400Read2x2#347| state)) #b1) false))) ; $flatten\_threads.$logic_and$probes.v:714$759_Y
+(define-fun |Nic400Read2x2#525| ((state |Nic400Read2x2_s|)) Bool (and (or  (|Nic400Read2x2#524| state) false) (or  (|Nic400Read2x2#258| state) false))) ; $flatten\_threads.$logic_and$probes.v:714$760_Y
+(define-fun |Nic400Read2x2#526| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (bvor (ite (|Nic400Read2x2#525| state) #b1 #b0) (|Nic400Read2x2#6| state))) ; $flatten\_threads.$procmux$1060_Y
+(define-fun |Nic400Read2x2#527| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (ite (|Nic400Read2x2#515| state) #b0 (|Nic400Read2x2#526| state))) ; $flatten\_threads.$procmux$1062_Y
+(define-fun |Nic400Read2x2#528| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (ite (= ((_ extract 0 0) (|Nic400Read2x2#6| state)) #b1) (|Nic400Read2x2#527| state) (|Nic400Read2x2#526| state))) ; $flatten\_threads.$0\_t0_state[0:0]
+(define-fun |Nic400Read2x2#529| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (ite (= ((_ extract 0 0) (|Nic400Read2x2#1| state)) #b1) (|Nic400Read2x2#528| state) #b0)) ; $auto$rtlil.cc:3399:Mux$2587
+(define-fun |Nic400Read2x2#530| ((state |Nic400Read2x2_s|)) (_ BitVec 1) ((_ extract 0 0) (bvlshr (concat #b00000 (concat (|Nic400Read2x2#14| state) (concat #b0 (|Nic400Read2x2#12| state)))) (concat #b00000 (|Nic400Read2x2#66| state))))) ; $flatten\_threads.\_arb_inst_s0_ar_ch.$shiftx$probes.v:28$46_Y
+(define-fun |Nic400Read2x2#531| ((state |Nic400Read2x2_s|)) Bool (not (or  (= ((_ extract 0 0) (|Nic400Read2x2#530| state)) #b1) false))) ; $flatten\_threads.\_arb_inst_s0_ar_ch.$logic_not$probes.v:28$47_Y
+(define-fun |Nic400Read2x2#532| ((state |Nic400Read2x2_s|)) Bool (and (or  (= ((_ extract 0 0) (|Nic400Read2x2#67| state)) #b1) false) (or  (|Nic400Read2x2#531| state) false))) ; $flatten\_threads.\_arb_inst_s0_ar_ch.$0\hold_valid_r[0:0]
+(define-fun |Nic400Read2x2#533| ((state |Nic400Read2x2_s|)) (_ BitVec 1) (ite (= ((_ extract 0 0) (|Nic400Read2x2#1| state)) #b1) (ite (|Nic400Read2x2#532| state) #b1 #b0) #b0)) ; $auto$rtlil.cc:3399:Mux$2601
+(define-fun |Nic400Read2x2#534| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (ite (= ((_ extract 0 0) (|Nic400Read2x2#67| state)) #b1) (|Nic400Read2x2#66| state) (|Nic400Read2x2#2| state))) ; $flatten\_threads.\_arb_inst_s0_ar_ch.$0\hold_owner_r[2:0]
+(define-fun |Nic400Read2x2#535| ((state |Nic400Read2x2_s|)) (_ BitVec 3) (ite (= ((_ extract 0 0) (|Nic400Read2x2#1| state)) #b1) (|Nic400Read2x2#534| state) #b000)) ; $auto$rtlil.cc:3399:Mux$2599
 (define-fun |Nic400Read2x2_a| ((state |Nic400Read2x2_s|)) Bool true)
 (define-fun |Nic400Read2x2_u| ((state |Nic400Read2x2_s|)) Bool true)
 (define-fun |Nic400Read2x2_i| ((state |Nic400Read2x2_s|)) Bool true)
 (define-fun |Nic400Read2x2_h| ((state |Nic400Read2x2_s|)) Bool true)
 (define-fun |Nic400Read2x2_t| ((state |Nic400Read2x2_s|) (next_state |Nic400Read2x2_s|)) Bool (and
-  (= (|Nic400Read2x2#351| state) (|Nic400Read2x2#240| next_state)) ; $flatten/_threads.$procdff$2140 $auto$async2sync.cc:253:execute$2331
-  (= (|Nic400Read2x2#359| state) (|Nic400Read2x2#239| next_state)) ; $flatten/_threads.$procdff$2145 $auto$async2sync.cc:253:execute$2333
-  (= (|Nic400Read2x2#367| state) (|Nic400Read2x2#238| next_state)) ; $flatten/_threads.$procdff$2150 $auto$async2sync.cc:253:execute$2335
-  (= (|Nic400Read2x2#375| state) (|Nic400Read2x2#237| next_state)) ; $flatten/_threads.$procdff$2155 $auto$async2sync.cc:253:execute$2337
-  (= (|Nic400Read2x2#380| state) (|Nic400Read2x2#137| next_state)) ; $flatten/_threads./_arb_inst_s1_ar_ch.$procdff$2160 $auto$async2sync.cc:253:execute$2345
-  (= (|Nic400Read2x2#383| state) (|Nic400Read2x2#131| next_state)) ; $flatten/_threads.$procdff$2095 $auto$async2sync.cc:253:execute$2313
-  (= (|Nic400Read2x2#386| state) (|Nic400Read2x2#129| next_state)) ; $flatten/_threads.$procdff$2085 $auto$async2sync.cc:253:execute$2309
-  (= (|Nic400Read2x2#391| state) (|Nic400Read2x2#125| next_state)) ; $flatten/_threads.$procdff$2135 $auto$async2sync.cc:253:execute$2329
-  (= (|Nic400Read2x2#396| state) (|Nic400Read2x2#123| next_state)) ; $flatten/_threads.$procdff$2125 $auto$async2sync.cc:253:execute$2325
-  (= (|Nic400Read2x2#400| state) (|Nic400Read2x2#121| next_state)) ; $flatten/_threads./_arb_inst_s1_ar_ch.$procdff$2165 $auto$async2sync.cc:253:execute$2347
-  (= (|Nic400Read2x2#402| state) (|Nic400Read2x2#119| next_state)) ; $flatten/_threads./_arb_inst_s1_ar_ch.$procdff$2170 $auto$async2sync.cc:253:execute$2349
-  (= (|Nic400Read2x2#407| state) (|Nic400Read2x2#19| next_state)) ; $flatten/_threads./_arb_inst_s0_ar_ch.$procdff$2175 $auto$async2sync.cc:253:execute$2339
-  (= (|Nic400Read2x2#410| state) (|Nic400Read2x2#13| next_state)) ; $flatten/_threads.$procdff$2050 $auto$async2sync.cc:253:execute$2295
-  (= (|Nic400Read2x2#413| state) (|Nic400Read2x2#11| next_state)) ; $flatten/_threads.$procdff$2040 $auto$async2sync.cc:253:execute$2291
-  (= (|Nic400Read2x2#418| state) (|Nic400Read2x2#7| next_state)) ; $flatten/_threads.$procdff$2130 $auto$async2sync.cc:253:execute$2327
-  (= (|Nic400Read2x2#423| state) (|Nic400Read2x2#5| next_state)) ; $flatten/_threads.$procdff$2120 $auto$async2sync.cc:253:execute$2323
-  (= (|Nic400Read2x2#427| state) (|Nic400Read2x2#3| next_state)) ; $flatten/_threads./_arb_inst_s0_ar_ch.$procdff$2180 $auto$async2sync.cc:253:execute$2341
-  (= (|Nic400Read2x2#429| state) (|Nic400Read2x2#0| next_state)) ; $flatten/_threads./_arb_inst_s0_ar_ch.$procdff$2185 $auto$async2sync.cc:253:execute$2343
+  (= (|Nic400Read2x2#441| state) (|Nic400Read2x2#244| next_state)) ; $flatten/_threads.$procdff$2200 $auto$async2sync.cc:253:execute$2390
+  (= (|Nic400Read2x2#449| state) (|Nic400Read2x2#243| next_state)) ; $flatten/_threads.$procdff$2205 $auto$async2sync.cc:253:execute$2392
+  (= (|Nic400Read2x2#456| state) (|Nic400Read2x2#242| next_state)) ; $flatten/_threads.$procdff$2210 $auto$async2sync.cc:253:execute$2394
+  (= (|Nic400Read2x2#463| state) (|Nic400Read2x2#241| next_state)) ; $flatten/_threads.$procdff$2215 $auto$async2sync.cc:253:execute$2396
+  (= (|Nic400Read2x2#467| state) (|Nic400Read2x2#240| next_state)) ; $procdff$2080 $auto$async2sync.cc:253:execute$2410
+  (= (|Nic400Read2x2#470| state) (|Nic400Read2x2#239| next_state)) ; $procdff$2085 $auto$async2sync.cc:253:execute$2412
+  (= (|Nic400Read2x2#474| state) (|Nic400Read2x2#238| next_state)) ; $procdff$2090 $auto$async2sync.cc:253:execute$2414
+  (= (|Nic400Read2x2#477| state) (|Nic400Read2x2#237| next_state)) ; $procdff$2095 $auto$async2sync.cc:253:execute$2416
+  (= (|Nic400Read2x2#482| state) (|Nic400Read2x2#137| next_state)) ; $flatten/_threads./_arb_inst_s1_ar_ch.$procdff$2220 $auto$async2sync.cc:253:execute$2404
+  (= (|Nic400Read2x2#485| state) (|Nic400Read2x2#131| next_state)) ; $flatten/_threads.$procdff$2155 $auto$async2sync.cc:253:execute$2372
+  (= (|Nic400Read2x2#488| state) (|Nic400Read2x2#129| next_state)) ; $flatten/_threads.$procdff$2145 $auto$async2sync.cc:253:execute$2368
+  (= (|Nic400Read2x2#494| state) (|Nic400Read2x2#125| next_state)) ; $flatten/_threads.$procdff$2195 $auto$async2sync.cc:253:execute$2388
+  (= (|Nic400Read2x2#500| state) (|Nic400Read2x2#123| next_state)) ; $flatten/_threads.$procdff$2185 $auto$async2sync.cc:253:execute$2384
+  (= (|Nic400Read2x2#504| state) (|Nic400Read2x2#121| next_state)) ; $flatten/_threads./_arb_inst_s1_ar_ch.$procdff$2225 $auto$async2sync.cc:253:execute$2406
+  (= (|Nic400Read2x2#506| state) (|Nic400Read2x2#119| next_state)) ; $flatten/_threads./_arb_inst_s1_ar_ch.$procdff$2230 $auto$async2sync.cc:253:execute$2408
+  (= (|Nic400Read2x2#511| state) (|Nic400Read2x2#19| next_state)) ; $flatten/_threads./_arb_inst_s0_ar_ch.$procdff$2235 $auto$async2sync.cc:253:execute$2398
+  (= (|Nic400Read2x2#514| state) (|Nic400Read2x2#13| next_state)) ; $flatten/_threads.$procdff$2110 $auto$async2sync.cc:253:execute$2354
+  (= (|Nic400Read2x2#517| state) (|Nic400Read2x2#11| next_state)) ; $flatten/_threads.$procdff$2100 $auto$async2sync.cc:253:execute$2350
+  (= (|Nic400Read2x2#523| state) (|Nic400Read2x2#7| next_state)) ; $flatten/_threads.$procdff$2190 $auto$async2sync.cc:253:execute$2386
+  (= (|Nic400Read2x2#529| state) (|Nic400Read2x2#5| next_state)) ; $flatten/_threads.$procdff$2180 $auto$async2sync.cc:253:execute$2382
+  (= (|Nic400Read2x2#533| state) (|Nic400Read2x2#3| next_state)) ; $flatten/_threads./_arb_inst_s0_ar_ch.$procdff$2240 $auto$async2sync.cc:253:execute$2400
+  (= (|Nic400Read2x2#535| state) (|Nic400Read2x2#0| next_state)) ; $flatten/_threads./_arb_inst_s0_ar_ch.$procdff$2245 $auto$async2sync.cc:253:execute$2402
 )) ; end of module Nic400Read2x2
 ; yosys-smt2-topmod Nic400Read2x2
 ; end of yosys output
@@ -806,34 +976,50 @@
   (distinct (|Nic400Read2x2_n _threads.pre_auto_thread_t4_wait_until_s0_pending| s)
     (and (|Nic400Read2x2_n rst| s) (not (|Nic400Read2x2_n _threads._t4_state| s))
          (|Nic400Read2x2_n s0_r_valid| s) (= ((_ extract 3 3) (|Nic400Read2x2_n s0_r_id| s)) #b0)
+         (or (not (|Nic400Read2x2_n prefer1_m0| s)) (not (|Nic400Read2x2_n s1_r_valid| s))
+             (distinct ((_ extract 3 3) (|Nic400Read2x2_n s1_r_id| s)) #b0))
          (not (|Nic400Read2x2_n m0_r_ready| s))))
   (distinct (|Nic400Read2x2_n _threads.pre_auto_thread_t4_wait_until_s0_complete| s)
     (and (|Nic400Read2x2_n rst| s) (not (|Nic400Read2x2_n _threads._t4_state| s))
          (|Nic400Read2x2_n s0_r_valid| s) (= ((_ extract 3 3) (|Nic400Read2x2_n s0_r_id| s)) #b0)
+         (or (not (|Nic400Read2x2_n prefer1_m0| s)) (not (|Nic400Read2x2_n s1_r_valid| s))
+             (distinct ((_ extract 3 3) (|Nic400Read2x2_n s1_r_id| s)) #b0))
          (|Nic400Read2x2_n m0_r_ready| s)))
   (distinct (|Nic400Read2x2_n _threads.pre_auto_thread_t5_wait_until_s0_pending| s)
     (and (|Nic400Read2x2_n rst| s) (not (|Nic400Read2x2_n _threads._t5_state| s))
          (|Nic400Read2x2_n s0_r_valid| s) (= ((_ extract 3 3) (|Nic400Read2x2_n s0_r_id| s)) #b1)
+         (or (not (|Nic400Read2x2_n prefer1_m1| s)) (not (|Nic400Read2x2_n s1_r_valid| s))
+             (distinct ((_ extract 3 3) (|Nic400Read2x2_n s1_r_id| s)) #b1))
          (not (|Nic400Read2x2_n m1_r_ready| s))))
   (distinct (|Nic400Read2x2_n _threads.pre_auto_thread_t5_wait_until_s0_complete| s)
     (and (|Nic400Read2x2_n rst| s) (not (|Nic400Read2x2_n _threads._t5_state| s))
          (|Nic400Read2x2_n s0_r_valid| s) (= ((_ extract 3 3) (|Nic400Read2x2_n s0_r_id| s)) #b1)
+         (or (not (|Nic400Read2x2_n prefer1_m1| s)) (not (|Nic400Read2x2_n s1_r_valid| s))
+             (distinct ((_ extract 3 3) (|Nic400Read2x2_n s1_r_id| s)) #b1))
          (|Nic400Read2x2_n m1_r_ready| s)))
   (distinct (|Nic400Read2x2_n _threads.pre_auto_thread_t6_wait_until_s0_pending| s)
     (and (|Nic400Read2x2_n rst| s) (not (|Nic400Read2x2_n _threads._t6_state| s))
          (|Nic400Read2x2_n s1_r_valid| s) (= ((_ extract 3 3) (|Nic400Read2x2_n s1_r_id| s)) #b0)
+         (or (|Nic400Read2x2_n prefer1_m0| s) (not (|Nic400Read2x2_n s0_r_valid| s))
+             (distinct ((_ extract 3 3) (|Nic400Read2x2_n s0_r_id| s)) #b0))
          (not (|Nic400Read2x2_n m0_r_ready| s))))
   (distinct (|Nic400Read2x2_n _threads.pre_auto_thread_t6_wait_until_s0_complete| s)
     (and (|Nic400Read2x2_n rst| s) (not (|Nic400Read2x2_n _threads._t6_state| s))
          (|Nic400Read2x2_n s1_r_valid| s) (= ((_ extract 3 3) (|Nic400Read2x2_n s1_r_id| s)) #b0)
+         (or (|Nic400Read2x2_n prefer1_m0| s) (not (|Nic400Read2x2_n s0_r_valid| s))
+             (distinct ((_ extract 3 3) (|Nic400Read2x2_n s0_r_id| s)) #b0))
          (|Nic400Read2x2_n m0_r_ready| s)))
   (distinct (|Nic400Read2x2_n _threads.pre_auto_thread_t7_wait_until_s0_pending| s)
     (and (|Nic400Read2x2_n rst| s) (not (|Nic400Read2x2_n _threads._t7_state| s))
          (|Nic400Read2x2_n s1_r_valid| s) (= ((_ extract 3 3) (|Nic400Read2x2_n s1_r_id| s)) #b1)
+         (or (|Nic400Read2x2_n prefer1_m1| s) (not (|Nic400Read2x2_n s0_r_valid| s))
+             (distinct ((_ extract 3 3) (|Nic400Read2x2_n s0_r_id| s)) #b1))
          (not (|Nic400Read2x2_n m1_r_ready| s))))
   (distinct (|Nic400Read2x2_n _threads.pre_auto_thread_t7_wait_until_s0_complete| s)
     (and (|Nic400Read2x2_n rst| s) (not (|Nic400Read2x2_n _threads._t7_state| s))
          (|Nic400Read2x2_n s1_r_valid| s) (= ((_ extract 3 3) (|Nic400Read2x2_n s1_r_id| s)) #b1)
+         (or (|Nic400Read2x2_n prefer1_m1| s) (not (|Nic400Read2x2_n s0_r_valid| s))
+             (distinct ((_ extract 3 3) (|Nic400Read2x2_n s0_r_id| s)) #b1))
          (|Nic400Read2x2_n m1_r_ready| s)))
 ))
 (check-sat)
