@@ -1,0 +1,9 @@
+name = "yosyslean"
+defaultTargets = ["YosysLean"]
+
+[[lean_lib]]
+name = "BSmtLib"
+srcDir = "vendor"
+
+[[lean_lib]]
+name = "YosysLean"
