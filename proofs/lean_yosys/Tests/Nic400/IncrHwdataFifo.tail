@@ -1,0 +1,11 @@
+(declare-const s |IncrHwdataFifo_s|)
+(declare-const t |IncrHwdataFifo_s|)
+(define-fun count ((x |IncrHwdataFifo_s|)) (_ BitVec 5)
+  (bvsub (|IncrHwdataFifo_n wr_ptr| x) (|IncrHwdataFifo_n rd_ptr| x)))
+(assert (or
+  (not (|IncrHwdataFifo_n check_auto_no_overflow| s))
+  (not (|IncrHwdataFifo_n check_auto_no_underflow| s))
+  ; Additional reset and inductive preservation of the 16-entry bound.
+  (and (not (|IncrHwdataFifo_n rst| s)) (distinct (count s) #b00000))
+  (and (|IncrHwdataFifo_t| s t) (bvule (count s) #b10000) (bvugt (count t) #b10000))))
+(check-sat)

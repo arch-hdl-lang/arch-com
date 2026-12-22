@@ -1,0 +1,7 @@
+(set-logic QF_BV)
+(declare-const x (_ BitVec 8))
+(define-fun inc ((x (_ BitVec 8))) (_ BitVec 8) (bvadd x (_ bv1 8)))
+(define-fun y () (_ BitVec 8) (inc x))
+(assert (= x #x03))
+(assert (let ((x #x00) (z x)) (distinct (bvadd z (inc x)) y)))
+(check-sat)
