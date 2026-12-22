@@ -1847,6 +1847,20 @@ fn lower_module_threads(
             }
         }
 
+        // Use the same folded exit, terminal hold and loop wrap for the
+        // sequential logic, overlap selection and its assertion targets.
+        let successor = |si: usize| {
+            raw_states[si].folded_exit_target.unwrap_or_else(|| {
+                if si + 1 < n_states {
+                    si + 1
+                } else if t.once {
+                    si
+                } else {
+                    0
+                }
+            })
+        };
+
         // A comb-overlapped successor is active during the predecessor's
         // transition cycle. Its sequential body must therefore run on that
         // same edge as well; otherwise a ready/valid successor advertises
@@ -1863,15 +1877,7 @@ fn lower_module_threads(
                 {
                     return None;
                 }
-                let next_si = if let Some(folded_tgt) = raw.folded_exit_target {
-                    folded_tgt
-                } else if si + 1 < n_states {
-                    si + 1
-                } else if t.once {
-                    si
-                } else {
-                    0
-                };
+                let next_si = successor(si);
                 raw_states.get(next_si).and_then(|next| {
                     (next_si != si
                         && !next.is_folded
@@ -1924,21 +1930,7 @@ fn lower_module_threads(
             // Seq assigns (fire on state entry)
             body.extend(raw.seq_stmts.clone());
 
-            // State transitions
-            // For thread_once: last state stays (terminal), otherwise wrap to 0.
-            // Issue #306: when folded_exit_target is set, the wait_until state
-            // transitions directly to that target (skipping the absorbed action
-            // state si+1).  For all other transition kinds the natural next-state
-            // computation below applies.
-            let next_state = if let Some(folded_tgt) = raw.folded_exit_target {
-                folded_tgt
-            } else if si + 1 < n_states {
-                si + 1
-            } else if t.once {
-                si // terminal: stay in last state
-            } else {
-                0 // repeating: wrap to first state
-            };
+            let next_state = successor(si);
             // Counter decrement is intrinsic to a wait_cycles state — it must
             // run regardless of how the transition target is decided. Hoisted
             // out of the wait_cycles transition branch below so that an
@@ -2089,28 +2081,36 @@ fn lower_module_threads(
                 } else if let Some(ref cond) = raw.transition_cond {
                     // wait_until cond — guard fires ⇒ FSM advances next edge.
                     let antecedent = mk_bin(BinOp::And, in_state.clone(), cond.clone());
-                    let mut consequent = state_eq(next_state);
-                    if let Some(overlap_si) = overlap_targets[si] {
-                        let overlap = &raw_states[overlap_si];
-                        let overlap_next = if let Some(folded_tgt) = overlap.folded_exit_target {
-                            folded_tgt
-                        } else if overlap_si + 1 < n_states {
-                            overlap_si + 1
-                        } else if t.once {
-                            overlap_si
-                        } else {
-                            0
-                        };
-                        if overlap_next != overlap_si {
-                            consequent = mk_bin(BinOp::Or, consequent, state_eq(overlap_next));
-                        }
+                    let name = format!("_auto_thread_t{}_wait_until_s{}", ti, si);
+                    // The overlapped body executes on the source edge. Its
+                    // conditional state assignment wins on that same edge,
+                    // so sample the second guard before |=>, never after it.
+                    let completion = overlap_targets[si].and_then(|target| {
+                        let exit = successor(target);
+                        (exit != target).then(|| {
+                            let guard = raw_states[target]
+                                .transition_cond
+                                .as_ref()
+                                .expect("overlap requires a conditional successor");
+                            (guard, exit)
+                        })
+                    });
+                    if let Some((guard, exit)) = completion {
+                        push_assert(
+                            format!("{name}_pending"),
+                            expr_and(antecedent.clone(), expr_not(guard.clone(), sp), sp),
+                            state_eq(next_state),
+                            &mut auto_asserts,
+                        );
+                        push_assert(
+                            format!("{name}_complete"),
+                            expr_and(antecedent, guard.clone(), sp),
+                            state_eq(exit),
+                            &mut auto_asserts,
+                        );
+                    } else {
+                        push_assert(name, antecedent, state_eq(next_state), &mut auto_asserts);
                     }
-                    push_assert(
-                        format!("_auto_thread_t{}_wait_until_s{}", ti, si),
-                        antecedent,
-                        consequent,
-                        &mut auto_asserts,
-                    );
                 } else if raw.wait_cycles.is_some() {
                     // wait N cycle — counter-driven stay-then-advance.
                     let cnt_name = format!("_t{}_cnt", ti);
@@ -3204,6 +3204,9 @@ fn rewrite_bus_targets_in_body(
             ModuleBodyItem::LetBinding(lb) => {
                 rw_expr(&mut lb.value, bus_port_map, vob_counts, false)
             }
+            // Thread assertions clone guards before bus flattening. They
+            // read the same scalar ports and Vec<Bus> lanes as the FSM.
+            ModuleBodyItem::Assert(a) => rw_expr(&mut a.expr, bus_port_map, vob_counts, false),
             ModuleBodyItem::RegDecl(r) => {
                 if let Some(init) = r.init.as_mut() {
                     rw_expr(init, bus_port_map, vob_counts, false);
