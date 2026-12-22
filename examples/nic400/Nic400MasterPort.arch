@@ -44,10 +44,31 @@ module Nic400MasterPort
   let m_ar_oor: Bool = (m.ar_addr[ADDR_WIDTH-1:REGION_BITS+NS_W] != 0) or (m_ar_slv >= NUM_SLAVES);
   let m_aw_oor: Bool = (m.aw_addr[ADDR_WIDTH-1:REGION_BITS+NS_W] != 0) or (m_aw_slv >= NUM_SLAVES);
 
+  // One outstanding transaction per ID in each direction. Separate
+  // destinations may return in any order, so block reuse until retirement.
+  local param IDS: const = 1 << MASTER_ID_W;
+  let id_one: UInt<IDS> = 1;
+  reg rd_busy: UInt<IDS> reset rst => 0;
+  let rd_mask: UInt<IDS> = id_one << m.ar_id;
+  let rd_free: Bool = (rd_busy & rd_mask) == 0;
+  let rd_set: UInt<IDS> = (m.ar_valid and m.ar_ready) ? rd_mask : 0;
+  let rd_clear: UInt<IDS> = (m.r_valid and m.r_ready and m.r_last) ? (id_one << m.r_id) : 0;
+  seq on clk rising
+    rd_busy <= (rd_busy & ~rd_clear) | rd_set;
+  end seq
+
+  reg wr_busy: UInt<IDS> reset rst => 0;
+  let wr_mask: UInt<IDS> = id_one << m.aw_id;
+  let wr_free: Bool = (wr_busy & wr_mask) == 0;
+  let wr_set: UInt<IDS> = (m.aw_valid and m.aw_ready) ? wr_mask : 0;
+  let wr_clear: UInt<IDS> = (m.b_valid and m.b_ready) ? (id_one << m.b_id) : 0;
+  seq on clk rising
+    wr_busy <= (wr_busy & ~wr_clear) | wr_set;
+  end seq
+
   resource ar_ch: mutex<priority>;
   resource r_ch:  mutex<priority>;
   resource aw_ch: mutex<priority>;
-  resource w_ch:  mutex<priority>;
   resource b_ch:  mutex<priority>;
 
   // ── AR forwarding threads — one per real slave ─────────────────────────
@@ -67,8 +88,8 @@ module Nic400MasterPort
         outs[j].ar_region = 0;
         m.ar_ready      = false;
       end default
-      if not (m.ar_valid and (not m_ar_oor) and m_ar_slv == j)
-        wait until m.ar_valid and (not m_ar_oor) and m_ar_slv == j;
+      if not (m.ar_valid and rd_free and (not m_ar_oor) and m_ar_slv == j)
+        wait until m.ar_valid and rd_free and (not m_ar_oor) and m_ar_slv == j;
       end if
       lock ar_ch
         do
@@ -111,8 +132,8 @@ module Nic400MasterPort
       m.r_resp            = 0;
       m.r_last            = false;
     end default
-    if not (m.ar_valid and m_ar_oor)
-      wait until m.ar_valid and m_ar_oor;
+    if not (m.ar_valid and rd_free and m_ar_oor)
+      wait until m.ar_valid and rd_free and m_ar_oor;
     end if
     lock ar_ch
       do
@@ -198,8 +219,8 @@ module Nic400MasterPort
         m.b_id     = 0;
         m.b_resp   = 0;
       end default
-      if not (m.aw_valid and (not m_aw_oor) and m_aw_slv == j)
-        wait until m.aw_valid and (not m_aw_oor) and m_aw_slv == j;
+      if not (m.aw_valid and wr_free and (not m_aw_oor) and m_aw_slv == j)
+        wait until m.aw_valid and wr_free and (not m_aw_oor) and m_aw_slv == j;
       end if
       lock aw_ch
         do
@@ -216,8 +237,7 @@ module Nic400MasterPort
           outs[j].aw_region = m.aw_region;
           m.aw_ready      = outs[j].aw_ready;
         until outs[j].aw_ready;
-      end lock aw_ch
-      lock w_ch
+        // W has no ID. Keep this destination through accepted WLAST.
         do
           outs[j].w_valid = m.w_valid;
           outs[j].w_data  = m.w_data;
@@ -225,7 +245,7 @@ module Nic400MasterPort
           outs[j].w_last  = m.w_last;
           m.w_ready     = outs[j].w_ready;
         until m.w_valid and m.w_last and outs[j].w_ready;
-      end lock w_ch
+      end lock aw_ch
       if not outs[j].b_valid
         wait until outs[j].b_valid;
       end if
@@ -265,8 +285,8 @@ module Nic400MasterPort
       m.b_id     = 0;
       m.b_resp   = 0;
     end default
-    if not (m.aw_valid and m_aw_oor)
-      wait until m.aw_valid and m_aw_oor;
+    if not (m.aw_valid and wr_free and m_aw_oor)
+      wait until m.aw_valid and wr_free and m_aw_oor;
     end if
     lock aw_ch
       do
@@ -283,8 +303,7 @@ module Nic400MasterPort
         default_s.aw_region = m.aw_region;
         m.aw_ready          = default_s.aw_ready;
       until default_s.aw_ready;
-    end lock aw_ch
-    lock w_ch
+
       do
         default_s.w_valid = m.w_valid;
         default_s.w_data  = m.w_data;
@@ -292,7 +311,7 @@ module Nic400MasterPort
         default_s.w_last  = m.w_last;
         m.w_ready         = default_s.w_ready;
       until m.w_valid and m.w_last and default_s.w_ready;
-    end lock w_ch
+    end lock aw_ch
     if not default_s.b_valid
       wait until default_s.b_valid;
     end if

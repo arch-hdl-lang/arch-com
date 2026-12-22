@@ -1,12 +1,7 @@
 // 3x4 write-path smoke test for the Nic400Fabric.
 //
-// Covers the AW → W → B path on the new 3×4 R/W fabric. Strategy: drive
-// AW, W, and slave-side ready/b_valid/b_id all at once (AXI4 permits W
-// to race AR/AW), and observe the master-side B handshake as the proof
-// that the AW + W phases completed correctly. Direct observation of the
-// AW/W mid-cycle is awkward because the Mealy thread fuses the handshake
-// + transition into a single eval; the TB sees post-handshake state by
-// the time it polls.
+// Offer AW and W together, sample handshakes before each rising edge,
+// and return B after the single data beat has transferred.
 //
 // Per-handshake checks:
 //   1. s.aw_id has the master_idx prefix in the high MIDX_W bits.
@@ -15,8 +10,30 @@
 //   4. No other slave's s.aw_valid or master's m.b_valid was asserted.
 
 #include "VNic400Fabric.h"
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <type_traits>
+
+// Native ARCH uses C arrays. Verilator packs narrow lanes in one integer.
+// The 32-bit address and data lanes already index directly in both models.
+template<unsigned W, class T>
+struct PackedLane {
+    T& port;
+    unsigned shift;
+    static constexpr uint64_t mask = (uint64_t{1} << W) - 1;
+    operator unsigned() const { return (uint64_t(port) >> shift) & mask; }
+    void operator=(unsigned value) {
+        port = T((uint64_t(port) & ~(mask << shift)) | ((value & mask) << shift));
+    }
+};
+
+template<unsigned W, class T, std::size_t N>
+static T& lane(T (&port)[N], unsigned index) { return port[index]; }
+
+template<unsigned W, class T>
+static typename std::enable_if<std::is_integral<T>::value, PackedLane<W, T>>::type
+lane(T& port, unsigned index) { return {port, index * W}; }
 
 static VNic400Fabric dut;
 static uint64_t cycle = 0;
@@ -41,22 +58,22 @@ static void post_edge() {
 
 static void clear_inputs() {
     for (int i = 0; i < 3; ++i) {
-        dut.m_ar_valid[i] = 0; dut.m_ar_addr[i] = 0; dut.m_ar_id[i] = 0;
-        dut.m_ar_len[i] = 0;   dut.m_ar_size[i] = 0; dut.m_ar_burst[i] = 0;
-        dut.m_r_ready[i] = 0;
-        dut.m_aw_valid[i] = 0; dut.m_aw_addr[i] = 0; dut.m_aw_id[i] = 0;
-        dut.m_aw_len[i] = 0;   dut.m_aw_size[i] = 0; dut.m_aw_burst[i] = 0;
-        dut.m_w_valid[i] = 0;  dut.m_w_data[i] = 0;  dut.m_w_strb[i] = 0;
-        dut.m_w_last[i] = 0;
-        dut.m_b_ready[i] = 0;
+        lane<1>(dut.m_ar_valid, i) = 0; dut.m_ar_addr[i] = 0; lane<3>(dut.m_ar_id, i) = 0;
+        lane<8>(dut.m_ar_len, i) = 0;   lane<3>(dut.m_ar_size, i) = 0; lane<2>(dut.m_ar_burst, i) = 0;
+        lane<1>(dut.m_r_ready, i) = 0;
+        lane<1>(dut.m_aw_valid, i) = 0; dut.m_aw_addr[i] = 0; lane<3>(dut.m_aw_id, i) = 0;
+        lane<8>(dut.m_aw_len, i) = 0;   lane<3>(dut.m_aw_size, i) = 0; lane<2>(dut.m_aw_burst, i) = 0;
+        lane<1>(dut.m_w_valid, i) = 0;  dut.m_w_data[i] = 0;  lane<4>(dut.m_w_strb, i) = 0;
+        lane<1>(dut.m_w_last, i) = 0;
+        lane<1>(dut.m_b_ready, i) = 0;
     }
     for (int j = 0; j < 4; ++j) {
-        dut.s_ar_ready[j] = 0;
-        dut.s_r_valid[j] = 0; dut.s_r_data[j] = 0; dut.s_r_id[j] = 0;
-        dut.s_r_resp[j] = 0;  dut.s_r_last[j] = 0;
-        dut.s_aw_ready[j] = 0;
-        dut.s_w_ready[j] = 0;
-        dut.s_b_valid[j] = 0; dut.s_b_id[j] = 0; dut.s_b_resp[j] = 0;
+        lane<1>(dut.s_ar_ready, j) = 0;
+        lane<1>(dut.s_r_valid, j) = 0; dut.s_r_data[j] = 0; lane<5>(dut.s_r_id, j) = 0;
+        lane<2>(dut.s_r_resp, j) = 0;  lane<1>(dut.s_r_last, j) = 0;
+        lane<1>(dut.s_aw_ready, j) = 0;
+        lane<1>(dut.s_w_ready, j) = 0;
+        lane<1>(dut.s_b_valid, j) = 0; lane<5>(dut.s_b_id, j) = 0; lane<2>(dut.s_b_resp, j) = 0;
     }
 }
 
@@ -69,29 +86,25 @@ static int fail(const char* msg) {
 // via address bits [REGION_BITS+NS_W-1:REGION_BITS]). The slave-side b_id
 // must come back with the master-idx prefix; the master must see b_id with
 // the prefix stripped.
-//
-// Drive AW, W, and slave-side ready/b_valid all together. Track which side
-// of the handshake we've observed via flags. When the master sees its B
-// handshake, the entire AW → W → B sequence has completed.
 static int do_write(unsigned master, unsigned addr_high_bits,
                     unsigned slave, unsigned master_id, uint32_t data) {
     uint32_t addr = (slave << 28) | (addr_high_bits << 12) | 0x0;
     unsigned expect_slave_id = ((master & 0x3) << 3) | (master_id & 0x7);
 
     dut.m_aw_addr[master]  = addr;
-    dut.m_aw_id[master]    = master_id;
-    dut.m_aw_len[master]   = 0;
-    dut.m_aw_size[master]  = 2;
-    dut.m_aw_burst[master] = 1;
-    dut.m_aw_valid[master] = 1;
+    lane<3>(dut.m_aw_id, master)    = master_id;
+    lane<8>(dut.m_aw_len, master)   = 0;
+    lane<3>(dut.m_aw_size, master)  = 2;
+    lane<2>(dut.m_aw_burst, master) = 1;
+    lane<1>(dut.m_aw_valid, master) = 1;
 
-    dut.m_w_valid[master] = 1;
+    lane<1>(dut.m_w_valid, master) = 1;
     dut.m_w_data[master]  = data;
-    dut.m_w_strb[master]  = 0xF;
-    dut.m_w_last[master]  = 1;
+    lane<4>(dut.m_w_strb, master)  = 0xF;
+    lane<1>(dut.m_w_last, master)  = 1;
 
-    dut.s_aw_ready[slave] = 1;
-    dut.s_w_ready[slave]  = 1;
+    lane<1>(dut.s_aw_ready, slave) = 1;
+    lane<1>(dut.s_w_ready, slave)  = 1;
 
     int aw_seen = 0, w_seen = 0;
     int aw_id_correct = -1;
@@ -101,25 +114,25 @@ static int do_write(unsigned master, unsigned addr_high_bits,
     // AW/W handshakes BEFORE the rising edge fuses them away into next-state.
     for (int i = 0; i < 32; ++i) {
         pre_edge();   // comb settles with current state; handshake visible here
-        if (!aw_seen && dut.s_aw_valid[slave] && dut.s_aw_ready[slave]) {
+        if (!aw_seen && lane<1>(dut.s_aw_valid, slave) && lane<1>(dut.s_aw_ready, slave)) {
             aw_seen = 1;
-            aw_id_correct = (dut.s_aw_id[slave] == expect_slave_id) ? 1 : 0;
+            aw_id_correct = (lane<5>(dut.s_aw_id, slave) == expect_slave_id) ? 1 : 0;
             for (unsigned other_s = 0; other_s < 4; ++other_s) {
-                if (other_s != slave && dut.s_aw_valid[other_s]) {
+                if (other_s != slave && lane<1>(dut.s_aw_valid, other_s)) {
                     return fail("AW leaked to wrong slave");
                 }
             }
         }
-        if (!w_seen && dut.s_w_valid[slave] && dut.s_w_ready[slave]) {
+        if (!w_seen && lane<1>(dut.s_w_valid, slave) && lane<1>(dut.s_w_ready, slave)) {
             w_seen = 1;
-            w_data_correct = (dut.s_w_data[slave] == data && dut.s_w_last[slave]) ? 1 : 0;
+            w_data_correct = (dut.s_w_data[slave] == data && lane<1>(dut.s_w_last, slave)) ? 1 : 0;
         }
         post_edge();  // rising edge advances state
         if (aw_seen && w_seen) {
-            dut.m_aw_valid[master] = 0;
-            dut.m_w_valid[master]  = 0;
-            dut.s_aw_ready[slave]  = 0;
-            dut.s_w_ready[slave]   = 0;
+            lane<1>(dut.m_aw_valid, master) = 0;
+            lane<1>(dut.m_w_valid, master)  = 0;
+            lane<1>(dut.s_aw_ready, slave)  = 0;
+            lane<1>(dut.s_w_ready, slave)   = 0;
             break;
         }
     }
@@ -135,22 +148,22 @@ static int do_write(unsigned master, unsigned addr_high_bits,
     }
 
     // ── B phase ─────────────────────────────────────────────────────────
-    dut.m_b_ready[master] = 1;
-    dut.s_b_valid[slave]  = 1;
-    dut.s_b_id[slave]     = expect_slave_id;
-    dut.s_b_resp[slave]   = 0;
+    lane<1>(dut.m_b_ready, master) = 1;
+    lane<1>(dut.s_b_valid, slave)  = 1;
+    lane<5>(dut.s_b_id, slave)     = expect_slave_id;
+    lane<2>(dut.s_b_resp, slave)   = 0;
 
     int b_seen = 0;
     for (int i = 0; i < 32; ++i) {
         pre_edge();
-        if (dut.m_b_valid[master] && dut.m_b_ready[master]) {
-            if ((dut.m_b_id[master] & 0x7) != (master_id & 0x7)) {
+        if (lane<1>(dut.m_b_valid, master) && lane<1>(dut.m_b_ready, master)) {
+            if ((lane<3>(dut.m_b_id, master) & 0x7) != (master_id & 0x7)) {
                 std::printf("FAIL B id strip at master %u: got 0x%x, expected 0x%x\n",
-                            master, (unsigned)dut.m_b_id[master], master_id);
+                            master, (unsigned)lane<3>(dut.m_b_id, master), master_id);
                 return 1;
             }
             for (unsigned other_m = 0; other_m < 3; ++other_m) {
-                if (other_m != master && dut.m_b_valid[other_m]) {
+                if (other_m != master && lane<1>(dut.m_b_valid, other_m)) {
                     return fail("B leaked to wrong master");
                 }
             }
@@ -162,8 +175,8 @@ static int do_write(unsigned master, unsigned addr_high_bits,
     }
     if (!b_seen) return fail("B handshake never observed at master");
 
-    dut.s_b_valid[slave]  = 0;
-    dut.m_b_ready[master] = 0;
+    lane<1>(dut.s_b_valid, slave)  = 0;
+    lane<1>(dut.m_b_ready, master) = 0;
     tick();
     return 0;
 }
