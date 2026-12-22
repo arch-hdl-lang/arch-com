@@ -11,7 +11,8 @@ use super::*;
 /// the clock and edge shared by the blocks that write the reg, used for the
 /// uncovered-element reset-only `always_ff`.
 struct SplitReset {
-    size: u32,
+    // None keeps the declaration bound symbolic for SV parameter overrides.
+    size: Option<u32>,
     covered: std::collections::BTreeSet<u32>,
     clk_name: String,
     clk_edge: &'static str,
@@ -1877,12 +1878,7 @@ impl<'a> Codegen<'a> {
         }
     }
 
-    /// Accept only a *param-free* non-negative integer literal. A param ref or
-    /// folded arithmetic (`N`, `N-1`, `2+2`) is rejected: the legacy
-    /// whole-vector reset emits the size/index symbolically (`__ri0 < N`), so a
-    /// later inst param override still covers every element — but a per-element
-    /// split hard-codes the indices, which would silently drop elements if the
-    /// param grew. Rejecting non-literals keeps those regs on the legacy path.
+    /// Only literals can be enumerated without freezing an SV parameter.
     fn literal_u32(e: &Expr) -> Option<u32> {
         match &e.kind {
             ExprKind::Literal(LitKind::Dec(v))
@@ -1955,7 +1951,7 @@ impl<'a> Codegen<'a> {
         true
     }
 
-    /// #1104: identify reset-bearing 1-D constant-size `Vec` regs that are
+    /// #1104: identify reset-bearing 1-D `Vec` regs that are
     /// written **per-element at constant indices across two or more `seq`
     /// blocks**. For those, emitting the whole-vector reset in every block's
     /// `always_ff` multiply-drives the reg under reset — `arch check` accepts
@@ -1966,7 +1962,7 @@ impl<'a> Codegen<'a> {
     /// (union written by any block), and the clock name + edge to use for the
     /// uncovered-element reset block. Only regs that pass the full fence appear;
     /// every other reg keeps byte-identical whole-vector reset emission. A reg
-    /// is excluded when: its `Vec` size is not a param-free literal; it is 2-D;
+    /// is excluded when: it is multidimensional;
     /// any write is not a clean literal-index path; it is written in a single
     /// block; or the blocks writing it disagree on clock or edge.
     fn split_reset_vec_regs(
@@ -1974,8 +1970,8 @@ impl<'a> Codegen<'a> {
         m: &ModuleDecl,
     ) -> std::collections::BTreeMap<String, SplitReset> {
         use std::collections::{BTreeMap, BTreeSet};
-        // Candidate reset-bearing, 1-D, param-free-literal-size Vec regs.
-        let mut size_of: BTreeMap<String, u32> = BTreeMap::new();
+        // Candidate reset-bearing, 1-D Vec regs.
+        let mut size_of: BTreeMap<String, Option<u32>> = BTreeMap::new();
         for item in &m.body {
             if let ModuleBodyItem::RegDecl(r) = item {
                 if matches!(r.reset, RegReset::None) {
@@ -1985,13 +1981,9 @@ impl<'a> Codegen<'a> {
                     if matches!(**elem, TypeExpr::Vec(..)) {
                         continue; // 1-D only in v1
                     }
-                    // Param-free literal size only (see literal_u32): a
-                    // param-dependent size must keep the symbolic whole-vector
-                    // reset so an inst override still covers every element.
-                    if let Some(n) = Self::literal_u32(size_expr) {
-                        if n > 0 {
-                            size_of.insert(r.name.name.clone(), n);
-                        }
+                    let size = Self::literal_u32(size_expr);
+                    if size != Some(0) {
+                        size_of.insert(r.name.name.clone(), size);
                     }
                 }
             }
@@ -2055,11 +2047,11 @@ impl<'a> Codegen<'a> {
     }
 
     /// #1104 companion: for each split-reset reg whose element coverage is
-    /// partial (some indices written by no `seq` block), emit a single
+    /// partial (some indices written by no `seq` block), emit a
     /// reset-only `always_ff` that resets exactly those uncovered elements —
     /// so every element is reset in exactly one process (single driver),
-    /// mirroring `emit_orphan_reset_regs`. When coverage is full (the common
-    /// `generate_for` case) nothing is emitted.
+    /// mirroring `emit_orphan_reset_regs`. Symbolic bounds use a generate-if so
+    /// overrides can add lanes without adding drivers to the written lanes.
     fn emit_split_uncovered_resets(&mut self, m: &ModuleDecl) {
         use std::collections::BTreeMap;
         let split = self.split_reset_vec_regs(m);
@@ -2085,18 +2077,45 @@ impl<'a> Codegen<'a> {
             let Some(info) = split.get(&r.name.name) else {
                 continue;
             };
-            let uncovered: Vec<u32> = (0..info.size)
-                .filter(|i| !info.covered.contains(i))
-                .collect();
-            if uncovered.is_empty() {
-                continue;
-            }
             let Some((signal, is_async, is_low)) = self.resolve_reg_reset(&r.reset, m) else {
                 continue;
             };
             let init =
                 self.emit_expr_str(Self::reset_value_expr(&r.reset).expect("non-None reset"));
-            for idx in uncovered {
+            let Some(size) = info.size else {
+                let TypeExpr::Vec(_, bound) = &r.ty else {
+                    unreachable!("only Vec regs have split resets")
+                };
+                let name = &r.name.name;
+                let bound = self.emit_expr_str(bound);
+                let unused = info
+                    .covered
+                    .iter()
+                    .map(|idx| format!("__ri0 != {idx}"))
+                    .collect::<Vec<_>>()
+                    .join(" && ");
+                // A genvar gives each remaining lane a static lvalue. Do not
+                // evaluate the bound using the module's default parameters.
+                self.line(&format!("for (genvar __ri0 = 0; __ri0 < {bound}; __ri0++) begin : __reset_unwritten_{name}"));
+                self.indent += 1;
+                self.line(&format!("if ({unused}) begin : unused_lane"));
+                self.indent += 1;
+                let mut sensitivity = format!("{} {}", info.clk_edge, info.clk_name);
+                if is_async {
+                    let edge = if is_low { "negedge" } else { "posedge" };
+                    sensitivity.push_str(&format!(" or {edge} {signal}"));
+                }
+                let neg = if is_low { "!" } else { "" };
+                self.line(&format!("always_ff @({sensitivity}) begin"));
+                self.indent += 1;
+                self.line(&format!("if ({neg}{signal}) {name}[__ri0] <= {init};"));
+                for _ in 0..3 {
+                    self.indent -= 1;
+                    self.line("end");
+                }
+                continue;
+            };
+            for idx in (0..size).filter(|i| !info.covered.contains(i)) {
                 groups
                     .entry((
                         info.clk_name.clone(),

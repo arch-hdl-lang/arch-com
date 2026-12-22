@@ -20129,6 +20129,60 @@ fn test_auto_thread_asserts_off_by_default() {
 }
 
 #[test]
+fn test_auto_thread_asserts_select_runtime_bus_lane() {
+    let source = include_str!("backend_equiv/Fx3bVarIndexVecBusThread.arch");
+    let opts = elaborate::ThreadLowerOpts {
+        auto_asserts: true,
+        ..Default::default()
+    };
+    let sv = compile_to_sv_with_opts(source, &opts);
+    let property = sv
+        .lines()
+        .find(|line| line.contains("_auto_thread_t0_wait_until_s0: assert property"))
+        .expect("missing wait assertion");
+    assert!(
+        property.contains(
+            "sel == 0 ? o_0_ready : sel == 1 ? o_1_ready : sel == 2 ? o_2_ready : o_3_ready"
+        ),
+        "expected a runtime lane mux in {property}"
+    );
+}
+
+#[test]
+fn test_auto_thread_asserts_flatten_nic400_bus_guards() {
+    let opts = elaborate::ThreadLowerOpts {
+        auto_asserts: true,
+        ..Default::default()
+    };
+    let axi = include_str!("../examples/nic400/BusAxi4.arch");
+    let apb = include_str!("../stdlib/BusApb.arch");
+    let bridge = include_str!("../examples/nic400/Nic400ApbBridge.arch");
+    let master = include_str!("../examples/nic400/Nic400MasterPort.arch");
+    for (source, signals) in [
+        (
+            format!("{axi}\n{apb}\n{bridge}"),
+            ["axi_ar_valid", "apb_pready", "axi_b_ready"],
+        ),
+        (
+            format!("{axi}\n{master}"),
+            ["outs_1_r_valid", "outs_1_r_id[", "outs_1_b_valid"],
+        ),
+    ] {
+        let sv = compile_to_sv_with_opts(&source, &opts);
+        let properties: Vec<_> = sv
+            .lines()
+            .filter(|line| line.trim_start().starts_with("_auto_thread_"))
+            .collect();
+        for signal in signals {
+            assert!(
+                properties.iter().any(|line| line.contains(signal)),
+                "missing flattened {signal} in {properties:#?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn test_auto_thread_asserts_wait_cycles_and_until() {
     // DelayPulse thread covers both wait_until (state 0: `wait until start`)
     // and wait N cycle (states 1 and 3). Verify both property classes
@@ -34516,10 +34570,10 @@ end module GenSeqOnly
 }
 
 #[test]
-fn test_genfor_1071_indexed_seq_unrolls_no_genvar() {
+fn test_genfor_1071_indexed_seq_unrolls_data_writes() {
     // The valid form the issue meant: an INDEXED seq LHS `y[i] <= a[i]` over a
     // module-scope Vec reg. Previously preserved→panic; now unrolls to one
-    // `always_ff` per iteration, each driving a distinct element, no genvar.
+    // `always_ff` per iteration, each driving a distinct element. Only reset coverage may use a genvar.
     let src = format!(
         r#"{GEN929_SRC}
 module GenSeqIdx
@@ -34543,10 +34597,14 @@ end module GenSeqIdx
 "#
     );
     let sv = compile_to_sv(&src);
-    assert!(
-        !sv.contains("genvar"),
-        "seq-bearing generate_for must unroll, not preserve a genvar loop:\n{sv}"
-    );
+    // The symbolic reset loop covers only unwritten lanes under overrides.
+    assert!(sv
+        .lines()
+        .filter(|line| line.contains("genvar"))
+        .all(|line| line.contains("begin : __reset_unwritten_y")));
+    for i in 0..3 {
+        assert!(sv.contains(&format!("y[{i}] <= a[{i}];")), "{sv}");
+    }
     assert!(
         sv.matches("always_ff").count() >= 3,
         "expected one always_ff per unrolled iteration (N=3):\n{sv}"
@@ -34591,10 +34649,14 @@ end module MixedGen
 "#
     );
     let sv = compile_to_sv(&src);
-    assert!(
-        !sv.contains("genvar"),
-        "a mixed body carrying a seq item must unroll the whole loop:\n{sv}"
-    );
+    // The symbolic reset loop covers only unwritten lanes under overrides.
+    assert!(sv
+        .lines()
+        .filter(|line| line.contains("genvar"))
+        .all(|line| line.contains("begin : __reset_unwritten_acc")));
+    for i in 0..2 {
+        assert!(sv.contains(&format!("acc[{i}] <= a[{i}];")), "{sv}");
+    }
     assert!(
         sv.contains("b_0") && sv.contains("b_1"),
         "inst items unroll to b_0/b_1 alongside the seq:\n{sv}"
@@ -39407,13 +39469,14 @@ end module OverlapFor
 }
 
 #[test]
-fn test_thread_comb_overlap_auto_assert_allows_successor_completion() {
+fn test_thread_comb_overlap_auto_assert_requires_exact_successor() {
     let source = r#"
 module OverlapAssert
   port clk: in Clock<SysDomain>;
   port rst: in Reset<Sync, High>;
   port start: in Bool;
   port valid: in Bool;
+  port skip: in Bool;
   port ready: out Bool;
 
   thread on clk rising, rst high
@@ -39423,7 +39486,7 @@ module OverlapAssert
     wait until start;
     do
       ready = true;
-    until valid;
+    until valid or skip;
     wait 1 cycle;
   end thread
 end module OverlapAssert
@@ -39434,10 +39497,45 @@ end module OverlapAssert
     };
     let sv = compile_to_sv_with_opts(source, &opts);
     let compact = sv.split_whitespace().collect::<Vec<_>>().join(" ");
-    assert!(
-        compact.contains("|=> (_t0_state == _t0_S1_wait_until || _t0_state == _t0_S2_wait_cycles)"),
-        "source wait assertion must allow the overlapped successor to complete:\n{sv}"
-    );
+    for (case, guard, target) in [
+        ("pending", "!(valid || skip)", "_t0_S1_wait_until"),
+        ("complete", "(valid || skip)", "_t0_S2_wait_cycles"),
+    ] {
+        assert!(
+            compact.contains(&format!(
+                "_auto_thread_t0_wait_until_s0_{case}: assert property (@(posedge clk) disable iff (rst) !rst && _t0_state == _t0_S0_wait_until && start && {guard} |=> _t0_state == {target})"
+            )),
+            "incorrect {case} transition:\n{sv}"
+        );
+    }
+    assert!(!compact.contains("_auto_thread_t0_wait_until_s0:"));
+}
+
+#[test]
+fn test_nic400_read_overlap_auto_asserts_split_on_master_ready() {
+    let source = include_str!("../examples/nic400/Nic400Read2x2.arch");
+    let opts = elaborate::ThreadLowerOpts {
+        auto_asserts: true,
+        ..Default::default()
+    };
+    let sv = compile_to_sv_with_opts(source, &opts);
+    for i in 4..8 {
+        let master = i % 2;
+        let label = format!("_auto_thread_t{i}_wait_until_s0");
+        assert!(!sv.contains(&format!("{label}:")));
+        for (case, polarity, target) in [("pending", "!", 1), ("complete", "", 0)] {
+            let prop = sv
+                .lines()
+                .find(|line| line.contains(&format!("{label}_{case}:")))
+                .expect("missing conditional response assertion");
+            assert!(
+                prop.ends_with(&format!(
+                    "&& {polarity}m{master}_r_ready |=> _t{i}_state == _t{i}_S{target}_wait_until)"
+                )),
+                "unexpected NIC400 response transition: {prop}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -45051,12 +45149,10 @@ end module TOne
     );
 }
 
-/// #1104 fence: a reset-bearing Vec reg whose SIZE is a param (not a literal)
-/// must keep the symbolic whole-vector reset loop even when written per-element
-/// across multiple blocks — a per-element split would hard-code indices and
-/// silently drop elements under an inst param override (N=4 default → 8).
+/// The reset of unwritten elements must follow N even when an instance
+/// overrides the default. Written lanes have one driver apiece.
 #[test]
-fn test_param_sized_vec_reset_not_split_1104() {
+fn test_param_sized_vec_reset_symbolic_uncovered_lanes_1104() {
     let src = r#"
 module TParam
   param N: const = 4;
@@ -45075,10 +45171,12 @@ module TParam
 end module TParam
 "#;
     let sv = compile_to_sv(src);
-    assert!(
-        sv.contains("__ri0"),
-        "param-sized Vec keeps the symbolic whole-vector reset loop:\n{sv}"
-    );
+    for i in 0..2 {
+        assert_eq!(sv.matches(&format!("v[{i}] <= 0;")).count(), 1, "{sv}");
+    }
+    assert!(sv.contains("for (genvar __ri0 = 0; __ri0 < N;"), "{sv}");
+    assert!(sv.contains("if (__ri0 != 0 && __ri0 != 1)"), "{sv}");
+    assert_eq!(sv.matches("v[__ri0] <= 0;").count(), 1, "{sv}");
 }
 
 /// #1104: the uncovered-element reset-only block must use the clock EDGE of the
