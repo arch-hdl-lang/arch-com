@@ -1,0 +1,33 @@
+-- Clock progress and sink fairness constrain input pins only.
+structure Fair (x : Nat → State) : Prop where
+  clock : ∀ i, ∃ j, i ≤ j ∧ readEdge (atCycle x j) (atCycle x (j+1)) = true
+  sink : ∀ i, n_pop_valid (atCycle x i) = true →
+    ∃ j, i ≤ j ∧ readEdge (atCycle x j) (atCycle x (j+1)) = true ∧
+      n_pop_ready (atCycle x j) = true
+
+private theorem persist {i : Nat} {p : Nat → Prop} (start : p i)
+    (next : ∀ k, i ≤ k → p k → p (k+1)) (j : Nat) (ij : i ≤ j) : p j := by
+  induction ij with
+  | refl => exact start
+  | step h ih => exact next _ h ih
+
+theorem service (r : Run x) (fair : Fair x) (i : Nat) (ne : depth (atCycle x i) ≠ 0) :
+    ∃ j, i ≤ j ∧ getBeat (atCycle x j) (atCycle x (j+1)) = true := by
+  refine Classical.byContradiction fun no => ?_
+  have advance (k : Nat) (ik : i ≤ k) :=
+    (crossing (r.step (k+1)) (r.active k) (r.active (k+1)) (bound r k)).1
+      (Bool.eq_false_iff.mpr fun h => no ⟨k,ik,h⟩)
+  obtain ⟨a,ia,ea⟩ := fair.clock i
+  have waiting := persist (p := fun k => depth (atCycle x k) ≠ 0)
+    ne (fun k ik => (advance k ik).1) a ia
+  have first := (advance a ia).2.1 waiting ea
+  obtain ⟨b,ab,eb⟩ := fair.clock (a+1)
+  have seen := persist (p := fun k => staged (atCycle x k)) first
+    (fun k ak => (advance k (by omega)).2.2.1) b ab
+  have valid := (advance b (by omega)).2.2.2.1 seen eb
+  obtain ⟨c,bc,ec,ready⟩ := fair.sink (b+1) valid
+  have held := persist (p := fun k => n_pop_valid (atCycle x k) = true) valid
+    (fun k bk => (advance k (by omega)).2.2.2.2) c bc
+  exact no ⟨c,by omega,by simp [getBeat,held,ready,ec]⟩
+
+#print axioms crossing

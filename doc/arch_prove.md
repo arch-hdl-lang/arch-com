@@ -27,13 +27,13 @@ ARCH type-checks the source and generates fresh SystemVerilog. Yosys maps the
 memory to registers and exports the transition relation. The
 [proof template](../proofs/lean_yosys/Prove/Fifo.lean.in) imports it with
 `#yosys_import`. Lean uses `bv_decide` to prove reset to zero occupancy and
-a transition law for every state with legal occupancy, every input and every
+a transition law for every state satisfying the inductive invariant, every input and every
 logical slot. The law checks the full/empty flags, ready/valid behavior,
 stalled output stability, retained words and the position of a new word,
 including simultaneous push and pop and pointer wraparound.
 
 A run starts with a sampled reset followed by active cycles without further
-reset. A transfer occurs when READY and VALID are both high. The
+reset. A transfer occurs when READY and VALID are both high at the relevant rising edge. The
 [reusable history theorems](../proofs/lean_yosys/YosysLean/Fifo.lean)
 then give, for every finite prefix of the run,
 
@@ -42,22 +42,64 @@ accepted words = delivered words ++ words still in physical FIFO order
 ```
 
 This equality includes duplicates and allows unlimited stalls. Only
-`eventual_delivery` requires fairness. Whenever `pop_valid` is high, the sink
-must assert `pop_ready` in that cycle or some later cycle. Every fixed accepted
+`eventual_delivery` requires fairness. For a single clock, whenever `pop_valid` is high,
+the sink must assert `pop_ready` in that cycle or some later cycle. Every fixed accepted
 prefix then becomes a prefix of the delivered history, even with continuing
 arrivals. There is no latency bound.
 
+## Dual-clock FIFOs
+
+```sh
+target/debug/arch prove examples/nic400/Nic400ArCdcFifo.arch
+for fifo in examples/nic400/*CdcFifo.arch; do
+  target/debug/arch prove "$fifo" || exit 1
+done
+```
+
+Two distinct clock domains on `wr_clk` and `rd_clk`, in that order, select
+the dual-clock proof. Yosys `clk2fflogic` retains both clock levels. Each
+step may see a write edge, a read edge, both, or neither. A rising edge
+samples the data and handshakes from the preceding state. The proof makes
+no frequency or phase assumptions. A common sampled reset clears both
+pointers and both stages of each synchronizer. The memory may start arbitrary.
+
+The [crossing proof](../proofs/lean_yosys/Prove/Async.lean.in) checks
+that a binary pointer advances exactly on the corresponding handshake and
+that exactly one source Gray bit changes per advance, including wraparound.
+It checks both synchronizer stages against their destination clock. A slow
+receiver can skip source values. Its synchronized pointer may change by
+multiple bits between samples.
+
+The invariant orders the modular pointer distances as follows.
+
+```text
+read-side occupancy estimate ≤ physical occupancy ≤ write-side occupancy estimate ≤ capacity
+```
+
+Each first-stage estimate lies between the corresponding second stage and
+physical occupancy. This allows empty to persist after a write and full to
+persist after a read. It prevents reads from an empty FIFO and writes to a
+full FIFO while preserving the same ordered history theorem.
+
+The [delivery proof](../proofs/lean_yosys/Prove/AsyncProgress.lean.in)
+assumes recurring read edges and, whenever data is valid, a current or
+future rising read edge with `pop_ready` asserted. Ready pulses between
+edges do not count. Two read edges suffice to make a waiting word visible
+if it has not already been consumed. Delivery covers already accepted words
+even if the write clock stops. Safety requires neither fairness assumption.
+
 ## Scope and replay
 
-The initial backend accepts single-clock, latency-zero, blocking FIFO declarations
-with standard `clk`, `rst`, `push_*` and `pop_*` ports, a UInt type parameter,
-literal power-of-two depth 2–256 and width 2–1024. It rejects LIFOs,
-OVERFLOW parameters and dual-clock FIFOs. Large models can exhaust Lean
-resources. A timeout or failed tool exits unsuccessfully.
+The backend accepts latency-zero blocking FIFOs with a single `clk` or the
+clock pair above, standard `rst`, `push_*` and `pop_*` ports, a UInt type
+parameter, literal power-of-two depth 2–256 and width 2–1024. It rejects
+LIFOs and OVERFLOW parameters. Large models can exhaust Lean resources.
+A timeout or failed tool exits unsuccessfully.
 
-The proof uses ideal clock steps and sampled reset polarity. Yosys
-`async2sync` models the active-low asynchronous reset of the NIC400 AHB FIFO.
-Analog reset timing, metastability and CDC behavior are outside this model.
+The proof uses ideal digital edges and sampled reset polarity. Single-clock
+designs use Yosys `async2sync`. The dual-clock model assumes coherent
+sampling and does not address metastability, glitches, physical Gray-bus
+skew or reset recovery/removal timing. Physical CDC sign-off is separate.
 The trusted path includes ARCH code generation, Yosys, the SMT import and
 Lean's native bit-vector proof evaluation. Replay prints theorem dependencies.
 
@@ -71,8 +113,10 @@ target/debug/arch prove tests/axi_dma/Mm2sFifo.arch --width 33 --out-dir fifo-pr
 (cd proofs/lean_yosys && lake env lean -s131072 ../../fifo-proof/Fifo.lean)
 ```
 
-Run the three configurations, unsupported-input tests and inverted-write
-mutation with one command. The mutation must yield a concrete counterexample.
+Run the single-clock regressions, all seven NIC400 CDC FIFOs and the
+active-high reset example in `examples/async_fifo.arch` with one command.
+The negative tests require concrete Lean counterexamples for inverted data,
+a bypassed synchronizer stage and a wrong clock.
 
 ```sh
 cargo test --test prove_cli -- --include-ignored --nocapture

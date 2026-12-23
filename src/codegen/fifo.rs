@@ -731,7 +731,7 @@ impl<'a> Codegen<'a> {
         self.line("// Gray-code helper functions");
         self.line("function automatic logic [PTR_W-1:0] bin2gray(input logic [PTR_W-1:0] b);");
         self.indent += 1;
-        self.line("return b ^ (b >> 1);");
+        self.line("bin2gray = b ^ (b >> 1);");
         self.indent -= 1;
         self.line("endfunction");
         self.line("function automatic logic [PTR_W-1:0] gray2bin(input logic [PTR_W-1:0] g);");
@@ -739,7 +739,7 @@ impl<'a> Codegen<'a> {
         self.line("logic [PTR_W-1:0] b;");
         self.line("b[PTR_W-1] = g[PTR_W-1];");
         self.line("for (int i = PTR_W-2; i >= 0; i--) b[i] = b[i+1] ^ g[i];");
-        self.line("return b;");
+        self.line("gray2bin = b;");
         self.indent -= 1;
         self.line("endfunction");
         self.line("");

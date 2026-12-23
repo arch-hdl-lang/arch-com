@@ -28,13 +28,13 @@ module AsyncBridge #(
   
   // Gray-code helper functions
   function automatic logic [PTR_W-1:0] bin2gray(input logic [PTR_W-1:0] b);
-    return b ^ (b >> 1);
+    bin2gray = b ^ (b >> 1);
   endfunction
   function automatic logic [PTR_W-1:0] gray2bin(input logic [PTR_W-1:0] g);
     logic [PTR_W-1:0] b;
     b[PTR_W-1] = g[PTR_W-1];
     for (int i = PTR_W-2; i >= 0; i--) b[i] = b[i+1] ^ g[i];
-    return b;
+    gray2bin = b;
   endfunction
   
   logic [DATA_WIDTH-1:0] mem [0:DEPTH-1];

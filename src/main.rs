@@ -391,7 +391,7 @@ enum Command {
         #[arg(long = "fp-compat", default_value = "riscv")]
         fp_compat: String,
     },
-    /// Prove single-clock FIFO correctness from generated RTL using Lean.
+    /// Prove single-clock or dual-clock FIFO correctness from generated RTL using Lean.
     Prove(prove::Args),
     /// Formal verification: emit SMT-LIB2 and invoke a bit-vector SMT solver.
     ///

@@ -17,40 +17,36 @@ elab "unfold_rtl" : tactic => do
 abbrev Index := BitVec @BITS@
 abbrev Word := BitVec @WIDTH@
 def reset (s : State) := @RESET@
-def depth (s : State) := n_wr_ptr s - n_rd_ptr s
-def Fits (s : State) := (depth s).ule @DEPTH@ = true
+@MODEL@
 def slot (s : State) (i : Index) : Word :=
-  let addr := (n_rd_ptr s + i).setWidth @ADDR@
+  let addr := (rd s + i).setWidth @ADDR@
   @LOOKUP@
-def putBeat (s : State) := n_push_valid s && n_push_ready s
-def getBeat (s : State) := n_pop_valid s && n_pop_ready s
 def bit (b : Bool) : Index := if b then 1 else 0
 def num (b : Bool) : Nat := if b then 1 else 0
-def tailSize (s : State) := depth s - bit (getBeat s)
+def tailSize (s t : State) := depth s - bit (getBeat s t)
 
--- The only RTL-specific proof obligations. Both use unconstrained state
--- and inputs. Sample reset at both endpoints for async2sync outputs.
+-- Reset establishes the invariant. Transfer covers arbitrary active steps.
 variable {s t : State}
-theorem clear (step : s_t s t) (on : reset s = true) : depth t = 0 := by
+theorem clear (step : s_t s t) (on : reset s = true) : depth t = 0 ∧ Safe t ∧ cleared t := by
   cases s
   cases t
   unfold_rtl
   bv_decide
 
 theorem transfer (step : s_t s t) (off : reset s = false) (active : reset t = false)
-    (bound : Fits s) (i : Index) :
-    Fits t ∧
-    (n_push_ready s = true ↔ depth s ≠ @DEPTH@) ∧
-    (n_pop_valid s = true ↔ depth s ≠ 0) ∧
-    (getBeat s = true → depth s ≠ 0) ∧
-    depth t = tailSize s + bit (putBeat s) ∧
+    (bound : Safe s) (i : Index) :
+    Safe t ∧
+    (n_push_ready s = true ↔ writeView s ≠ @DEPTH@) ∧
+    (n_pop_valid s = true ↔ readView s ≠ 0) ∧
+    (getBeat s t = true → depth s ≠ 0) ∧
+    depth t = tailSize s t + bit (putBeat s t) ∧
     (n_pop_valid s = true → n_pop_data s = slot s 0) ∧
-    (i.ult (tailSize s) = true → slot t i = slot s (i + bit (getBeat s))) ∧
-    (putBeat s = true → slot t (tailSize s) = n_push_data s) ∧
-    (n_pop_valid s = true → n_pop_ready s = false →
+    (i.ult (tailSize s t) = true → slot t i = slot s (i + bit (getBeat s t))) ∧
+    (putBeat s t = true → slot t (tailSize s t) = n_push_data s) ∧
+    (n_pop_valid s = true → getBeat s t = false →
       n_pop_valid t = true ∧ n_pop_data t = n_pop_data s) ∧
-    (n_full s = true ↔ depth s = @DEPTH@) ∧
-    (n_empty s = true ↔ depth s = 0) := by
+    (full s = true ↔ writeView s = @DEPTH@) ∧
+    (empty s = true ↔ readView s = 0) := by
   cases s
   cases t
   unfold_rtl
@@ -68,17 +64,17 @@ private theorem arithmetic (d : Index) (p g : Bool) (cap : d.ule @DEPTH@ = true)
   have pos : g = true → d.toNat ≠ 0 := fun hg hz => ne hg (BitVec.eq_of_toNat_eq hz)
   cases p <;> cases g <;> simp [bit,num,BitVec.ule,BitVec.toNat_sub,BitVec.toNat_add] at * <;> omega
 
-theorem move (step : s_t s t) (off : reset s = false) (active : reset t = false) (bound : Fits s) :
-    event (getBeat s) (n_pop_data s) ++ queue t =
-    queue s ++ event (putBeat s) (n_push_data s) := by
+theorem move (step : s_t s t) (off : reset s = false) (active : reset t = false) (bound : Safe s) :
+    event (getBeat s t) (n_pop_data s) ++ queue t =
+    queue s ++ event (putBeat s t) (n_push_data s) := by
   have law := transfer step off active bound
   obtain ⟨_,_,_,ne,update,head,_,add,_⟩ := law 0
-  let n := tailSize s
-  let rest := List.ofFn fun i : Fin n.toNat => slot s (BitVec.ofNat @BITS@ i.val + bit (getBeat s))
-  have len := arithmetic (depth s) (putBeat s) (getBeat s) bound ne
+  let n := tailSize s t
+  let rest := List.ofFn fun i : Fin n.toNat => slot s (BitVec.ofNat @BITS@ i.val + bit (getBeat s t))
+  have len := arithmetic (depth s) (putBeat s t) (getBeat s t) (capacity bound) ne
   change n.toNat + _ = _ ∧ (n + _).toNat = n.toNat + _ at len
-  have old : event (getBeat s) (n_pop_data s) ++ rest = queue s := by
-    cases g : getBeat s with
+  have old : event (getBeat s t) (n_pop_data s) ++ rest = queue s := by
+    cases g : getBeat s t with
     | false =>
       have size : n.toNat = (depth s).toNat := by simpa [g,num] using len.1
       simp only [event, Bool.false_eq_true, ite_false, List.nil_append]
@@ -87,7 +83,7 @@ theorem move (step : s_t s t) (off : reset s = false) (active : reset t = false)
       intro i hi hj
       simp [queue,rest,g,bit]
     | true =>
-      have valid := (Bool.and_eq_true_iff.mp (show (n_pop_valid s && n_pop_ready s) = true from g)).1
+      have valid : n_pop_valid s = true := by simp [getBeat] at g; exact g.1
       have size : (depth s).toNat = n.toNat + 1 := by rw [← len.1,g]; rfl
       simp only [event, ite_true, List.singleton_append]
       apply List.ext_getElem
@@ -96,19 +92,19 @@ theorem move (step : s_t s t) (off : reset s = false) (active : reset t = false)
       cases i with
       | zero => simpa [queue] using head valid
       | succ i => simp [rest,queue,g,bit,BitVec.ofNat_add]
-  have newQ : queue t = rest ++ event (putBeat s) (n_push_data s) := by
-    have size : (depth t).toNat = n.toNat + num (putBeat s) := by rw [update]; exact len.2
+  have newQ : queue t = rest ++ event (putBeat s t) (n_push_data s) := by
+    have size : (depth t).toNat = n.toNat + num (putBeat s t) := by rw [update]; exact len.2
     apply List.ext_getElem
     · simp [queue,size,rest,event,num]; split <;> simp
     intro i hi hj
-    have bd : i < n.toNat + num (putBeat s) := by simpa [queue,size] using hi
+    have bd : i < n.toNat + num (putBeat s t) := by simpa [queue,size] using hi
     by_cases lt : i < n.toNat
     · rw [List.getElem_append_left (by simpa [rest] using lt)]
       simp only [queue,rest,List.getElem_ofFn]
       apply (law (BitVec.ofNat @BITS@ i)).2.2.2.2.2.2.1
       change (BitVec.ofNat @BITS@ i).ult n = true
       simp [BitVec.ult,BitVec.toNat_ofNat]; omega
-    · have put : putBeat s = true := by unfold num at bd; split at bd <;> simp_all only <;> omega
+    · have put : putBeat s t = true := by unfold num at bd; split at bd <;> simp_all only <;> omega
       have eq : i = n.toNat := by rw [put] at bd; unfold num at bd; simp at bd; omega
       rw [List.getElem_append_right (by simp [rest]; omega)]
       simp [queue,rest,event,put,eq]
@@ -124,17 +120,17 @@ structure Run (x : Nat → State) : Prop where
 variable {x : Nat → State}
 abbrev atCycle (x : Nat → State) (k : Nat) := x (k+1)
 
-theorem init (r : Run x) : depth (x 1) = 0 := clear (r.step 0) r.start
+theorem init (r : Run x) : depth (x 1) = 0 := (clear (r.step 0) r.start).1
 
-theorem bound (r : Run x) (k : Nat) : Fits (atCycle x k) := by
+theorem bound (r : Run x) (k : Nat) : Safe (atCycle x k) := by
   induction k with
-  | zero => unfold Fits atCycle; rw [init r]; decide
+  | zero => exact (clear (r.step 0) r.start).2.1
   | succ k ih => exact (transfer (r.step (k+1)) (r.active k) (r.active (k+1)) ih 0).1
 
 def pushes (x : Nat → State) (k : Nat) :=
-  event (putBeat (atCycle x k)) (n_push_data (atCycle x k))
+  event (putBeat (atCycle x k) (atCycle x (k+1))) (n_push_data (atCycle x k))
 def pops (x : Nat → State) (k : Nat) :=
-  event (getBeat (atCycle x k)) (n_pop_data (atCycle x k))
+  event (getBeat (atCycle x k) (atCycle x (k+1))) (n_pop_data (atCycle x k))
 
 theorem ordered_payloads (r : Run x) (n : Nat) :
     history (pushes x) n = history (pops x) n ++ queue (atCycle x n) := by
@@ -149,20 +145,16 @@ theorem conservation (r : Run x) (n : Nat) :
   rw [ordered_payloads r]
   simp [queue]
 
-def Fair (x : Nat → State) :=
-  ∀ k, n_pop_valid (atCycle x k) = true → ∃ j, k ≤ j ∧ n_pop_ready (atCycle x j) = true
-
+@PROGRESS@
 theorem eventual_delivery (r : Run x) (fair : Fair x) (n : Nat) :
     ∃ j, n ≤ j ∧ history (pushes x) n <+: history (pops x) j := by
-  have valid (k : Nat) (ne : queue (atCycle x k) ≠ []) :
-      n_pop_valid (atCycle x k) = true := by
-    apply (transfer (r.step (k+1)) (r.active k) (r.active (k+1)) (bound r k) 0).2.2.1.mpr
-    intro empty
-    exact ne (by simp [queue,empty])
-  apply delivery (fun i => n_pop_ready (atCycle x i) = true) (ordered_payloads r)
-  · exact fun i ne => fair i (valid i ne)
-  · intro i ne ready
-    simp [pops,event,getBeat,valid i ne,ready]
+  apply delivery (fun j => getBeat (atCycle x j) (atCycle x (j+1)) = true) (ordered_payloads r)
+  · intro i ne
+    apply service r fair i
+    intro zero
+    exact ne (by simp [queue,zero])
+  · intro i _ fire
+    simp [pops,event,fire]
 
 #print axioms ordered_payloads
 #print axioms conservation

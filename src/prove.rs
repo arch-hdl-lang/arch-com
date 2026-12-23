@@ -39,20 +39,36 @@ struct Shape {
     depth: u32,
     width: u32,
     low: bool,
+    dual: bool,
 }
 
 impl Shape {
     fn check(f: &FifoDecl, width: Option<u32>) -> Result<Self> {
+        let dual = arch::resolve::detect_async_fifo(&f.ports);
+        let clocks: Vec<_> = f
+            .ports
+            .iter()
+            .filter(|p| matches!(p.ty, TypeExpr::Clock(_)))
+            .map(|p| p.name.name.as_str())
+            .collect();
+        if f.ports
+            .iter()
+            .any(|p| matches!(p.ty, TypeExpr::Clock(_)) && p.direction != Direction::In)
+        {
+            bail!("FIFO clocks must be inputs");
+        }
+        if dual {
+            if clocks != ["wr_clk", "rd_clk"] {
+                bail!("expected wr_clk then rd_clk in distinct domains");
+            }
+        } else if clocks != ["clk"] {
+            bail!("expected clk or two clocks in distinct domains");
+        }
         if !matches!(f.kind, FifoKind::Fifo)
             || f.latency != 0
-            || f.ports
-                .iter()
-                .filter(|p| matches!(p.ty, TypeExpr::Clock(_)))
-                .count()
-                != 1
             || f.params.iter().any(|p| p.name.name == "OVERFLOW")
         {
-            bail!("arch prove supports single-clock latency-0 FIFO declarations without OVERFLOW");
+            bail!("arch prove supports latency-0 FIFO declarations without OVERFLOW");
         }
         let depth = f
             .params
@@ -73,7 +89,6 @@ impl Shape {
         };
         let mut low = false;
         for (name, dir) in [
-            ("clk", Direction::In),
             ("rst", Direction::In),
             ("push_valid", Direction::In),
             ("push_ready", Direction::Out),
@@ -90,14 +105,18 @@ impl Shape {
                 bail!("expected FIFO port {name} with direction {dir:?}")
             };
             match (name, &port.ty) {
-                ("clk", TypeExpr::Clock(_)) => (),
                 ("rst", TypeExpr::Reset(_, level)) => low = matches!(level, ResetLevel::Low),
                 ("push_data" | "pop_data", TypeExpr::Named(id)) if &id.name == ty => (),
                 ("push_valid" | "pop_valid" | "push_ready" | "pop_ready", TypeExpr::Bool) => (),
                 _ => bail!("unsupported FIFO port type for {name}"),
             }
         }
-        Ok(Self { depth, width, low })
+        Ok(Self {
+            depth,
+            width,
+            low,
+            dual,
+        })
     }
 
     // Only numbers and fixed strings enter the Lean source.
@@ -108,7 +127,25 @@ impl Shape {
             lookup.push_str(&format!("bif addr == {i} then «n_mem[{i}]» s else\n  "));
         }
         lookup.push_str(&format!("«n_mem[{}]» s", self.depth - 1));
+        let (model, progress) = if self.dual {
+            (
+                include_str!("../proofs/lean_yosys/Prove/Async.lean.in"),
+                include_str!("../proofs/lean_yosys/Prove/AsyncProgress.lean.in"),
+            )
+        } else {
+            (
+                include_str!("../proofs/lean_yosys/Prove/Sync.lean.in"),
+                include_str!("../proofs/lean_yosys/Prove/SyncProgress.lean.in"),
+            )
+        };
+        let mut decode = String::from("g");
+        for i in 1..=addr {
+            decode.push_str(&format!(" ^^^ (g >>> {i})"));
+        }
         include_str!("../proofs/lean_yosys/Prove/Fifo.lean.in")
+            .replace("@MODEL@", model)
+            .replace("@PROGRESS@", progress)
+            .replace("@DECODE@", &decode)
             .replace("@ADDR@", &addr.to_string())
             .replace("@BITS@", &(addr + 1).to_string())
             .replace("@WIDTH@", &self.width.to_string())
@@ -170,14 +207,24 @@ pub fn run(args: Args) -> Result<()> {
     let specialize = args.width.map_or_else(String::new, |w| {
         format!("chparam -set DATA_WIDTH {w} {name}\n")
     });
+    // Preserve both clock levels and the sampled inputs at each edge.
+    let lower = if shape.dual {
+        "clk2fflogic\nopt_clean"
+    } else {
+        "async2sync\nopt\ndffunmap"
+    };
+    // Keep the first stages observable even if faulty RTL bypasses them.
+    let keep = if shape.dual {
+        "setattr -set keep 1 w:*_gray_s1\n"
+    } else {
+        ""
+    };
     let script = format!(
         "read_verilog -sv fifo.sv
-{specialize}prep -flatten -top {name}
+{specialize}{keep}prep -flatten -top {name}
 check -assert
 memory_map
-async2sync
-opt
-dffunmap
+{lower}
 write_smt2 -wires fifo.smt2
 "
     );
@@ -199,6 +246,11 @@ write_smt2 -wires fifo.smt2
                 .ok_or_else(|| miette::miette!("expected UTF-8 proof path"))?,
         ],
     )?;
-    println!("PROVED {name} (depth {}, width {}) via Lean: reset, capacity, handshakes, stall stability, conservation, ordered payloads and eventual delivery under fair pop_ready",shape.depth,shape.width);
+    let fairness = if shape.dual {
+        "recurring read edges and fair pop_ready on read edges"
+    } else {
+        "fair pop_ready"
+    };
+    println!("PROVED {name} (depth {}, width {}) via Lean: reset, capacity, handshakes, stall stability, conservation, ordered payloads and eventual delivery under {fairness}",shape.depth,shape.width);
     Ok(())
 }
