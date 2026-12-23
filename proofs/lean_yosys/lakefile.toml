@@ -7,3 +7,7 @@ srcDir = "vendor"
 
 [[lean_lib]]
 name = "YosysLean"
+
+[[lean_exe]]
+name = "yosyslean"
+root = "Main"
