@@ -1,0 +1,31 @@
+/// Set flags around a counted wait and check the dispatch fast path.
+pipeline WaitPipe
+  port clk: in Clock<SysDomain>;
+  port rst: in Reset<Sync, High>;
+  port go: in Bool;
+  port ready: in Bool;
+  port out_flag: out Bool;
+  port out_done: out Bool;
+  port out_cnt: out UInt<3>;
+
+  stage Work
+    reg flag: Bool reset rst => false;
+    reg done: Bool reset rst => false;
+    reg cnt: UInt<3> reset rst => 0;
+
+    seq on clk rising
+      wait until go;
+      flag <= true;
+      do
+        cnt <= (cnt + 1).trunc<3>();
+      until ready;
+      done <= true;
+    end seq
+
+    comb
+      out_flag = flag;
+      out_done = done;
+      out_cnt = cnt;
+    end comb
+  end stage Work
+end pipeline WaitPipe

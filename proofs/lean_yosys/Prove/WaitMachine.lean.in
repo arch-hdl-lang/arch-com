@@ -1,0 +1,67 @@
+
+abbrev Phase := BitVec @WIDTH@
+def phase (s : State) : Phase := @PHASE@
+def legal (s : State) := phase s ≤ (@COUNT@ : Phase)
+def busy (s : State) := phase s != 0
+def dispatch (s : State) := !busy s && @LAUNCH@
+def guardAt (p : Phase) (s : State) : Bool := @GUARD@
+def current (s : State) : Phase := bif busy s then phase s else 1
+def advance (s : State) := guardAt (current s) s
+def ready (s : State) := current s == @COUNT@ && advance s
+def expected (s : State) : Phase :=
+  bif !(busy s || dispatch s) || ready s then 0
+  else bif advance s then current s + 1 else current s
+
+variable {s t : State}
+theorem phase_reset (step : s_t s t) (on : reset s = true) :
+    phase t = 0 ∧ legal t ∧ @RESETS@ := by
+  cases s
+  cases t
+  unfold_pipe
+  bv_decide
+
+theorem phase_step (step : s_t s t) (off : reset s = false) (active : reset t = false)
+    (ok : legal s) :
+    legal t ∧ phase t = expected s ∧
+    (phase s ≠ 0 →
+      (guardAt (phase s) s = false → phase t = phase s) ∧
+      (guardAt (phase s) s = true → phase t = 0 ∨ phase s < phase t)) ∧
+    n_@MID@_stall s = busy s ∧ @EFFECTS@ := by
+  cases s
+  cases t
+  unfold_pipe
+  bv_decide
+
+def cycle (x : Nat → State) (k : Nat) := x (k+1)
+def phases (x : Nat → State) (k : Nat) := phase (cycle x k)
+def guards (x : Nat → State) (p : Phase) (k : Nat) := guardAt p (cycle x k)
+def FairRun (x : Nat → State) := FairWait (phases x) (guards x)
+
+theorem legalAt (r : Run x) (k : Nat) : legal (cycle x k) := by
+  induction k with
+  | zero => exact (phase_reset (r.step 0) r.start).2.1
+  | succ k ih => exact (phase_step (r.step (k+1)) (r.active k) (r.active (k+1)) ih).1
+
+theorem progress (r : Run x) : WaitStep (phases x) (guards x) := fun k =>
+  (phase_step (r.step (k+1)) (r.active k) (r.active (k+1)) (legalAt r k)).2.2.1
+
+theorem eventually_idle (r : Run x) (fair : FairRun x) (i : Nat) :
+    ∃ j, i ≤ j ∧ busy (cycle x j) = false := by
+  obtain ⟨j,h,idle⟩ := wait_idle (progress r) fair i
+  exact ⟨j,h,by simp [busy, ← show phases x j = phase (cycle x j) from rfl, idle]⟩
+
+theorem blocked (r : Run x) (i : Nat) (waiting : busy (cycle x i) = true)
+    (never : ∀ j, i ≤ j → guards x (phases x i) j = false) (j : Nat) (le : i ≤ j) :
+    busy (cycle x j) = true ∧ ready (cycle x j) = false := by
+  have same := stays (progress r) i (by simpa [busy,phases] using waiting) never j le
+  have hold := never j le
+  unfold phases at same
+  unfold guards phases at hold
+  have now : busy (cycle x j) = true := by
+    unfold busy
+    rw [same]
+    exact waiting
+  exact ⟨now, by simp [ready, advance, current, now, same, hold]⟩
+
+#print axioms phase_reset
+#print axioms phase_step

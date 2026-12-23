@@ -86,47 +86,84 @@ automatic for stages that never stall.
 ```sh
 target/debug/arch prove tests/pipeline_wait_stage.arch --out-dir wait-proof
 target/debug/arch prove tests/pipeline_log_wait.arch
+target/debug/arch prove tests/pipeline_multi_wait.arch
+target/debug/arch prove tests/pipeline_wait_worker.arch
+target/debug/arch prove tests/pipeline_wait_back_to_back.arch
 ```
 
-The [wait proof](../proofs/lean_yosys/Prove/WaitPipeline.lean.in) checks the
-actual FSM and valid bits. The CLI infers the three-stage pattern from
-assignments. The first stage registers a UInt request. The middle stage
-waits on a Bool input expression and captures a UInt response from an
-input. The last stage registers that response and drives a direct data
-output and an optional direct copy of its valid bit. Request and response
-widths may differ. Diagnostic logs do not affect the contract. Multiple waits, `do ... until`, extra stall or
-flush controls and other stage shapes are outside this contract.
+Each top-level `wait until` or `do ... until` in the waiting stage has its
+own numbered phase. Zero means idle. The [machine proof](../proofs/lean_yosys/Prove/WaitMachine.lean.in)
+checks reset, legal phase encodings, exact transitions and register updates
+against generated RTL. It covers both ways of reaching the next wait.
 
-For example, when Fetch holds A and the FSM is idle, DataAccess dispatches
-A and Fetch can capture B on the same edge. If `mem_valid` is already high,
-A completes immediately. Otherwise the FSM reserves one outstanding slot
-and holds B in Fetch until A completes. While busy, the old DataAccess
-valid bit can remain set. The proof checks that Writeback sees a bubble
-instead of replaying stale data.
+- On dispatch, the first guard is tested immediately. A true guard skips
+  the first `do` body and runs the statements following that wait. A false
+  guard runs the body and enters phase one.
+- In a numbered phase, a `do` body runs on each edge, including the edge
+  on which the guard succeeds. Intervening assignments run on success.
+  The next phase tests its own guard on a later edge. Assignments read
+  pre-edge values and the last enabled write to a register wins.
 
-After a reset edge, with reset inactive thereafter, Lean establishes
+**Fairness.** For every cycle i in a nonzero phase p, the guard for p must
+be true at some cycle j ≥ i. Guards can pulse on different cycles. There
+is no latency bound and no readiness obligation during idle cycles.
+In `MultiWait`, for example, `permit`, `issue_ready` and `mem_valid` can each
+arrive separately. A pulse of `mem_valid` before the response phase does
+not discharge a later wait for data.
 
-- `dispatch_order` gives the accepted address list as dispatched addresses
+The [progress proof](../proofs/lean_yosys/YosysLean/Pipeline.lean) uses the
+finite number of remaining phase encodings. While a guard is false the
+phase holds. Once it succeeds, the FSM returns to idle or advances to a
+strictly higher phase. This proves eventual completion even if each wait
+takes an arbitrarily long finite time. Conversely, `starvation` proves
+that if a pending guard stays false forever, retirement remains behind
+the accepted count at that point. Safety and starvation require no
+fairness. All results assume reset at the start and no later reset.
+
+#### Request, wait and writeback
+
+The [three-stage proof](../proofs/lean_yosys/Prove/WaitPipeline.lean.in)
+infers a registered UInt request, one waiting stage with a final UInt
+input capture, and registered writeback with direct data and optional
+valid outputs. Request and response widths may differ.
+
+When Fetch holds A, the idle FSM can dispatch A and accept B on one
+edge. B stays in Fetch until A completes. The old DataAccess valid bit
+may remain high during a wait. The proof checks that Writeback sees a
+bubble on those edges.
+
+- `dispatch_order` gives accepted addresses as dispatched addresses
   followed by any address still in Fetch.
-- `outstanding` counts exactly one more dispatch than sampled response
-  when busy, and equal counts when idle.
-- `ordered_payloads` gives the sampled response list as retired words
-  followed by pending valid words. `conservation` counts each accepted
-  request in exactly one of Fetch, the outstanding slot, response storage
-  or retirement.
-- `response_delivery` proves delivery of sampled data without fairness.
-  `eventual_delivery` additionally assumes that whenever the FSM is busy,
-  the wait guard is true at some current or later cycle. Every accepted
-  prefix then dispatches in order, receives one response per request and
-  has those responses retired in order. Readiness can be low indefinitely
-  while idle. `starvation` proves why readiness matters when busy. If it
-  never returns, the accepted count at that point stays ahead of retirement.
+- `outstanding` counts one outstanding request across the entire sequence
+  of waits, regardless of the number of completed intermediate phases.
+- `ordered_payloads` gives sampled responses as retired words followed by
+  pending valid words. `conservation` accounts for every accepted request.
+- `response_delivery` proves retirement of sampled data without fairness.
+  Under the fairness assumption, `eventual_delivery` proves that each
+  accepted prefix dispatches in order, receives one response per request
+  and has those responses retired in order.
 
-Neither example exports a memory request port or response ID. The contract
-counts dispatch at the internal stage boundary and retirement using the
-internal Writeback valid bit. It preserves each sampled `mem_data` word
-and cannot establish what value external memory should return for an
-address. The logging example checks hardware behavior only.
+The examples have no external request port or response ID. The proof
+tracks internal dispatch, sampled data and writeback. The value that
+external memory should return for an address is outside this contract.
+
+#### Standalone worker
+
+The [worker proof](../proofs/lean_yosys/Prove/WaitWorker.lean.in) counts a
+new iteration on every idle edge. Retirement uses the internal valid
+bit qualified by idle. A sticky user flag such as `out_done` is not a
+completion pulse. Lean checks the flag and counter equations separately.
+`conservation` accounts for accepted iterations as retired, waiting or
+complete and pending retirement. Under fairness every accepted prefix
+eventually retires. These workers have no response payload stream.
+
+Both shapes support Bool input guards with literals, `not`, `and` and
+`or`. Stage actions support direct register assignments, decimal and
+Boolean literals, copies, wrapping addition and subtraction and explicit
+truncation of sums and differences to the register width. Use literal
+resets and direct worker outputs. Diagnostic logs are ignored. Extra
+stall or flush controls, nested control flow, and multiple distinct
+waiting stages in one pipeline are outside these contracts.
 
 ### Pipeline replay
 

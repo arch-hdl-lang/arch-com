@@ -7231,42 +7231,7 @@ fn test_pipeline_wait_until_do_until_runs_in_sim() {
     let td = tempfile::tempdir().expect("tempdir");
     let arch_path = td.path().join("WaitPipe.arch");
     let tb_path = td.path().join("tb_wait_pipe.cpp");
-    std::fs::write(
-        &arch_path,
-        r#"
-pipeline WaitPipe
-  port clk: in Clock<SysDomain>;
-  port rst: in Reset<Sync, High>;
-  port go: in Bool;
-  port ready: in Bool;
-  port out_flag: out Bool;
-  port out_done: out Bool;
-  port out_cnt: out UInt<3>;
-
-  stage Work
-    reg flag: Bool reset rst => false;
-    reg done: Bool reset rst => false;
-    reg cnt: UInt<3> reset rst => 0;
-
-    seq on clk rising
-      wait until go;
-      flag <= true;
-      do
-        cnt <= (cnt + 1).trunc<3>();
-      until ready;
-      done <= true;
-    end seq
-
-    comb
-      out_flag = flag;
-      out_done = done;
-      out_cnt = cnt;
-    end comb
-  end stage Work
-end pipeline WaitPipe
-"#,
-    )
-    .expect("write arch");
+    std::fs::write(&arch_path, include_str!("pipeline_wait_worker.arch")).expect("write arch");
     std::fs::write(
         &tb_path,
         r#"
@@ -7358,42 +7323,7 @@ fn test_pipeline_wait_stage_fastpath_sets_inter_wait_assign_in_sim() {
     let td = tempfile::tempdir().expect("tempdir");
     let arch_path = td.path().join("WaitPipe.arch");
     let tb_path = td.path().join("tb_wait_pipe_fastpath.cpp");
-    std::fs::write(
-        &arch_path,
-        r#"
-pipeline WaitPipe
-  port clk: in Clock<SysDomain>;
-  port rst: in Reset<Sync, High>;
-  port go: in Bool;
-  port ready: in Bool;
-  port out_flag: out Bool;
-  port out_done: out Bool;
-  port out_cnt: out UInt<3>;
-
-  stage Work
-    reg flag: Bool reset rst => false;
-    reg done: Bool reset rst => false;
-    reg cnt: UInt<3> reset rst => 0;
-
-    seq on clk rising
-      wait until go;
-      flag <= true;
-      do
-        cnt <= (cnt + 1).trunc<3>();
-      until ready;
-      done <= true;
-    end seq
-
-    comb
-      out_flag = flag;
-      out_done = done;
-      out_cnt = cnt;
-    end comb
-  end stage Work
-end pipeline WaitPipe
-"#,
-    )
-    .expect("write arch");
+    std::fs::write(&arch_path, include_str!("pipeline_wait_worker.arch")).expect("write arch");
     std::fs::write(
         &tb_path,
         r#"
@@ -7470,38 +7400,8 @@ fn test_pipeline_wait_stage_fastpath_back_to_back_in_sim() {
     let td = tempfile::tempdir().expect("tempdir");
     let arch_path = td.path().join("WaitPipeBackToBack.arch");
     let tb_path = td.path().join("tb_wait_pipe_back_to_back.cpp");
-    std::fs::write(
-        &arch_path,
-        r#"
-pipeline WaitPipeBackToBack
-  port clk: in Clock<SysDomain>;
-  port rst: in Reset<Sync, High>;
-  port go: in Bool;
-  port ready: in Bool;
-  port out_hits: out UInt<4>;
-  port out_cnt: out UInt<3>;
-
-  stage Work
-    reg hits: UInt<4> reset rst => 0;
-    reg cnt: UInt<3> reset rst => 0;
-
-    seq on clk rising
-      wait until go;
-      hits <= (hits + 1).trunc<4>();
-      do
-        cnt <= (cnt + 1).trunc<3>();
-      until ready;
-    end seq
-
-    comb
-      out_hits = hits;
-      out_cnt = cnt;
-    end comb
-  end stage Work
-end pipeline WaitPipeBackToBack
-"#,
-    )
-    .expect("write arch");
+    std::fs::write(&arch_path, include_str!("pipeline_wait_back_to_back.arch"))
+        .expect("write arch");
     std::fs::write(
         &tb_path,
         r#"
@@ -7585,42 +7485,7 @@ fn test_pipeline_wait_stage_fastpath_verilator_behavior() {
     let obj_dir = td.path().join("obj_dir");
     let arch_bin = env!("CARGO_BIN_EXE_arch");
 
-    std::fs::write(
-        &arch_path,
-        r#"
-pipeline WaitPipe
-  port clk: in Clock<SysDomain>;
-  port rst: in Reset<Sync, High>;
-  port go: in Bool;
-  port ready: in Bool;
-  port out_flag: out Bool;
-  port out_done: out Bool;
-  port out_cnt: out UInt<3>;
-
-  stage Work
-    reg flag: Bool reset rst => false;
-    reg done: Bool reset rst => false;
-    reg cnt: UInt<3> reset rst => 0;
-
-    seq on clk rising
-      wait until go;
-      flag <= true;
-      do
-        cnt <= (cnt + 1).trunc<3>();
-      until ready;
-      done <= true;
-    end seq
-
-    comb
-      out_flag = flag;
-      out_done = done;
-      out_cnt = cnt;
-    end comb
-  end stage Work
-end pipeline WaitPipe
-"#,
-    )
-    .expect("write arch");
+    std::fs::write(&arch_path, include_str!("pipeline_wait_worker.arch")).expect("write arch");
 
     std::fs::write(
         &tb_path,

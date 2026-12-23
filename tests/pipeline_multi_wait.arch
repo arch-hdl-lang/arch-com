@@ -1,0 +1,50 @@
+//! Exercise a held request, an intermediate handshake and a delayed memory reply.
+domain SysDomain
+  freq_mhz: 100
+end domain SysDomain
+
+/// Wait for permission, issue acceptance and a response before writeback.
+pipeline MultiWait
+  port clk: in Clock<SysDomain>;
+  port rst: in Reset<Sync>;
+  port addr_in: in UInt<32>;
+  port data_out: out UInt<32>;
+  port permit: in Bool;
+  port issue_ready: in Bool;
+  port mem_valid: in Bool;
+  port mem_data: in UInt<32>;
+
+  stage Fetch
+    reg addr: UInt<32> reset rst => 0;
+    seq on clk rising
+      addr <= addr_in;
+    end seq
+  end stage Fetch
+
+  stage DataAccess
+    reg attempts: UInt<4> reset rst => 0;
+    reg sent: Bool reset rst => false;
+    reg data: UInt<32> reset rst => 0;
+    seq on clk rising
+      sent <= false;
+      do
+        attempts <= attempts +% 1;
+      until permit;
+      wait until issue_ready;
+      sent <= true;
+      wait until mem_valid;
+      data <= mem_data;
+    end seq
+  end stage DataAccess
+
+  stage Writeback
+    reg result: UInt<32> reset rst => 0;
+    seq on clk rising
+      result <= DataAccess.data;
+    end seq
+    comb
+      data_out = result;
+    end comb
+  end stage Writeback
+
+end pipeline MultiWait
