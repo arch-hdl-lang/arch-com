@@ -362,11 +362,8 @@ fn rejects_unmodeled_wait_controls() {
             "additional stalls or flushes",
         ),
         (
-            design.replace(
-                "wait until mem_valid;",
-                "wait until mem_valid;\n      wait until mem_valid;",
-            ),
-            "one wait until",
+            design.replace("wait until mem_valid;", "wait until addr_in == 0;"),
+            "pipeline control requires Bool inputs",
         ),
     ] {
         std::fs::write(&file, source).unwrap();
@@ -456,4 +453,73 @@ fn pipeline_wait_delivery_and_mutations() {
         "writeback_valid_r <= dataaccess_valid_r;",
     );
     reject_mutation(&dir, "fetch_addr <= addr_in;", "fetch_addr <= ~addr_in;");
+}
+
+#[test]
+#[ignore = "requires Yosys and the Lean toolchain pinned in proofs/lean_yosys"]
+fn pipeline_multi_wait_and_mutations() {
+    let tmp = tempfile::tempdir().unwrap();
+    for (source, name) in [
+        ("tests/pipeline_wait_worker.arch", "WaitPipe"),
+        (
+            "tests/pipeline_wait_back_to_back.arch",
+            "WaitPipeBackToBack",
+        ),
+        ("tests/pipeline_multi_wait.arch", "MultiWait"),
+    ] {
+        let out = arch()
+            .args([source, "--out-dir"])
+            .arg(tmp.path().join(name))
+            .output()
+            .unwrap();
+        let ok = out.status.success();
+        let log = report(out);
+        assert!(
+            ok && log.contains(&format!("PROVED {name} "))
+                && log.contains("Pipe.phase_step")
+                && log.contains("Pipe.conservation")
+                && log.contains("Pipe.eventual_delivery")
+                && log.contains("Pipe.starvation")
+                && !log.contains("sorryAx"),
+            "{log}"
+        );
+        if name == "MultiWait" {
+            assert!(
+                log.contains("Pipe.dispatch_order") && log.contains("Pipe.ordered_payloads"),
+                "{log}"
+            );
+        }
+        println!("{log}");
+    }
+    let worker = tmp.path().join("WaitPipe");
+    // Drop the inter-wait action only on the fast path (#590).
+    reject_mutation(
+        &worker,
+        "if (go) begin\n            work_flag <= 1'b1;",
+        "if (go) begin\n            work_flag <= 1'b0;",
+    );
+    // Suppress the do-body update on the exit edge.
+    reject_mutation(
+        &worker,
+        "work_cnt <= 3'((work_cnt + 1));",
+        "if (!ready) work_cnt <= 3'((work_cnt + 1));",
+    );
+    let multi = tmp.path().join("MultiWait");
+    reject_mutation(&multi, "if (issue_ready) begin", "if (mem_valid) begin");
+    reject_mutation(
+        &multi,
+        "dataaccess_fsm_state <= 2'd2;",
+        "dataaccess_fsm_state <= 2'd3;",
+    );
+    reject_mutation(
+        &multi,
+        "dataaccess_fsm_state <= 2'd3;",
+        "dataaccess_fsm_state <= 2'd2;",
+    );
+    // The first do body also runs on a failed idle dispatch.
+    reject_mutation(
+        &multi,
+        "dataaccess_attempts <= (4 > 1 ? 4 : 1)'(dataaccess_attempts + 1);",
+        "if (dataaccess_fsm_state != 0) dataaccess_attempts <= 4'(dataaccess_attempts + 1);",
+    );
 }

@@ -127,3 +127,65 @@ theorem flow (initial : (cell 0).valid = false)
     simpa [send, ready] using h
 
 end YosysLean.Pipeline
+
+namespace YosysLean.Pipeline
+variable {w : Nat} {phase : Nat → BitVec w} {guard : BitVec w → Nat → Bool}
+
+/-- A pending phase must eventually see its own guard. Other phases need
+not be ready at the same time. Zero denotes idle. -/
+def FairWait (phase : Nat → BitVec w) (guard : BitVec w → Nat → Bool) : Prop :=
+  ∀ i, phase i ≠ 0 → ∃ j, i ≤ j ∧ guard (phase i) j = true
+
+def WaitStep (phase : Nat → BitVec w) (guard : BitVec w → Nat → Bool) : Prop :=
+  ∀ i, phase i ≠ 0 →
+    (guard (phase i) i = false → phase (i+1) = phase i) ∧
+    (guard (phase i) i = true → phase (i+1) = 0 ∨ phase i < phase (i+1))
+
+theorem stays (step : WaitStep phase guard) (i : Nat) (active : phase i ≠ 0)
+    (never : ∀ j, i ≤ j → guard (phase i) j = false) (j : Nat) (le : i ≤ j) :
+    phase j = phase i := by
+  induction le with
+  | refl => rfl
+  | @step k hk ih =>
+    exact ((step k (ih ▸ active : phase k ≠ 0)).1 (by rw [ih]; exact never k hk)).trans ih
+
+/-- Progress consumes the finite remaining phase range, not a time budget. -/
+theorem wait_idle (step : WaitStep phase guard) (fair : FairWait phase guard)
+    (i : Nat) : ∃ j, i ≤ j ∧ phase j = 0 := by
+  suffices ∀ fuel k, (phase k).toNat + fuel ≥ 2^w → ∃ j, k ≤ j ∧ phase j = 0 from
+    this (2^w) i (by omega)
+  intro fuel
+  induction fuel with
+  | zero =>
+    intro k h
+    have := (phase k).isLt
+    omega
+  | succ f ih =>
+    intro k bound
+    by_cases idle : phase k = 0
+    · exact ⟨k,Nat.le_refl _,idle⟩
+    obtain ⟨m,km,ok⟩ := fair k idle
+    have advance : ∃ j, k ≤ j ∧ (phase j = 0 ∨ phase k < phase j) := by
+      suffices ∀ n, k ≤ n → phase n = phase k ∨
+          ∃ j, k ≤ j ∧ (phase j = 0 ∨ phase k < phase j) by
+        rcases this m km with same | moved
+        · refine ⟨m+1,by omega,?_⟩
+          rw [← same]
+          exact (step m (by rwa [same])).2 (by rwa [same])
+        · exact moved
+      intro n le
+      induction le with
+      | refl => exact .inl rfl
+      | @step n kn prev =>
+        rcases prev with same | moved
+        · have h := step n (by rwa [same])
+          cases g : guard (phase n) n with
+          | false => exact .inl ((h.1 g).trans same)
+          | true => exact .inr ⟨n+1,Nat.le.step kn,by rw [← same]; exact h.2 g⟩
+        · exact .inr moved
+    obtain ⟨j,kj,done | larger⟩ := advance
+    · exact ⟨j,kj,done⟩
+    · change (phase k).toNat < (phase j).toNat at larger
+      obtain ⟨l,jl,h⟩ := ih j (by omega)
+      exact ⟨l,by omega,h⟩
+end YosysLean.Pipeline

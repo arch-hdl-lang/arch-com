@@ -103,66 +103,7 @@ fn output_contract(p: &PipelineDecl, stage: &StageDecl, reg: &str) -> Result<(St
     Ok((port, checks.join(" ∧ ")))
 }
 
-// A request register, a single outstanding wait with same-cycle bypass,
-// and a response register feeding writeback. Infer the interface from the
-// assignments, not the names of the pipeline or its stages.
-fn wait_pipeline(p: &PipelineDecl, reset: &str) -> Result<(String, String)> {
-    let [first, mid, last] = p.stages.as_slice() else {
-        bail!("expected three stages for a request/wait/writeback pipeline")
-    };
-    if !p.flush_directives.is_empty()
-        || !p.stall_conds.is_empty()
-        || p.stages.iter().any(|s| s.stall_cond.is_some())
-    {
-        bail!("wait pipeline proofs do not support additional stalls or flushes")
-    }
-    let (a, b, c) = (sequential(first), sequential(mid), sequential(last));
-    let (
-        [Stmt::Assign(req)],
-        [Stmt::WaitUntil(guard, _), Stmt::Assign(sample)],
-        [Stmt::Assign(out)],
-    ) = (a.as_slice(), b.as_slice(), c.as_slice())
-    else {
-        bail!("expected a registered request, one wait until followed by a response capture, and registered writeback")
-    };
-    let addr = ident(&req.target)?;
-    let data = ident(&sample.target)?;
-    let reg = ident(&out.target)?;
-    if [addr, data, reg].contains(&"valid_r") {
-        bail!("expected pipeline data registers")
-    }
-    if !matches!(&out.value.kind, ExprKind::FieldAccess(base, f) if ident(base)? == mid.name.name && f.name == data)
-    {
-        bail!("expected writeback of the wait-stage response")
-    }
-    let (output, pins) = output_contract(p, last, reg)?;
-    let request = ident(&req.value)?;
-    let input = ident(&sample.value)?;
-    let first = first.name.name.to_ascii_lowercase();
-    let mid = mid.name.name.to_ascii_lowercase();
-    let last = last.name.name.to_ascii_lowercase();
-    let lean = [
-        HEADER,
-        include_str!("../../proofs/lean_yosys/Prove/WaitPipeline.lean.in"),
-    ]
-    .concat()
-    .replace("@RESET@", reset)
-    .replace("@READY@", &control(p, guard)?)
-    .replace("@FIRST@", &first)
-    .replace("@MID@", &mid)
-    .replace("@FINAL@", &last)
-    .replace("@ADDR@", &format!("{first}_{addr}"))
-    .replace("@DATA@", &format!("{mid}_{data}"))
-    .replace("@REQ@", request)
-    .replace("@INPUT@", input)
-    .replace("@OUTPUT@", &output)
-    .replace("@PINS@", &pins)
-    .replace("@AW@", &input_width(p, request)?.to_string())
-    .replace("@DW@", &input_width(p, input)?.to_string());
-    let summary = "request order, conservation, response payloads and eventual delivery \
-                   under fair wait readiness";
-    Ok((lean, summary.into()))
-}
+mod wait;
 
 // Infer an identity transport contract from a chain of registered copies.
 fn transport(p: &PipelineDecl) -> Result<String> {
@@ -259,7 +200,7 @@ pub(super) fn prepare(p: &PipelineDecl) -> Result<(String, String)> {
         .flat_map(sequential)
         .any(|s| matches!(s, Stmt::WaitUntil(..) | Stmt::DoUntil { .. }))
     {
-        return wait_pipeline(p, &reset);
+        return wait::prepare(p, &reset);
     }
     let names: Vec<_> = p.stages.iter().map(|a| a.name.name.as_str()).collect();
     let cpu = p.name.name == "CpuPipe" && names == ["Fetch", "Decode", "Execute", "Writeback"];

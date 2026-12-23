@@ -1,8 +1,3 @@
-
--- An idle FSM can dispatch and finish in one edge. A miss reserves one
--- in-flight request while the front register captures the next address.
-def busy (s : State) := n_@MID@_fsm_state s
-def ready (s : State) := @READY@
 def front (s : State) : Packet (BitVec @AW@) := ⟨n_@FIRST@_valid_r s, n_@ADDR@ s⟩
 def incoming (s : State) : Packet (BitVec @AW@) := ⟨!busy s, n_@REQ@ s⟩
 def issue (s : State) := send (front s) (busy s)
@@ -13,9 +8,8 @@ def result (s : State) : Packet (BitVec @DW@) :=
   ⟨n_@MID@_valid_r s && !busy s, n_@DATA@ s⟩
 def last (s : State) : Packet (BitVec @DW@) := ⟨n_@FINAL@_valid_r s, n_@OUTPUT@ s⟩
 
-def Inv (s : State) := (front s).valid = false → busy s = false ∧ (result s).valid = false
+def Inv (s : State) := legal s ∧ ((front s).valid = false → busy s = false ∧ (result s).valid = false)
 
-variable {s t : State}
 theorem clear (step : s_t s t) (on : reset s = true) :
     Inv t ∧ (front t).valid = false ∧ busy t = false ∧
     (result t).valid = false ∧ (last t).valid = false := by
@@ -37,7 +31,6 @@ theorem transition (step : s_t s t) (off : reset s = false) (active : reset t = 
   unfold_pipe
   bv_decide
 
-def cycle (x : Nat → State) (k : Nat) := x (k+1)
 theorem invariant (r : Run x) (k : Nat) : Inv (cycle x k) := by
   induction k with
   | zero => exact (clear (r.step 0) r.start).1
@@ -88,20 +81,6 @@ theorem conservation (r : Run x) (n : Nat) :
       slot (cycle x n) + (words (front (cycle x n))).length := by
   rw [dispatch_order r, List.length_append, outstanding r, ordered_payloads r, List.length_append]
 
--- No latency bound and no readiness requirement while idle.
-def FairMemory (x : Nat → State) : Prop :=
-  ∀ i, busy (cycle x i) = true → ∃ j, i ≤ j ∧ ready (cycle x j) = true
-
-theorem eventually_idle (r : Run x) (fair : FairMemory x) (i : Nat) :
-    ∃ j, i ≤ j ∧ busy (cycle x j) = false := by
-  cases h : busy (cycle x i) with
-  | false => exact ⟨i, Nat.le_refl _, h⟩
-  | true =>
-    obtain ⟨j,le,ok⟩ := fair i h
-    refine ⟨j+1, by omega, ?_⟩
-    have next := (transition (r.step (j+1)) (r.active j) (r.active (j+1)) (invariant r j)).2.2.1
-    simpa [cycle] using next.trans (by simp [cycle] at ok; simp [ok])
-
 theorem response_delivery (r : Run x) : Flows (fun i => words (sample (cycle x i)))
     (fun i => words (send (last (cycle x i)) false)) := by
   obtain ⟨_,_,_,h,g⟩ := clear (r.step 0) r.start
@@ -117,7 +96,7 @@ theorem response_delivery (r : Run x) : Flows (fun i => words (sample (cycle x i
 -- A fair reply is necessary. If readiness stays low while busy, even
 -- draining every already-sampled response leaves a request undelivered.
 theorem starvation (r : Run x) (i : Nat) (waiting : busy (cycle x i) = true)
-    (never : ∀ j, i ≤ j → ready (cycle x j) = false) (j : Nat) (le : i ≤ j) :
+    (never : ∀ j, i ≤ j → guards x (phases x i) j = false) (j : Nat) (le : i ≤ j) :
     (outputs x j).length < (requests x i).length := by
   have frozen : responses x j = responses x i := by
     induction le with
@@ -125,13 +104,13 @@ theorem starvation (r : Run x) (i : Nat) (waiting : busy (cycle x i) = true)
     | @step k hk ih =>
       unfold responses at *
       rw [history, ih]
-      simp [words, sample, never k hk]
+      simp [words, sample, (blocked r i waiting never k hk).2]
   rw [dispatch_order r, List.length_append, outstanding r, ← frozen, ordered_payloads r,
     List.length_append, slot]
   simp [waiting]
   omega
 
-theorem eventual_delivery (r : Run x) (fair : FairMemory x) (n : Nat) :
+theorem eventual_delivery (r : Run x) (fair : FairRun x) (n : Nat) :
     ∃ b j, n ≤ b ∧ b ≤ j ∧ requests x n <+: issued x b ∧
       (issued x b).length = (responses x b).length ∧ responses x b <+: outputs x j ∧
       (requests x n).length ≤ (outputs x j).length := by

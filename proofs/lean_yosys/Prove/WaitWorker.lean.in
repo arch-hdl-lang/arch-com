@@ -1,0 +1,65 @@
+
+-- A standalone stage accepts one iteration on each idle edge. The raw
+-- valid bit may stay high during subsequent waits, so qualify it by idle.
+def complete (s : State) := n_@MID@_valid_r s && !busy s
+theorem clear (step : s_t s t) (on : reset s = true) :
+    busy t = false ∧ complete t = false := by
+  cases s
+  cases t
+  unfold_pipe
+  bv_decide
+
+theorem transition (step : s_t s t) (off : reset s = false) (active : reset t = false)
+    (ok : legal s) : busy t = !ready s ∧ complete t = ready s := by
+  cases s
+  cases t
+  unfold_pipe
+  bv_decide
+
+def count (b : Bool) : Nat := if b then 1 else 0
+def accepted (x : Nat → State) : Nat → Nat
+  | 0 => 0
+  | n+1 => accepted x n + count (!busy (cycle x n))
+def retired (x : Nat → State) : Nat → Nat
+  | 0 => 0
+  | n+1 => retired x n + count (complete (cycle x n))
+
+theorem conservation (r : Run x) (n : Nat) :
+    accepted x n = retired x n + count (busy (cycle x n)) + count (complete (cycle x n)) := by
+  induction n with
+  | zero =>
+    obtain ⟨a,b⟩ := clear (r.step 0) r.start
+    simp [cycle, accepted, retired, count, a, b]
+  | succ k ih =>
+    have h : busy (cycle x (k+1)) = !ready (cycle x k) ∧
+        complete (cycle x (k+1)) = ready (cycle x k) :=
+      transition (r.step (k+1)) (r.active k) (r.active (k+1)) (legalAt r k)
+    rw [accepted, retired, ih, h.1, h.2]
+    cases b : busy (cycle x k) <;> cases g : ready (cycle x k) <;> simp [count] <;> omega
+
+theorem eventual_delivery (r : Run x) (fair : FairRun x) (n : Nat) :
+    ∃ j, n ≤ j ∧ accepted x n ≤ retired x j := by
+  obtain ⟨k,nk,h⟩ := eventually_idle r fair n
+  have mono : accepted x n ≤ accepted x k := by
+    clear h
+    induction nk with
+    | refl => exact Nat.le_refl _
+    | step _ ih => rw [accepted]; omega
+  rw [conservation r k, h] at mono
+  refine ⟨k+1,by omega,?_⟩
+  rw [retired]
+  simpa [count] using mono
+
+theorem starvation (r : Run x) (i : Nat) (waiting : busy (cycle x i) = true)
+    (never : ∀ j, i ≤ j → guards x (phases x i) j = false) (j : Nat) (le : i ≤ j) :
+    retired x j < accepted x i := by
+  induction le with
+  | refl => rw [conservation r, waiting]; simp [count]; omega
+  | @step k hk ih =>
+    rw [retired]
+    simpa [complete, (blocked r i waiting never k hk).1, count] using ih
+
+#print axioms conservation
+#print axioms eventual_delivery
+#print axioms starvation
+end Pipe

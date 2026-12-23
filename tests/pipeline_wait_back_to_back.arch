@@ -1,0 +1,27 @@
+/// Count phase entries and wait cycles across back-to-back iterations.
+pipeline WaitPipeBackToBack
+  port clk: in Clock<SysDomain>;
+  port rst: in Reset<Sync, High>;
+  port go: in Bool;
+  port ready: in Bool;
+  port out_hits: out UInt<4>;
+  port out_cnt: out UInt<3>;
+
+  stage Work
+    reg hits: UInt<4> reset rst => 0;
+    reg cnt: UInt<3> reset rst => 0;
+
+    seq on clk rising
+      wait until go;
+      hits <= (hits + 1).trunc<4>();
+      do
+        cnt <= (cnt + 1).trunc<3>();
+      until ready;
+    end seq
+
+    comb
+      out_hits = hits;
+      out_cnt = cnt;
+    end comb
+  end stage Work
+end pipeline WaitPipeBackToBack
