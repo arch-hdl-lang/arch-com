@@ -1,4 +1,4 @@
-# Proving FIFO and arbiter correctness with Lean
+# Proving FIFO, pipeline and arbiter correctness with Lean
 
 Run from the ARCH repository root with Yosys and Lake on PATH. The
 [Lean project](../proofs/lean_yosys/lean-toolchain) pins Lean 4.34.1.
@@ -7,10 +7,71 @@ The command builds its Lean dependencies automatically. With an installed
 `--lean-project /path/to/arch-com/proofs/lean_yosys` from the matching revision.
 
 Pass the source files needed to elaborate a design. If there are several
-FIFOs or arbiters, the CLI lists their names. Use `--top` to select one.
+FIFOs, pipelines or arbiters, the CLI lists their names. Use `--top` to select one.
 Each proof covers the selected construct's generated RTL in isolation.
 The trusted path includes ARCH code generation, Yosys, the SMT import and
 Lean's native bit-vector proof evaluation. Replay prints theorem dependencies.
+
+## Pipelines
+
+```sh
+cargo build --bin arch
+target/debug/arch prove examples/simple_pipeline.arch
+target/debug/arch prove examples/cpu_pipeline.arch
+target/debug/arch prove tests/cvdp/pipelined_adder_32bit.arch
+target/debug/arch prove tests/pipeline_stalled.arch --out-dir pipe-proof
+```
+
+The [generated proof](../proofs/lean_yosys/Prove/Pipeline.lean.in) uses
+`bv_decide` to check reset and every stage's update against the Yosys
+transition relation for arbitrary register and input values. The
+[history proof](../proofs/lean_yosys/YosysLean/Pipeline.lean) composes the
+stages and inducts over cycles. For every finite prefix after a reset edge,
+while reset remains inactive, it proves
+
+- `conservation` gives **accepted = retired + pending + flushed** by count.
+- `balance` also accounts for every payload with multiplicity, including repeats.
+- `ordered_payloads` says retired words followed by pending words (oldest
+  first) form an ordered subsequence of the accepted words.
+- `lossless` gives exact list equality if no valid word was flushed.
+
+Acceptance samples a valid source when the first stage can advance.
+Retirement samples a valid last stage when it can advance. A blocked
+stage holds its word and sends a bubble. Backpressure propagates upstream.
+A flush cancels the target's **next** occupant. For example, if the stage
+holds A and advances while B arrives, A moves on and B is canceled. If
+stalled, the same flush cancels A instead. An empty slot costs nothing.
+A word can be accepted and immediately flushed. The history counts each
+cancellation from the stage equations, independently of any count deficit.
+There is no fairness or input stability assumption. A permanent stall can
+prevent delivery. Invalid data bits, including erasure on `clear`, are outside
+the payload guarantee.
+
+| Pipeline | Payload contract |
+| --- | --- |
+| Registered copies, including `SimplePipe` and `StalledPipe` | Every bit from the UInt input through the output, plus any direct final valid assignment |
+| [CpuPipe](../proofs/lean_yosys/Prove/CpuPayload.lean.in) | PC, destination and write intent through writeback. Separate local checks cover decode operand capture, forwarding, addition, writeback data and suppression of invalid writes |
+| [pipelined_adder_32bit](../proofs/lean_yosys/Prove/AdderPayload.lean.in) | For each `start`, the full 33-bit unsigned sum including carry, reconstructed at each stage from partial bytes and remaining operands. `done` agrees with final validity |
+
+The CPU and adder contracts are selected by pipeline and stage names. The
+CPU check follows the example's hazard and ALU equations. It does not
+establish ISA correctness or model an external register file. For other
+pipelines the CLI infers a chain of one direct register copy per stage,
+with a direct final output. Widths can be literal or a constant parameter
+with a literal default (2–1024 bits). The first stage can assign `valid_r`
+explicitly, otherwise every advancing cycle accepts a word. Stall, flush
+and valid conditions support Bool inputs, literals and `not`, `and`, `or`.
+Use one rising-edge clock and one reset. Wait stages, forward directives
+and other payload transformations need additional contracts.
+
+Replay a saved proof after an RTL edit or run the pipeline regressions
+including deliberate duplication, flush, ordering and payload faults.
+
+```sh
+(cd pipe-proof && yosys -qs pipeline.ys)
+(cd proofs/lean_yosys && lake env lean -s131072 ../../pipe-proof/Pipeline.lean)
+cargo test --test prove_cli pipeline_rtl_proofs_and_mutations -- --ignored --nocapture
+```
 
 ## Arbiters
 

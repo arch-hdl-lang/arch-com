@@ -17,6 +17,18 @@ fn report(out: Output) -> String {
 #[test]
 fn rejects_unsupported_targets_before_starting_tools() {
     for (args, reason) in [
+        (
+            vec!["tests/pipeline_wait_stage.arch"],
+            "without wait stages",
+        ),
+        (
+            vec!["tests/pipeline_init_reset.arch"],
+            "one pipeline clock and reset",
+        ),
+        (
+            vec!["examples/simple_pipeline.arch", "--width", "8"],
+            "only to FIFOs",
+        ),
         (vec!["examples/arbiter_latency2.arch"], "latency 1"),
         (
             vec!["examples/arbiter_custom_hook.arch"],
@@ -79,6 +91,8 @@ fn fifo_rtl_proofs_and_mutation() {
 fn reject_mutation(dir: &std::path::Path, original: &str, replacement: &str) {
     let (stem, proof) = if dir.join("Arbiter.lean").exists() {
         ("arbiter", "Arbiter.lean")
+    } else if dir.join("Pipeline.lean").exists() {
+        ("pipeline", "Pipeline.lean")
     } else {
         ("fifo", "Fifo.lean")
     };
@@ -273,5 +287,66 @@ fn nic400_generated_lock_arbiters() {
         &tmp.path().join("_arb_Nic400SlavePort_ar_lock"),
         "&& !request_release[hold_owner_r]",
         "&& request_release[hold_owner_r]",
+    );
+}
+
+#[test]
+#[ignore = "requires Yosys and the Lean toolchain pinned in proofs/lean_yosys"]
+fn pipeline_rtl_proofs_and_mutations() {
+    let tmp = tempfile::tempdir().unwrap();
+    for (source, name) in [
+        ("examples/simple_pipeline.arch", "SimplePipe"),
+        ("examples/cpu_pipeline.arch", "CpuPipe"),
+        (
+            "tests/cvdp/pipelined_adder_32bit.arch",
+            "pipelined_adder_32bit",
+        ),
+        ("tests/pipeline_stalled.arch", "StalledPipe"),
+    ] {
+        let out = arch()
+            .args([source, "--out-dir"])
+            .arg(tmp.path().join(name))
+            .output()
+            .unwrap();
+        let ok = out.status.success();
+        let log = report(out);
+        assert!(
+            ok && log.contains(&format!("PROVED {name} "))
+                && log.contains("Pipe.conservation")
+                && log.contains("Pipe.ordered_payloads")
+                && log.contains("Pipe.lossless")
+                && !log.contains("sorryAx"),
+            "{log}"
+        );
+        println!("{log}");
+    }
+    let stalled = tmp.path().join("StalledPipe");
+    // Replay the original certificate against a duplicate, a misdirected
+    // flush, a bypass of the oldest pending word, and bad result bits.
+    reject_mutation(
+        &stalled,
+        "capture_stall ? 1'b0 : capture_valid_r",
+        "capture_valid_r",
+    );
+    reject_mutation(&stalled, "if (kill_b) begin", "if (kill_a) begin");
+    reject_mutation(
+        &stalled,
+        "commit_word <= buffer_word;",
+        "commit_word <= capture_word;",
+    );
+    reject_mutation(
+        &tmp.path().join("CpuPipe"),
+        "writeback_rd <= execute_rd;",
+        "writeback_rd <= ~execute_rd;",
+    );
+    reject_mutation(
+        &tmp.path().join("CpuPipe"),
+        "decode_rs1_fwd = execute_alu_result;",
+        "decode_rs1_fwd = decode_rs1_val;",
+    );
+    reject_mutation(
+        &tmp.path().join("pipelined_adder_32bit"),
+        "assign Co = add3_c3;",
+        "assign Co = ~add3_c3;",
     );
 }

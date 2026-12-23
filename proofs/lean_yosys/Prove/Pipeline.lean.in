@@ -1,0 +1,81 @@
+import YosysLean
+import YosysLean.Pipeline
+
+namespace Pipe
+open YosysLean.Pipeline
+open YosysLean.Fifo (history)
+set_option maxHeartbeats 90000000
+set_option maxRecDepth 65536
+#yosys_import "pipeline.smt2"
+
+-- Expose both the imported transition and the reference equations to SAT.
+open Lean Elab Tactic in
+elab "unfold_pipe" : tactic => do
+  let env ← getEnv
+  let names : List Ident := env.constants.map₂.toList.filterMap fun (n, info) =>
+    if n.getPrefix == `Pipe && !n.getString!.startsWith "_" && info.isDefinition
+      then some (mkIdent n) else none
+  let ids := names.toArray
+  evalTactic (← `(tactic| simp only [$[$ids:ident],*, Link, send,
+    YosysLean.equalBits, YosysLean.equalBool] at *))
+
+def reset (s : State) := @RESET@
+@PAYLOAD@
+@STAGES@
+
+variable {s t : State}
+theorem clear (step : s_t s t) (on : reset s = true) :
+    @CLEAR@ := by
+  cases s
+  cases t
+  unfold_pipe
+  bv_decide
+
+theorem transition (step : s_t s t) (off : reset s = false) (active : reset t = false) :
+    @LINKS@ := by
+  cases s
+  cases t
+  unfold_pipe
+  bv_decide (config := {timeout := 90})
+
+theorem movement (step : s_t s t) (off : reset s = false) (active : reset t = false) :
+    Account (pending s ++ accepted s) (retired s ++ pending t) (canceled s) := by
+  obtain ⟨@FACTS@,_⟩ := transition step off active
+  exact @CHAIN@
+
+structure Run (x : Nat → State) : Prop where
+  start : reset (x 0) = true
+  active : ∀ k, reset (x (k+1)) = false
+  step : ∀ k, s_t (x k) (x (k+1)) = true
+
+variable {x : Nat → State}
+def inputs (x : Nat → State) := history (fun k => accepted (x (k+1)))
+def outputs (x : Nat → State) := history (fun k => retired (x (k+1)))
+def flushed (x : Nat → State) := history (fun k => canceled (x (k+1)))
+
+theorem balance (r : Run x) (n : Nat) :
+    Account (inputs x n) (outputs x n ++ pending (x (n+1))) (flushed x n) := by
+  apply Account.trace (pending := fun i => pending (x (i+1))) _ _ n
+  · obtain ⟨@FACTS@,_⟩ := clear (r.step 0) r.start
+    simp [pending,words,@FACTS@]
+  · intro k
+    exact movement (r.step (k+1)) (r.active k) (r.active (k+1))
+
+theorem conservation (r : Run x) (n : Nat) :
+    (inputs x n).length = (outputs x n).length + (pending (x (n+1))).length +
+      (flushed x n).length := by
+  simpa only [List.length_append] using (balance r n).count
+
+theorem ordered_payloads (r : Run x) (n : Nat) :
+    (outputs x n ++ pending (x (n+1))).Sublist (inputs x n) := (balance r n).ordered
+
+theorem lossless (r : Run x) (n : Nat) (noKills : flushed x n = []) :
+    inputs x n = outputs x n ++ pending (x (n+1)) := by
+  have h := balance r n
+  rw [noKills] at h
+  exact h.exact_of_empty
+
+#print axioms conservation
+#print axioms ordered_payloads
+#print axioms lossless
+end Pipe
