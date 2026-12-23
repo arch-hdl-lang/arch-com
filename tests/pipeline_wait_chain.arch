@@ -1,0 +1,52 @@
+//! Carry each accepted word through independently timed waiting stages.
+/// Decode waits for a permit and a grant. Commit waits for a separate acknowledgement.
+pipeline WaitChain
+  port clk: in Clock<SysDomain>;
+  port rst: in Reset<Sync>;
+  port data_in: in UInt<16>;
+  port in_valid: in Bool;
+  port permit: in Bool;
+  port grant: in Bool;
+  port ack: in Bool;
+  port data_out: out UInt<16>;
+  port out_valid: out Bool;
+
+  stage Capture
+    reg word: UInt<16> reset rst => 0;
+    seq on clk rising
+      valid_r <= in_valid;
+      word <= data_in;
+    end seq
+  end stage Capture
+
+  stage Decode
+    reg word: UInt<16> reset rst => 0;
+    reg ticks: UInt<4> reset rst => 0;
+    seq on clk rising
+      word <= Capture.word;
+      wait until permit;
+      do
+        ticks <= ticks +% 1;
+      until grant;
+    end seq
+  end stage Decode
+
+  stage Commit
+    reg word: UInt<16> reset rst => 0;
+    seq on clk rising
+      word <= Decode.word;
+      wait until ack;
+    end seq
+  end stage Commit
+
+  stage Writeback
+    reg word: UInt<16> reset rst => 0;
+    seq on clk rising
+      word <= Commit.word;
+    end seq
+    comb
+      data_out = word;
+      out_valid = valid_r;
+    end comb
+  end stage Writeback
+end pipeline WaitChain

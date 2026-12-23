@@ -45116,3 +45116,52 @@ end module TGenFor
         );
     }
 }
+
+#[test]
+fn pipeline_wait_chain_holds_blocked_results_and_drains_bubbles() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let source = dir.join("WaitChain.arch");
+    let tb = dir.join("wait.cpp");
+    std::fs::write(&source, include_str!("pipeline_wait_chain.arch")).unwrap();
+    std::fs::write(&tb, include_str!("pipeline_wait_chain_tb.cpp")).unwrap();
+    let arch = env!("CARGO_BIN_EXE_arch");
+    let run = |cmd: &mut std::process::Command| {
+        let out = cmd.current_dir(dir).output().unwrap();
+        assert!(
+            out.status.success(),
+            "{cmd:?} failed with {}\n{}\n{}",
+            out.status,
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    run(std::process::Command::new(arch)
+        .arg("sim")
+        .arg(&source)
+        .arg("--tb")
+        .arg(&tb));
+    if std::process::Command::new("verilator")
+        .arg("--version")
+        .output()
+        .is_ok()
+    {
+        run(std::process::Command::new(arch)
+            .arg("build")
+            .arg(&source)
+            .args(["-o", "WaitChain.sv"]));
+        run(std::process::Command::new("verilator")
+            .args([
+                "--cc",
+                "--exe",
+                "--build",
+                "--top-module",
+                "WaitChain",
+                "WaitChain.sv",
+            ])
+            .arg(&tb));
+        run(&mut std::process::Command::new(
+            dir.join("obj_dir/VWaitChain"),
+        ));
+    }
+}

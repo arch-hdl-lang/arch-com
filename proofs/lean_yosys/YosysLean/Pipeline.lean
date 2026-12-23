@@ -189,3 +189,30 @@ theorem wait_idle (step : WaitStep phase guard) (fair : FairWait phase guard)
       obtain ⟨l,jl,h⟩ := ih j (by omega)
       exact ⟨l,by omega,h⟩
 end YosysLean.Pipeline
+
+namespace YosysLean.Pipeline
+
+/-- Once the local machine finishes, downstream backpressure prevents
+it from starting again until the two stages can transfer together. -/
+theorem unblock {busy downstream : Nat → Bool}
+    (finish : ∀ i, ∃ j, i ≤ j ∧ busy j = false)
+    (drain : ∀ i, ∃ j, i ≤ j ∧ downstream j = false)
+    (hold : ∀ i, busy i = false → downstream i = true → busy (i+1) = false)
+    (i : Nat) : ∃ j, i ≤ j ∧ (busy j || downstream j) = false := by
+  obtain ⟨a,ia,idle⟩ := finish i
+  obtain ⟨b,ab,free⟩ := drain a
+  suffices ∀ k, a ≤ k → busy k = false ∨
+      ∃ j, i ≤ j ∧ (busy j || downstream j) = false by
+    rcases this b ab with h | done
+    · exact ⟨b, Nat.le_trans ia ab, by simp [h, free]⟩
+    · exact done
+  intro k le
+  induction le with
+  | refl => exact .inl idle
+  | @step k ak ih =>
+    rcases ih with h | done
+    · cases d : downstream k with
+      | false => exact .inr ⟨k, Nat.le_trans ia ak, by simp [h,d]⟩
+      | true => exact .inl (hold k h d)
+    · exact .inr done
+end YosysLean.Pipeline

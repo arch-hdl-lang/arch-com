@@ -54,7 +54,8 @@ module WaitPipe (
       // Wait-stage FSM: dataaccess
       case (dataaccess_fsm_state)
         1'd0: begin
-          if (fetch_valid_r) begin
+          if (!dataaccess_stall) dataaccess_valid_r <= 1'b0;
+          if (fetch_valid_r && !fetch_stall) begin
             if (mem_valid) begin
               dataaccess_data <= mem_data;
               dataaccess_valid_r <= fetch_valid_r;

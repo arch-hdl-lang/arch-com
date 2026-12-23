@@ -1,0 +1,20 @@
+structure FairGuards (x : Nat → State) : Prop where
+@FAIR_GUARDS@
+theorem exact_history (r : Run x) (n : Nat) :
+    inputs x n = outputs x n ++ pending (x (n+1)) := by
+  apply lossless r
+  induction n with
+  | zero => rfl
+  | succ k ih =>
+    unfold flushed at *
+    rw [history, ih]
+    simp [canceled, cancel@KILLS@]
+
+theorem eventual_delivery (r : Run x) (fair : FairGuards x) (n : Nat) :
+    ∃ j, n ≤ j ∧ inputs x n <+: outputs x j := by
+@UNBLOCK@  apply delivery_of_advances r _ _ n
+  · exact ⟨@FAIR_STAGES@True.intro⟩
+  · intro k
+    simp [canceled, cancel@KILLS@]
+
+#print axioms exact_history

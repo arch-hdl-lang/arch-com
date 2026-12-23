@@ -115,7 +115,7 @@ The [progress proof](../proofs/lean_yosys/YosysLean/Pipeline.lean) uses the
 finite number of remaining phase encodings. While a guard is false the
 phase holds. Once it succeeds, the FSM returns to idle or advances to a
 strictly higher phase. This proves eventual completion even if each wait
-takes an arbitrarily long finite time. Conversely, `starvation` proves
+takes an arbitrarily long finite time. For pipelines with one waiting stage, `starvation` proves
 that if a pending guard stays false forever, retirement remains behind
 the accepted count at that point. Safety and starvation require no
 fairness. All results assume reset at the start and no later reset.
@@ -128,9 +128,8 @@ input capture, and registered writeback with direct data and optional
 valid outputs. Request and response widths may differ.
 
 When Fetch holds A, the idle FSM can dispatch A and accept B on one
-edge. B stays in Fetch until A completes. The old DataAccess valid bit
-may remain high during a wait. The proof checks that Writeback sees a
-bubble on those edges.
+edge. B stays in Fetch until A completes. DataAccess clears its output valid bit
+while waiting. The proof checks that Writeback sees a bubble on those edges.
 
 - `dispatch_order` gives accepted addresses as dispatched addresses
   followed by any address still in Fetch.
@@ -157,13 +156,52 @@ completion pulse. Lean checks the flag and counter equations separately.
 complete and pending retirement. Under fairness every accepted prefix
 eventually retires. These workers have no response payload stream.
 
-Both shapes support Bool input guards with literals, `not`, `and` and
+#### Multiple waiting stages
+
+```sh
+target/debug/arch prove tests/pipeline_wait_chain.arch --out-dir chain-proof
+cargo test --test integration_test pipeline_wait_chain
+```
+
+The [chain proof](../proofs/lean_yosys/Prove/WaitChain.lean.in) handles
+two or more independently waiting stages. They can be adjacent, separated
+by ordinary register stages, or at either end of the pipeline. Each stage
+copies a UInt payload from the preceding stage, or from the source port
+at entry. A waiting stage must capture that copy as its first sequential
+assignment, before any waits. It may also update counters and flags. A
+plain first stage can assign `valid_r` to insert bubbles. Otherwise each
+unblocked input edge accepts a word. The final output is a direct copy
+with an optional valid pin and no external backpressure.
+
+A busy stage owns its word, even while its output valid bit is clear.
+A completed word remains in the stage if the next stage stalls. For example,
+in [WaitChain](../tests/pipeline_wait_chain.arch), Commit can be waiting
+for acknowledgement of A while Decode finishes B and Capture holds C.
+Decode must hold B until Commit can accept it. Once B moves on, Decode
+can accept C on the same edge.
+
+- `exact_history` proves **accepted words = retired words ++ pending words**
+  after every finite prefix, without fairness. Pending words are listed
+  from output to input. This accounts for every occurrence, including
+  repeated values, and preserves order and all payload bits.
+- `eventual_delivery` proves every finite accepted prefix eventually
+  appears at the output. Its only progress assumption is the per-phase
+  guard fairness above, separately for each waiting stage. Lean proves
+  that the downstream stages eventually unblock, working back from the
+  always-accepting output. Once a stage finishes it stays idle while
+  blocked, so the guards do not need to be true simultaneously.
+
+The simulation regression uses the same three-word sequence on the
+native simulator and Verilator. The Lean regressions also exercise
+a variant of `SimplePipe` with two waiting stages and a chain with
+three waiting stages separated in part by a plain register.
+
+All wait contracts support Bool input guards with literals, `not`, `and` and
 `or`. Stage actions support direct register assignments, decimal and
 Boolean literals, copies, wrapping addition and subtraction and explicit
 truncation of sums and differences to the register width. Use literal
 resets and direct worker outputs. Diagnostic logs are ignored. Extra
-stall or flush controls, nested control flow, and multiple distinct
-waiting stages in one pipeline are outside these contracts.
+stall or flush controls and nested control flow are outside these contracts.
 
 ### Pipeline replay
 

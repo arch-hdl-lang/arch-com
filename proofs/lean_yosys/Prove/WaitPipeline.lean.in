@@ -3,7 +3,7 @@ def incoming (s : State) : Packet (BitVec @AW@) := ⟨!busy s, n_@REQ@ s⟩
 def issue (s : State) := send (front s) (busy s)
 def sample (s : State) : Packet (BitVec @DW@) :=
   ⟨(busy s || (issue s).valid) && ready s, n_@INPUT@ s⟩
--- The raw valid bit can retain its old value while the FSM is busy.
+-- A busy stage has an outstanding request and no completed response.
 def result (s : State) : Packet (BitVec @DW@) :=
   ⟨n_@MID@_valid_r s && !busy s, n_@DATA@ s⟩
 def last (s : State) : Packet (BitVec @DW@) := ⟨n_@FINAL@_valid_r s, n_@OUTPUT@ s⟩

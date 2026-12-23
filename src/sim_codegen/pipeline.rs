@@ -1158,7 +1158,14 @@ impl<'a> SimCodegen<'a> {
             first.cond, prefix, si, sn, sp, srn, pn, rn, ln, w, em, params,
         );
         cpp.push_str(&format!("{pad2}case 0: {{\n"));
-        cpp.push_str(&format!("{pad2}  if ({upstream_valid}) {{\n"));
+        // Stall terms are sampled before the reverse-order stage updates.
+        // A new dispatch requires both an advancing input and a free slot.
+        let transfer = if si == 0 {
+            format!("!_{prefix}_stall")
+        } else {
+            format!("{upstream_valid} && !_{}_stall", sp[si - 1])
+        };
+        cpp.push_str(&format!("{pad2}  if ({transfer}) {{\n"));
         for stmt in &first.pre_assigns {
             self.emit_pipeline_sim_stmt(
                 cpp,
@@ -1250,6 +1257,11 @@ impl<'a> SimCodegen<'a> {
         }
         cpp.push_str(&format!("{pad2}    }}\n"));
         cpp.push_str(&format!("{pad2}  }}\n"));
+        // Clear only after sampling the old valid bit in the entry actions.
+        cpp.push_str(&format!(
+            "{pad2}  if (!_{prefix}_stall && (!({transfer}) || _{prefix}_fsm_state != 0)) \
+             _{prefix}_valid_r = 0;\n"
+        ));
         cpp.push_str(&format!("{pad2}  break;\n"));
         cpp.push_str(&format!("{pad2}}}\n"));
 

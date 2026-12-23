@@ -1,9 +1,10 @@
 
 abbrev Phase := BitVec @WIDTH@
 def phase (s : State) : Phase := @PHASE@
-def legal (s : State) := phase s ≤ (@COUNT@ : Phase)
 def busy (s : State) := phase s != 0
-def dispatch (s : State) := !busy s && @LAUNCH@
+def legal (s : State) := phase s ≤ (@COUNT@ : Phase) ∧
+  (busy s = true → n_@MID@_valid_r s = false)
+def dispatch (s : State) := !busy s && !(@DOWN@) && (@LAUNCH@)
 def guardAt (p : Phase) (s : State) : Bool := @GUARD@
 def current (s : State) : Phase := bif busy s then phase s else 1
 def advance (s : State) := guardAt (current s) s
@@ -26,7 +27,8 @@ theorem phase_step (step : s_t s t) (off : reset s = false) (active : reset t = 
     (phase s ≠ 0 →
       (guardAt (phase s) s = false → phase t = phase s) ∧
       (guardAt (phase s) s = true → phase t = 0 ∨ phase s < phase t)) ∧
-    n_@MID@_stall s = busy s ∧ @EFFECTS@ := by
+    (busy s = false → (@DOWN@) = true → busy t = false) ∧
+    n_@MID@_stall s = (busy s || (@DOWN@)) ∧ @EFFECTS@ := by
   cases s
   cases t
   unfold_pipe
