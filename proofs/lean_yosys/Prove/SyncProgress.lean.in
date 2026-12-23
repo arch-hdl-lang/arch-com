@@ -1,0 +1,16 @@
+def Fair (x : Nat → State) :=
+  ∀ k, n_pop_valid (atCycle x k) = true → ∃ j, k ≤ j ∧ n_pop_ready (atCycle x j) = true
+
+theorem service (r : Run x) (fair : Fair x) (i : Nat) (ne : depth (atCycle x i) ≠ 0) :
+    ∃ j, i ≤ j ∧ getBeat (atCycle x j) (atCycle x (j+1)) = true := by
+  have valid := (transfer (r.step (i+1)) (r.active i) (r.active (i+1)) (bound r i) 0).2.2.1.mpr ne
+  obtain ⟨j,ij,ready⟩ := fair i valid
+  refine Classical.byContradiction fun no => ?_
+  have hold (k : Nat) (ik : i ≤ k) : n_pop_valid (atCycle x k) = true := by
+    induction ik with
+    | refl => exact valid
+    | @step k ik ih =>
+      have stop : getBeat (atCycle x k) (atCycle x (k+1)) = false :=
+        Bool.eq_false_iff.mpr fun h => no ⟨k,ik,h⟩
+      exact ((transfer (r.step (k+1)) (r.active k) (r.active (k+1)) (bound r k) 0).2.2.2.2.2.2.2.2.1 ih stop).1
+  exact no ⟨j,ij,by simp [getBeat,hold j ij,ready]⟩

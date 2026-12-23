@@ -1,0 +1,63 @@
+-- Clock pins are levels. clk2fflogic samples data at s on a rise into t.
+def writeEdge (s t : State) := !n_wr_clk s && n_wr_clk t
+def readEdge (s t : State) := !n_rd_clk s && n_rd_clk t
+def wr := n_wr_ptr_bin
+def rd := n_rd_ptr_bin
+def gray (p : Index) := p ^^^ (p >>> 1)
+def decode (g : Index) : Index := @DECODE@
+def readView (s : State) := decode (n_wr_ptr_gray_sync s) - rd s
+def writeView (s : State) := wr s - decode (n_rd_ptr_gray_sync s)
+def sampled (s : State) := decode (n_wr_ptr_gray_s1 s) - rd s
+def depth (s : State) := wr s - rd s
+
+-- Modular distances in [0, DEPTH] order the two delayed observations
+-- on each side of the real occupancy, even across pointer wraparound.
+def Safe (s : State) : Prop :=
+  let first := wr s - decode (n_rd_ptr_gray_s1 s)
+  (depth s).ule @DEPTH@ = true ∧
+  (readView s).ule (sampled s) = true ∧
+  (sampled s).ule (depth s) = true ∧
+  (depth s).ule first = true ∧
+  first.ule (writeView s) = true ∧
+  (writeView s).ule @DEPTH@ = true
+def cleared (s : State) :=
+  wr s = 0 ∧ rd s = 0 ∧ n_wr_ptr_gray_s1 s = 0 ∧ n_wr_ptr_gray_sync s = 0 ∧
+  n_rd_ptr_gray_s1 s = 0 ∧ n_rd_ptr_gray_sync s = 0
+
+def full := n_full_r
+def empty := n_empty_r
+def putBeat (s t : State) := n_push_valid s && n_push_ready s && writeEdge s t
+def getBeat (s t : State) := n_pop_valid s && (n_pop_ready s && readEdge s t)
+
+-- Only the source Gray pointers have the one-bit-change property.
+-- A slower destination clock can skip multiple source values.
+def grayStep (a b : Index) (fire : Bool) : Prop :=
+  let delta := a ^^^ b
+  (delta &&& (delta - 1)) = 0 ∧ (delta ≠ 0 ↔ fire = true)
+
+def staged (s : State) := sampled s ≠ 0
+theorem capacity {s : State} (h : Safe s) : (depth s).ule @DEPTH@ = true := h.1
+
+theorem crossing {s t : State} (step : s_t s t) (off : reset s = false) (active : reset t = false)
+    (safe : Safe s) :
+    (getBeat s t = false → (
+      (depth s ≠ 0 → depth t ≠ 0) ∧
+      (depth s ≠ 0 → readEdge s t = true → staged t) ∧
+      (staged s → staged t) ∧
+      (staged s → readEdge s t = true → n_pop_valid t = true) ∧
+      (n_pop_valid s = true → n_pop_valid t = true))) ∧
+    wr t = (if putBeat s t then wr s + 1 else wr s) ∧
+    rd t = (if getBeat s t then rd s + 1 else rd s) ∧
+    grayStep (n_wr_ptr_gray s) (n_wr_ptr_gray t) (putBeat s t) ∧
+    grayStep (n_rd_ptr_gray s) (n_rd_ptr_gray t) (getBeat s t) ∧
+    (n_push_ready s = true → depth s ≠ @DEPTH@) ∧
+    (n_pop_valid s = true → depth s ≠ 0) ∧
+    n_wr_ptr_gray s = gray (wr s) ∧ n_rd_ptr_gray s = gray (rd s) ∧
+    n_wr_ptr_gray_s1 t = (if readEdge s t then gray (wr s) else n_wr_ptr_gray_s1 s) ∧
+    n_wr_ptr_gray_sync t = (if readEdge s t then n_wr_ptr_gray_s1 s else n_wr_ptr_gray_sync s) ∧
+    n_rd_ptr_gray_s1 t = (if writeEdge s t then gray (rd s) else n_rd_ptr_gray_s1 s) ∧
+    n_rd_ptr_gray_sync t = (if writeEdge s t then n_rd_ptr_gray_s1 s else n_rd_ptr_gray_sync s) := by
+  cases s
+  cases t
+  unfold_rtl
+  bv_decide (config := {timeout := 90})

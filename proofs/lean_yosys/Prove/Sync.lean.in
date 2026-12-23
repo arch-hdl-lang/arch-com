@@ -1,0 +1,11 @@
+def rd := n_rd_ptr
+def depth (s : State) := n_wr_ptr s - rd s
+def readView := depth
+def writeView := depth
+def cleared (s : State) := n_wr_ptr s = 0 ∧ n_rd_ptr s = 0
+def full := n_full
+def empty := n_empty
+def Safe (s : State) := (depth s).ule @DEPTH@ = true
+theorem capacity {s : State} (h : Safe s) : (depth s).ule @DEPTH@ = true := h
+def putBeat (s _t : State) := n_push_valid s && n_push_ready s
+def getBeat (s _t : State) := n_pop_valid s && n_pop_ready s

@@ -17,7 +17,6 @@ fn report(out: Output) -> String {
 #[test]
 fn rejects_unsupported_targets_before_starting_tools() {
     for (args, reason) in [
-        (vec!["examples/nic400/Nic400ArCdcFifo.arch"], "single-clock"),
         (
             vec!["tests/axi_dma/S2mmFifo.arch", "--top", "Mm2sFifo"],
             "no matching FIFO",
@@ -61,13 +60,17 @@ fn fifo_rtl_proofs_and_mutation() {
     }
     // Keep the same proof and regenerate the transition relation with inverted writes.
     let dir = tmp.path().join("Mm2sFifo");
+    reject_mutation(&dir, "<= push_data;", "<= ~push_data;");
+}
+
+fn reject_mutation(dir: &std::path::Path, original: &str, replacement: &str) {
     let file = dir.join("fifo.sv");
     let rtl = std::fs::read_to_string(&file).unwrap();
-    let mutant = rtl.replace("<= push_data;", "<= ~push_data;");
+    let mutant = rtl.replace(original, replacement);
     assert_ne!(rtl, mutant);
-    std::fs::write(file, mutant).unwrap();
+    std::fs::write(&file, mutant).unwrap();
     assert!(Command::new("yosys")
-        .current_dir(&dir)
+        .current_dir(dir)
         .args(["-qs", "fifo.ys"])
         .status()
         .unwrap()
@@ -78,7 +81,66 @@ fn fifo_rtl_proofs_and_mutation() {
         .arg(dir.join("Fifo.lean"))
         .output()
         .unwrap();
+    std::fs::write(file, rtl).unwrap();
     assert!(!out.status.success());
     let log = report(out);
     assert!(log.contains("The prover found a counterexample"), "{log}");
+}
+
+#[test]
+fn rejects_two_clocks_in_one_domain() {
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("bad.arch");
+    let rtl = include_str!("../examples/nic400/Nic400ArCdcFifo.arch");
+    std::fs::write(&file, rtl.replace("Clock<SClkDom>", "Clock<MClkDom>")).unwrap();
+    let out = arch().arg(file).output().unwrap();
+    assert!(!out.status.success());
+    let log = report(out);
+    assert!(log.contains("distinct domains"), "{log}");
+}
+
+#[test]
+#[ignore = "requires Yosys and the Lean toolchain pinned in proofs/lean_yosys"]
+fn dual_clock_fifo_proofs_and_mutations() {
+    let tmp = tempfile::tempdir().unwrap();
+    for (name, depth, width) in [
+        ("Nic400ArCdcFifo", 8, 64),
+        ("Nic400RCdcFifo", 8, 38),
+        ("Nic400GpvArCdcFifo", 8, 45),
+        ("Nic400GpvAwCdcFifo", 8, 45),
+        ("Nic400GpvBCdcFifo", 8, 6),
+        ("Nic400GpvRCdcFifo", 8, 39),
+        ("Nic400GpvWCdcFifo", 8, 37),
+        ("AsyncBridge", 32, 8),
+    ] {
+        let source = if name == "AsyncBridge" {
+            "examples/async_fifo.arch".to_owned()
+        } else {
+            format!("examples/nic400/{name}.arch")
+        };
+        let out = arch()
+            .arg(source)
+            .arg("--out-dir")
+            .arg(tmp.path().join(name))
+            .output()
+            .unwrap();
+        let ok = out.status.success();
+        let log = report(out);
+        assert!(
+            ok && log.contains(&format!("PROVED {name} (depth {depth}, width {width})"))
+                && log.contains("Fifo.crossing")
+                && log.contains("Fifo.eventual_delivery")
+                && !log.contains("sorryAx"),
+            "{log}"
+        );
+        println!("{log}");
+    }
+    let dir = tmp.path().join("Nic400GpvBCdcFifo");
+    reject_mutation(
+        &dir,
+        "wr_ptr_gray_sync <= wr_ptr_gray_s1;",
+        "wr_ptr_gray_sync <= wr_ptr_gray;",
+    );
+    reject_mutation(&dir, "posedge rd_clk", "posedge wr_clk");
+    reject_mutation(&dir, "<= push_data;", "<= ~push_data;");
 }
