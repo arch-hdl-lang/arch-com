@@ -1,5 +1,5 @@
-// Pipeline with a variable-latency DataAccess stage using do..until.
-// The DataAccess stage drives mem_req while waiting for mem_valid.
+// DataAccess waits for mem_valid and samples mem_data on completion.
+// Dispatch is internal. This fixture has no external memory request port.
 
 domain SysDomain
   freq_mhz: 100

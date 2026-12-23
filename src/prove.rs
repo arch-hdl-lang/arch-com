@@ -233,7 +233,7 @@ pub fn run(args: Args) -> Result<()> {
             if args.width.is_some() {
                 bail!("--width applies only to FIFOs")
             }
-            let (lean, payload) = pipeline::prepare(p)?;
+            let (lean, contract) = pipeline::prepare(p)?;
             let items: Vec<_> = ast
                 .items
                 .iter()
@@ -241,10 +241,7 @@ pub fn run(args: Args) -> Result<()> {
                 .chain(std::iter::once(item))
                 .cloned()
                 .collect();
-            let summary = format!(
-                "via Lean: conservation, order and payload integrity ({payload}) \
-                 with stalls and flush accounting"
-            );
+            let summary = format!("via Lean: {contract}");
             (
                 "pipeline",
                 "Pipeline.lean",

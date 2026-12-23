@@ -90,4 +90,40 @@ theorem account {old input next : Packet α} {stall flush : Bool}
     rw [same]
     simp [cancel]
     exact ⟨List.Sublist.refl _,by simp⟩
+
+variable {a b c : Nat → List α}
+
+/-- An arbitrary finite prefix is eventually delivered, including repeated words. -/
+def Flows (arrival departure : Nat → List α) : Prop :=
+  ∀ n, ∃ j, n ≤ j ∧ history arrival n <+: history departure j
+
+theorem Flows.trans (ab : Flows a b) (bc : Flows b c) : Flows a c := by
+  intro n
+  obtain ⟨i,h,p⟩ := ab n
+  obtain ⟨j,g,q⟩ := bc i
+  exact ⟨j,Nat.le_trans h g,p.trans q⟩
+
+def Fair (cell : Nat → Packet α) (stall : Nat → Bool) : Prop :=
+  ∀ i, (cell i).valid = true → ∃ j, i ≤ j ∧ stall j = false
+
+variable {cell enter : Nat → Packet α} {stall kill : Nat → Bool}
+
+theorem flow (initial : (cell 0).valid = false)
+    (step : ∀ k, Link (cell k) (enter k) (cell (k+1)) (stall k) (kill k))
+    (safe : ∀ k, cancel (cell k) (enter k) (stall k) (kill k) = [])
+    (fair : Fair cell stall) :
+    Flows (fun k => words (enter k)) (fun k => words (send (cell k) (stall k))) := by
+  apply Fifo.delivery (pending := fun k => words (cell k)) (fun k => stall k = false)
+  · apply Fifo.ordered
+    · simp [words, initial]
+    · intro k
+      have h := account (step k)
+      rw [safe k] at h
+      exact h.exact_of_empty.symm
+  · intro i h
+    apply fair i
+    simpa [words] using h
+  · intro i h ready
+    simpa [send, ready] using h
+
 end YosysLean.Pipeline

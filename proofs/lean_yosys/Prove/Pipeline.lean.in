@@ -1,25 +1,3 @@
-import YosysLean
-import YosysLean.Pipeline
-
-namespace Pipe
-open YosysLean.Pipeline
-open YosysLean.Fifo (history)
-set_option maxHeartbeats 90000000
-set_option maxRecDepth 65536
-#yosys_import "pipeline.smt2"
-
--- Expose both the imported transition and the reference equations to SAT.
-open Lean Elab Tactic in
-elab "unfold_pipe" : tactic => do
-  let env ← getEnv
-  let names : List Ident := env.constants.map₂.toList.filterMap fun (n, info) =>
-    if n.getPrefix == `Pipe && !n.getString!.startsWith "_" && info.isDefinition
-      then some (mkIdent n) else none
-  let ids := names.toArray
-  evalTactic (← `(tactic| simp only [$[$ids:ident],*, Link, send,
-    YosysLean.equalBits, YosysLean.equalBool] at *))
-
-def reset (s : State) := @RESET@
 @PAYLOAD@
 @STAGES@
 
@@ -43,12 +21,6 @@ theorem movement (step : s_t s t) (off : reset s = false) (active : reset t = fa
   obtain ⟨@FACTS@,_⟩ := transition step off active
   exact @CHAIN@
 
-structure Run (x : Nat → State) : Prop where
-  start : reset (x 0) = true
-  active : ∀ k, reset (x (k+1)) = false
-  step : ∀ k, s_t (x k) (x (k+1)) = true
-
-variable {x : Nat → State}
 def inputs (x : Nat → State) := history (fun k => accepted (x (k+1)))
 def outputs (x : Nat → State) := history (fun k => retired (x (k+1)))
 def flushed (x : Nat → State) := history (fun k => canceled (x (k+1)))
@@ -75,6 +47,19 @@ theorem lossless (r : Run x) (n : Nat) (noKills : flushed x n = []) :
   rw [noKills] at h
   exact h.exact_of_empty
 
+def FairRun (x : Nat → State) : Prop :=
+  @FAIR@
+
+theorem eventual_delivery (r : Run x) (fair : FairRun x)
+    (safe : ∀ k, canceled (x (k+1)) = []) (n : Nat) :
+    ∃ j, n ≤ j ∧ inputs x n <+: outputs x j := by
+  obtain ⟨@FACTS@,_⟩ := clear (r.step 0) r.start
+  simp only [@SPLIT@] at safe
+  have links := fun k => transition (r.step (k+1)) (r.active k) (r.active (k+1))
+  @FLOWS@
+  exact (@COMPOSE@) n
+
+#print axioms eventual_delivery
 #print axioms conservation
 #print axioms ordered_payloads
 #print axioms lossless
