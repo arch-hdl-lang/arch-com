@@ -167,7 +167,7 @@ module AxiDmaTop (
   logic [32-1:0] mm2s_push_data_w;
   logic mm2s_pop_valid_w;
   logic mm2s_pop_ready_w;
-  logic [32-1:0] mm2s_pop_data_w;
+  logic [33-1:0] mm2s_pop_data_w;
   logic s2mm_push_valid_w;
   logic s2mm_push_ready_w;
   logic [32-1:0] s2mm_push_data_w;
@@ -188,22 +188,15 @@ module AxiDmaTop (
   logic mm2s_gated_clk_w;
   logic s2mm_gated_clk_w;
   // Counters + flags
-  logic [8-1:0] mm2s_stream_ctr;
   logic [8-1:0] s2mm_recv_ctr;
   logic mm2s_sg_active;
   logic s2mm_sg_active;
-  // Timing: latch mm2s_fsm_beats_w at start so tlast logic starts from a FF,
-  // not from the combinational SG-state → xfer_num_beats → beats-mux chain.
-  logic [8-1:0] mm2s_beats_r;
-  // Timing: lookahead register — true when the CURRENT stream beat is the last.
-  // Precomputed one cycle early; critical path for tlast is 1 gate (AND with tvalid).
-  logic mm2s_tlast_r;
   // ── Clock gate enables ──────────────────────────────────────────────
   // OR the start signals so the clock wakes up on the same cycle start fires,
   // before the FSM has had a chance to leave Idle (which would clear halted).
   // Without this, start fires into a gated clock and is permanently lost.
-  assign mm2s_clk_en_w = ~mm2s_halted_w | mm2s_fsm_start_w | mm2s_sg_start_w;
-  assign s2mm_clk_en_w = ~s2mm_halted_w | s2mm_fsm_start_w | s2mm_sg_start_w;
+  assign mm2s_clk_en_w = rst | ~mm2s_halted_w | mm2s_fsm_start_w | mm2s_sg_start_w | mm2s_sg_active;
+  assign s2mm_clk_en_w = rst | ~s2mm_halted_w | s2mm_fsm_start_w | s2mm_sg_start_w | s2mm_sg_active;
   // ── Instances ───────────────────────────────────────────────────────
   // ICG cells: gate each channel clock when that channel is halted
   ClkGateDma mm2s_icg (
@@ -369,18 +362,19 @@ module AxiDmaTop (
     .push_ready(mm2s_push_ready_w),
     .push_data(mm2s_push_data_w)
   );
-  Mm2sFifo mm2s_fifo (
-    .clk(mm2s_gated_clk_w),
+  // Store RLAST with its word and keep both stream FIFOs on the interface clock.
+  Mm2sFifo #(.DATA_WIDTH(33)) mm2s_fifo (
+    .clk(clk),
     .rst(rst),
     .push_valid(mm2s_push_valid_w),
     .push_ready(mm2s_push_ready_w),
-    .push_data(mm2s_push_data_w),
+    .push_data({m_axi_mm2s_r_last, mm2s_push_data_w}),
     .pop_valid(mm2s_pop_valid_w),
     .pop_ready(mm2s_pop_ready_w),
     .pop_data(mm2s_pop_data_w)
   );
   S2mmFifo s2mm_fifo (
-    .clk(s2mm_gated_clk_w),
+    .clk(clk),
     .rst(rst),
     .push_valid(s2mm_push_valid_w),
     .push_ready(s2mm_push_ready_w),
@@ -441,12 +435,11 @@ module AxiDmaTop (
     end
   end
   // ── Stream wiring ───────────────────────────────────────────────────
-  assign m_axis_mm2s_tdata = mm2s_pop_data_w;
+  assign m_axis_mm2s_tdata = mm2s_pop_data_w[31:0];
   assign m_axis_mm2s_tvalid = mm2s_pop_valid_w;
   assign m_axis_mm2s_tkeep = 'hF;
   assign mm2s_pop_ready_w = m_axis_mm2s_tready;
-  assign m_axis_mm2s_tlast = mm2s_pop_valid_w & mm2s_tlast_r;
-  // tlast uses precomputed lookahead register — 1 gate on critical path
+  assign m_axis_mm2s_tlast = mm2s_pop_valid_w & mm2s_pop_data_w[32];
   assign s2mm_push_data_w = s_axis_s2mm_tdata;
   assign s2mm_push_valid_w = s_axis_s2mm_tvalid;
   assign s_axis_s2mm_tready = s2mm_push_ready_w;
@@ -456,10 +449,7 @@ module AxiDmaTop (
   // ── Registered state ────────────────────────────────────────────────
   always_ff @(posedge clk) begin
     if (rst) begin
-      mm2s_beats_r <= 0;
       mm2s_sg_active <= 1'b0;
-      mm2s_stream_ctr <= 0;
-      mm2s_tlast_r <= 1'b0;
       s2mm_recv_ctr <= 0;
       s2mm_sg_active <= 1'b0;
     end else begin
@@ -472,17 +462,6 @@ module AxiDmaTop (
         s2mm_sg_active <= 1'b1;
       end else if (s2mm_sg_done_w) begin
         s2mm_sg_active <= 1'b0;
-      end
-      if (mm2s_fsm_start_w) begin
-        mm2s_stream_ctr <= 0;
-        mm2s_beats_r <= mm2s_fsm_beats_w;
-        // tlast for single-beat transfer
-        mm2s_tlast_r <= mm2s_fsm_beats_w == 1;
-      end else if (mm2s_pop_valid_w & m_axis_mm2s_tready) begin
-        mm2s_stream_ctr <= 8'(mm2s_stream_ctr + 1);
-        // tlast lookahead: set when current beat IS the last
-        // (stream_ctr + 1 == beats_r means stream_ctr is the last index)
-        mm2s_tlast_r <= 8'(mm2s_stream_ctr + 1) == mm2s_beats_r;
       end
       if (s2mm_fsm_start_w) begin
         s2mm_recv_ctr <= 0;

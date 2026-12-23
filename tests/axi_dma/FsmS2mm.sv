@@ -96,7 +96,7 @@ module FsmS2mm (
         if (start) state_next = WAITRECV;
       end
       WAITRECV: begin
-        if (recv_count >= num_beats_r) state_next = SENDAW;
+        if (pop_valid || (recv_count >= num_beats_r)) state_next = SENDAW;
       end
       SENDAW: begin
         if (axi_wr_aw_ready) state_next = SENDW;

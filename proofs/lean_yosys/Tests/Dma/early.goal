@@ -1,0 +1,6 @@
+(assert (not (and (|FsmMm2s_n axi_rd_ar_valid| b)
+                  (= (|FsmMm2s_n axi_rd_ar_len| b) #x03)
+                  (|FsmMm2s_n axi_rd_r_ready| c)
+                  (|FsmMm2s_n push_valid| c)
+                  (|FsmMm2s_n done| d))))
+(check-sat)
