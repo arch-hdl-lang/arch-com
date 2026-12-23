@@ -6,7 +6,64 @@ directory alone. The importer and its BSmtLib parser are written in Lean.
 There are no Lake package downloads, ARCH dependencies or solver calls
 during import.
 
-## Quick start
+## Standalone CLI
+
+Copy `proofs/lean_yosys` including `vendor/` and `lean-toolchain` to any
+directory and run the commands there. Install elan and the pinned Lean
+toolchain. Lake builds the CLI on first use. No Rust, ARCH compiler or
+external SMT solver is required. Only the Verilog export step needs Yosys.
+The repository-specific NIC400 RTL regeneration scripts require the full
+checkout and additional tools.
+
+### From Verilog to a checked Lean model
+
+```sh
+yosys -p 'read_verilog -sv Tests/counter.sv; prep -flatten -top Counter; write_smt2 Counter.smt2'
+lake exe yosyslean model Counter.smt2 -o Counter.lean
+lake env lean Counter.lean
+```
+
+If you already have a flattened model, skip the first command. To try
+the bundled model without installing Yosys, run
+`lake exe yosyslean model Tests/counter.smt2`. Use the default state
+encoding and lower memories before export. See [Scope and trust](#scope-and-trust)
+for supported operations.
+
+The model command checks the import and prints the types of `Design.State`
+and `Design.s_t`. To prove that the counter initializes to zero, append
+this to the generated `Counter.lean` and rerun `lake env lean Counter.lean`.
+
+```lean
+open Design in
+example (s : State) : s_i s ↔ n_count s = 0 := by
+  simp [s_i, n_count, YosysLean.equalBits]
+```
+
+### From an assertion query to a Lean proof
+
+```sh
+lake exe yosyslean query Tests/Queries/SRem.smt2
+lake exe yosyslean prove Tests/Queries/SRem.smt2 -o Proof.lean
+lake env lean Proof.lean
+```
+
+`query` type-checks the proposition without proving it. `prove` attempts
+to prove the assertions jointly unsatisfiable with a 30-second solver
+timeout and prints the theorem dependencies. A successful model import
+alone proves no assertions. A failed proof does not establish satisfiability.
+
+All three commands check the input even when you omit `-o`. With `-o`,
+the CLI writes a new Lean source file only on success and refuses to
+overwrite an existing file. It uses the same import commands as the Lean
+API below. Keep the SMT file available when rechecking the Lean source.
+Putting both files in the same directory makes the reference relative.
+Otherwise the source records an absolute path. Rename the generated
+`Design` namespace when combining multiple models.
+
+Run `lake exe yosyslean --help` for usage or `./Tests/cli.sh` for the
+standalone CLI regression tests.
+
+## Lean API quick start
 
 Install Lean via elan. This project pins Lean 4.34.1. After installing the
 toolchain, the included examples and standard tests work offline.

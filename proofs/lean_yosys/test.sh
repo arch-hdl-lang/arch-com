@@ -3,6 +3,7 @@ set -eu
 cd "$(dirname "$0")"
 lake build
 if [ "${1:-}" = --full ]; then exec Tests/FPBV/run.sh --full; fi
+Tests/cli.sh
 lake env lean -s65536 Tests/Nic400/Proofs.lean
 Tests/FPBV/run.sh
 for test in Checks Canon Counter Fma; do
