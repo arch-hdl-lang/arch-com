@@ -64,8 +64,8 @@ SOURCE_TOKEN_BUDGET = 200
 CROSS_TOKEN_BUDGET = 100
 CROSS_RELATIONS = {
     "user_axi_dma_instance_targets": (
-        ("tests/axi_dma/AxiDmaTop.arch", 131, "mm2s_fsm", "tests/axi_dma/FsmMm2s.arch", 3, "FsmMm2s"),
-        ("tests/axi_dma/AxiDmaTop.arch", 139, "mm2s_fifo", "tests/axi_dma/Mm2sFifo.arch", 2, "Mm2sFifo"),
+        ("tests/axi_dma/AxiDmaTop.arch", 123, "mm2s_fsm", "tests/axi_dma/FsmMm2s.arch", 3, "FsmMm2s"),
+        ("tests/axi_dma/AxiDmaTop.arch", 133, "mm2s_fifo", "tests/axi_dma/Mm2sFifo.arch", 2, "Mm2sFifo"),
     ),
     "user_package_import_target": (
         ("examples/pkg_user.arch", 1, "TestPkg", "examples/TestPkg.arch", 1, "TestPkg"),
