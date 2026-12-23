@@ -1,4 +1,6 @@
-//! Specialize the FIFO refinement proof against this compiler's fresh RTL.
+//! Specialize FIFO and arbiter proofs against this compiler's fresh RTL.
+mod arbiter;
+
 use super::{run_check_multi, Codegen, MultiSource};
 use arch::ast::{
     Direction, Expr, ExprKind, FifoDecl, FifoKind, Item, LitKind, ParamKind, ResetLevel, TypeExpr,
@@ -12,12 +14,13 @@ use std::{
 
 #[derive(clap::Args)]
 pub struct Args {
-    /// ARCH source containing a FIFO declaration.
-    file: PathBuf,
-    /// Select a FIFO by name when the file has multiple declarations.
+    /// ARCH sources containing the FIFO or arbiter and its dependencies.
+    #[arg(required = true)]
+    files: Vec<PathBuf>,
+    /// Select a FIFO or arbiter, including a generated lock arbiter, by name.
     #[arg(long)]
     top: Option<String>,
-    /// Specialize DATA_WIDTH, e.g. 33 for the DMA read path including RLAST.
+    /// Specialize FIFO DATA_WIDTH, e.g. 33 for the DMA read path including RLAST.
     #[arg(long)]
     width: Option<u32>,
     /// YosysLean Lake project (requires lake and yosys on PATH).
@@ -35,14 +38,14 @@ fn literal(e: &Expr) -> Option<u32> {
     }
 }
 
-struct Shape {
+struct FifoShape {
     depth: u32,
     width: u32,
     low: bool,
     dual: bool,
 }
 
-impl Shape {
+impl FifoShape {
     fn check(f: &FifoDecl, width: Option<u32>) -> Result<Self> {
         let dual = arch::resolve::detect_async_fifo(&f.ports);
         let clocks: Vec<_> = f
@@ -163,32 +166,91 @@ fn execute(dir: &Path, tool: &str, args: &[&str]) -> Result<()> {
         .into_diagnostic()
         .wrap_err_with(|| format!("cannot run {tool} in {}", dir.display()))?;
     if !status.success() {
-        bail!("{tool} failed ({status}), FIFO proof incomplete");
+        bail!("{tool} failed ({status}), Lean proof incomplete");
     }
     Ok(())
 }
 
 pub fn run(args: Args) -> Result<()> {
-    let ms = MultiSource::from_files(&[args.file])?;
+    let ms = MultiSource::from_files(&args.files)?;
     let (ast, symbols, overloads) = run_check_multi(&ms)?;
-    let mut targets = ast.items.iter().filter_map(|item| match item {
-        Item::Fifo(f) if args.top.as_ref().is_none_or(|top| top == &f.name.name) => Some((item, f)),
-        _ => None,
-    });
-    let Some((item, f)) = targets.next() else {
-        bail!("no matching FIFO declaration in input")
+    let targets: Vec<_> = ast
+        .items
+        .iter()
+        .filter_map(|item| {
+            let name = match item {
+                Item::Fifo(f) => &f.name.name,
+                Item::Arbiter(a) => &a.name.name,
+                _ => return None,
+            };
+            args.top
+                .as_ref()
+                .is_none_or(|top| top == name)
+                .then_some((item, name))
+        })
+        .collect();
+    let (item, name) = match targets.as_slice() {
+        [] => bail!("no matching FIFO or arbiter declaration in input"),
+        [one] => *one,
+        _ => {
+            let names = targets
+                .iter()
+                .map(|(_, name)| name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            bail!("multiple FIFOs or arbiters, select one with --top ({names})")
+        }
     };
-    if targets.next().is_some() {
-        bail!("multiple FIFOs, select one with --top")
-    }
-    let shape = Shape::check(f, args.width)?;
-    let name = &f.name.name;
     if !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
-        bail!("unsupported FIFO identifier");
+        bail!("unsupported construct identifier");
     }
-    let sv = Codegen::new(&symbols, &ast, overloads)
-        .with_suppress_auto_sva(true)
-        .generate_items(std::slice::from_ref(item));
+    let mut codegen = Codegen::new(&symbols, &ast, overloads).with_suppress_auto_sva(true);
+    let (stem, proof_name, sv, lean, dual, summary) = match item {
+        Item::Fifo(f) => {
+            let shape = FifoShape::check(f, args.width)?;
+            let fairness = if shape.dual {
+                "recurring read edges and fair pop_ready on read edges"
+            } else {
+                "fair pop_ready"
+            };
+            let summary = format!(
+                "(depth {}, width {}) via Lean: reset, capacity, handshakes, stall stability, \
+                 conservation, ordered payloads and eventual delivery under {fairness}",
+                shape.depth, shape.width
+            );
+            (
+                "fifo",
+                "Fifo.lean",
+                codegen.generate_items(std::slice::from_ref(item)),
+                shape.proof(),
+                shape.dual,
+                summary,
+            )
+        }
+        Item::Arbiter(a) => {
+            if args.width.is_some() {
+                bail!("--width applies only to FIFOs")
+            }
+            let proof = arbiter::prepare(a)?;
+            // Keep the source functions used by custom policies alongside the arbiter.
+            let mut items: Vec<_> = ast
+                .items
+                .iter()
+                .filter(|i| a.hook.is_some() && matches!(i, Item::Function(_) | Item::Package(_)))
+                .cloned()
+                .collect();
+            items.push(item.clone());
+            (
+                "arbiter",
+                "Arbiter.lean",
+                codegen.generate_items(&items),
+                proof.lean,
+                false,
+                format!("via Lean: {}", proof.summary),
+            )
+        }
+        _ => unreachable!(),
+    };
     let project = &args.lean_project;
     if !project.join("YosysLean.lean").is_file() {
         bail!("YosysLean project not found, pass --lean-project <arch-com>/proofs/lean_yosys");
@@ -208,32 +270,37 @@ pub fn run(args: Args) -> Result<()> {
         format!("chparam -set DATA_WIDTH {w} {name}\n")
     });
     // Preserve both clock levels and the sampled inputs at each edge.
-    let lower = if shape.dual {
+    let lower = if dual {
         "clk2fflogic\nopt_clean"
     } else {
         "async2sync\nopt\ndffunmap"
     };
     // Keep the first stages observable even if faulty RTL bypasses them.
-    let keep = if shape.dual {
+    let keep = if dual {
         "setattr -set keep 1 w:*_gray_s1\n"
     } else {
         ""
     };
     let script = format!(
-        "read_verilog -sv fifo.sv
+        "read_verilog -sv {stem}.sv
 {specialize}{keep}prep -flatten -top {name}
 check -assert
 memory_map
 {lower}
-write_smt2 -wires fifo.smt2
+write_smt2 -wires {stem}.smt2
 "
     );
-    let proof = dir.join("Fifo.lean");
-    fs::write(dir.join("fifo.sv"), sv).into_diagnostic()?;
-    fs::write(dir.join("fifo.ys"), script).into_diagnostic()?;
-    fs::write(&proof, shape.proof()).into_diagnostic()?;
-    execute(&dir, "yosys", &["-qs", "fifo.ys"])?;
-    execute(project, "lake", &["build", "YosysLean", "YosysLean.Fifo"])?;
+    let proof = dir.join(proof_name);
+    fs::write(dir.join(format!("{stem}.sv")), sv).into_diagnostic()?;
+    let ys = format!("{stem}.ys");
+    fs::write(dir.join(&ys), script).into_diagnostic()?;
+    fs::write(&proof, lean).into_diagnostic()?;
+    execute(&dir, "yosys", &["-qs", &ys])?;
+    let mut build = vec!["build", "YosysLean"];
+    if stem == "fifo" {
+        build.push("YosysLean.Fifo");
+    }
+    execute(project, "lake", &build)?;
     execute(
         project,
         "lake",
@@ -246,11 +313,6 @@ write_smt2 -wires fifo.smt2
                 .ok_or_else(|| miette::miette!("expected UTF-8 proof path"))?,
         ],
     )?;
-    let fairness = if shape.dual {
-        "recurring read edges and fair pop_ready on read edges"
-    } else {
-        "fair pop_ready"
-    };
-    println!("PROVED {name} (depth {}, width {}) via Lean: reset, capacity, handshakes, stall stability, conservation, ordered payloads and eventual delivery under {fairness}",shape.depth,shape.width);
+    println!("PROVED {name} {summary}");
     Ok(())
 }

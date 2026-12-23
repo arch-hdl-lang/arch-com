@@ -1,0 +1,27 @@
+-- A held resource grants its owner until withdrawal or explicit release.
+def owner (s : State) : Lane := @OWNER@
+def released (s : State) (i : Lane) := (n_request_release s &&& bit i) ≠ 0
+def held (s : State) := n_hold_valid_r s = true ∧ requested s (owner s) ∧ ¬ released s (owner s)
+def fresh (s : State) := ¬ held s
+def legal (s : State) := cursorOK s ∧ (n_hold_valid_r s = true →
+    (owner s).ult count = true ∧ @OWNER_CURSOR@)
+
+theorem lock_reset (s t : State) (step : s_t s t) (on : reset s = true) :
+    n_hold_valid_r t = false := by
+  cases s
+  cases t
+  unfold_arbiter
+  bv_decide
+
+theorem lock_step (s t : State) (step : s_t s t) (ok : legal s)
+    (off : reset s = false) (active : reset t = false) :
+    legal t ∧ (held s → winner s = owner s ∧ n_grant_valid s = true) ∧
+    (n_hold_valid_r t = true ↔ n_grant_valid s = true ∧ ¬ released s (winner s)) ∧
+    (n_hold_valid_r t = true → owner t = winner s) := by
+  cases s
+  cases t
+  unfold_arbiter
+  bv_decide
+
+#print axioms lock_reset
+#print axioms lock_step

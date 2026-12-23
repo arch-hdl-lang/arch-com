@@ -1,0 +1,78 @@
+theorem reset_state (s t : State) (step : s_t s t) (on : reset s = true) :
+    legal t ∧ cursor t = 0 := by
+  cases s
+  cases t
+  unfold_arbiter
+  bv_decide
+
+theorem rotate (s t : State) (step : s_t s t) (ok : legal s)
+    (off : reset s = false) (active : reset t = false) :
+    legal t ∧ cursor t = (if n_grant_valid s then
+      successor (winner s) else cursor s) := by
+  cases s
+  cases t
+  unfold_arbiter
+  bv_decide
+
+-- Distance cannot increase while waiting. Every new arbitration
+-- strictly reduces it, even if the competitors change every cycle.
+theorem progress (s t : State) (step : s_t s t) (ok : legal s)
+    (off : reset s = false) (active : reset t = false) (i : Lane) (req : eligible s i) :
+    (distance s i).ult count = true ∧
+    (¬ granted s i → (distance t i).ule (distance s i) = true ∧
+      (fresh s → (distance t i).ult (distance s i) = true)) := by
+  cases s
+  cases t
+  unfold_arbiter
+  bv_decide
+
+structure Run (x : Nat → State) : Prop where
+  start : reset (x 0) = true
+  active : ∀ k, reset (x (k+1)) = false
+  step : ∀ k, s_t (x k) (x (k+1)) = true
+
+variable {x : Nat → State}
+abbrev cycle (x : Nat → State) (k : Nat) := x (k+1)
+theorem invariant (r : Run x) (k : Nat) : legal (cycle x k) := by
+  induction k with
+  | zero => exact (reset_state _ _ (r.step 0) r.start).1
+  | succ k ih => exact (rotate _ _ (r.step (k+1)) ih (r.active k) (r.active (k+1))).1
+
+-- Ordinary arbiters get one opportunity per cycle. For mutexes, a held
+-- owner can take arbitrarily many cycles to release the resource.
+open Classical in
+noncomputable def turns (x : Nat → State) : Nat → Nat
+  | 0 => 0
+  | j+1 => turns x j + (if fresh (cycle x j) then 1 else 0)
+
+theorem fairness (r : Run x) (i : Lane) (k stop : Nat) (later : k < stop)
+    (enough : turns x k + @N@ ≤ turns x stop)
+    (waiting : ∀ j, k ≤ j → j < stop → eligible (cycle x j) i) :
+    ∃ j, k ≤ j ∧ j < stop ∧ granted (cycle x j) i := by
+  refine Classical.byContradiction fun no => ?_
+  have desc (j : Nat) (lo : k ≤ j) (hi : j < stop) :=
+    progress _ _ (r.step (j+1)) (invariant r j) (r.active j) (r.active (j+1)) i (waiting j lo hi)
+  have bound (j : Nat) (lo : k ≤ j) (hi : j ≤ stop) :
+      (distance (cycle x j) i).toNat + turns x j < turns x k + @N@ := by
+    induction lo with
+    | refl =>
+      have lt := (desc k (Nat.le_refl _) later).1
+      simp [BitVec.ult,count] at lt
+      unfold cycle
+      omega
+    | @step j le ih =>
+      have d := (desc j le hi).2 (fun h => no ⟨j,le,hi,h⟩)
+      have b := ih (by omega)
+      simp only [BitVec.ult,BitVec.ule,decide_eq_true_eq] at d
+      rw [turns]
+      simp only [cycle,Nat.succ_eq_add_one] at b d ⊢
+      by_cases free : fresh (x (j+1))
+      · have drop := d.2 free
+        simp only [free,ite_true]
+        omega
+      · simp only [free,ite_false]
+        omega
+  have bad := bound stop (Nat.le_of_lt later) (Nat.le_refl _)
+  omega
+
+#print axioms fairness

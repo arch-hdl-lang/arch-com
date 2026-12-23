@@ -1,0 +1,11 @@
+-- Without a lock every active cycle offers a new decision.
+theorem cycle_bound (r : Run x) (i : Lane) (k : Nat)
+    (waiting : ∀ j, k ≤ j → j < k + @N@ → eligible (cycle x j) i) :
+    ∃ j, k ≤ j ∧ j < k + @N@ ∧ granted (cycle x j) i := by
+  have every (j : Nat) : turns x j = j := by
+    induction j with
+    | zero => rfl
+    | succ j ih => simp [turns, fresh, ih]
+  exact fairness r i k (k + @N@) (by omega) (by simp [every]) waiting
+
+#print axioms cycle_bound
