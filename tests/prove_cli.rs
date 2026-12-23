@@ -17,6 +17,19 @@ fn report(out: Output) -> String {
 #[test]
 fn rejects_unsupported_targets_before_starting_tools() {
     for (args, reason) in [
+        (vec!["examples/arbiter_latency2.arch"], "latency 1"),
+        (
+            vec!["examples/arbiter_custom_hook.arch"],
+            "supported arbiter policies",
+        ),
+        (
+            vec!["examples/bus_arbiter.arch", "--width", "8"],
+            "only to FIFOs",
+        ),
+        (
+            vec!["examples/bus_arbiter.arch", "tests/axi_dma/S2mmFifo.arch"],
+            "select one with --top",
+        ),
         (
             vec!["tests/axi_dma/S2mmFifo.arch", "--top", "Mm2sFifo"],
             "no matching FIFO",
@@ -64,21 +77,27 @@ fn fifo_rtl_proofs_and_mutation() {
 }
 
 fn reject_mutation(dir: &std::path::Path, original: &str, replacement: &str) {
-    let file = dir.join("fifo.sv");
+    let (stem, proof) = if dir.join("Arbiter.lean").exists() {
+        ("arbiter", "Arbiter.lean")
+    } else {
+        ("fifo", "Fifo.lean")
+    };
+    let file = dir.join(format!("{stem}.sv"));
     let rtl = std::fs::read_to_string(&file).unwrap();
     let mutant = rtl.replace(original, replacement);
     assert_ne!(rtl, mutant);
     std::fs::write(&file, mutant).unwrap();
     assert!(Command::new("yosys")
         .current_dir(dir)
-        .args(["-qs", "fifo.ys"])
+        .arg("-qs")
+        .arg(format!("{stem}.ys"))
         .status()
         .unwrap()
         .success());
     let out = Command::new("lake")
         .current_dir("proofs/lean_yosys")
         .args(["env", "lean", "-s131072"])
-        .arg(dir.join("Fifo.lean"))
+        .arg(dir.join(proof))
         .output()
         .unwrap();
     std::fs::write(file, rtl).unwrap();
@@ -143,4 +162,116 @@ fn dual_clock_fifo_proofs_and_mutations() {
     );
     reject_mutation(&dir, "posedge rd_clk", "posedge wr_clk");
     reject_mutation(&dir, "<= push_data;", "<= ~push_data;");
+}
+
+fn prove_arbiter(root: &std::path::Path, sources: &[&str], name: &str, rotates: bool, lock: bool) {
+    let out = arch()
+        .args(sources)
+        .args(["--top", name, "--out-dir"])
+        .arg(root.join(name))
+        .output()
+        .unwrap();
+    let ok = out.status.success();
+    let log = report(out);
+    assert!(
+        ok && log.contains(&format!("PROVED {name} via Lean"))
+            && log.contains("Arbiter.exclusive")
+            && log.contains("Arbiter.priority_correct")
+            && log.contains("Arbiter.fairness") == rotates
+            && log.contains("Arbiter.cycle_bound") == (rotates && !lock)
+            && log.contains("Arbiter.lock_step") == lock
+            && !log.contains("sorryAx"),
+        "{log}"
+    );
+    println!("{log}");
+}
+
+#[test]
+#[ignore = "requires Yosys and the Lean toolchain pinned in proofs/lean_yosys"]
+fn arbiter_proofs_and_mutations() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    for (source, name, rotates) in [
+        (
+            "tests/native_arbiter_indexed_handshake/Probe.arch",
+            "NativeIndexedHandshakeArb",
+            false,
+        ),
+        ("examples/bus_arbiter.arch", "BusArbiter", true),
+        ("examples/dma_engine.arch", "MemArbiter", true),
+        (
+            "examples/nic400/Nic400ArbiterPolicy.arch",
+            "Nic400QosArbiter",
+            true,
+        ),
+    ] {
+        prove_arbiter(root, &[source], name, rotates, false);
+    }
+    let qos = root.join("Nic400QosArbiter");
+    reject_mutation(&qos, "req_ready = grant_onehot;", "req_ready = req_valid;");
+    reject_mutation(&qos, "m01 > m23 ? m01 : m23", "m01 < m23 ? m01 : m23");
+    reject_mutation(
+        &qos,
+        "last_grant_r <= grant_onehot;",
+        "last_grant_r <= ~grant_onehot;",
+    );
+    reject_mutation(
+        &root.join("NativeIndexedHandshakeArb"),
+        "pri_i = 0; pri_i < 4; pri_i++",
+        "pri_i = 3; pri_i >= 0; pri_i--",
+    );
+    reject_mutation(
+        &root.join("BusArbiter"),
+        "grant_requester + 1'b1",
+        "grant_requester + 1'b0",
+    );
+}
+
+#[test]
+#[ignore = "requires Yosys and the Lean toolchain pinned in proofs/lean_yosys"]
+fn nic400_generated_lock_arbiters() {
+    let tmp = tempfile::tempdir().unwrap();
+    for (parent, locks, rotates) in [
+        (
+            "Nic400MasterPort",
+            &["ar_ch", "aw_ch", "r_ch", "b_ch"][..],
+            false,
+        ),
+        (
+            "Nic400SlavePort",
+            &["ar_lock", "aw_lock", "r_demux_lock", "b_demux_lock"],
+            true,
+        ),
+        ("Nic400Read2x2", &["s0_ar_ch", "s1_ar_ch"], true),
+        ("Nic400AhbBridge", &["h_resp_lock"], false),
+        ("Nic400AhbSlaveBridge", &["h_lock"], false),
+        ("Nic400ApbBridge", &["apb_lock"], false),
+        (
+            "Nic400WidthAdapter",
+            &["ar_lock", "aw_lock", "r_lock", "w_lock", "b_lock"],
+            false,
+        ),
+    ] {
+        for lock in locks {
+            let name = format!("_arb_{parent}_{lock}");
+            prove_arbiter(
+                tmp.path(),
+                &[
+                    "examples/nic400/BusAxi4.arch",
+                    "examples/nic400/BusAhbLite.arch",
+                    "stdlib/BusApb.arch",
+                    "examples/nic400/IncrHwdataFifo.arch",
+                    &format!("examples/nic400/{parent}.arch"),
+                ],
+                &name,
+                rotates,
+                true,
+            );
+        }
+    }
+    reject_mutation(
+        &tmp.path().join("_arb_Nic400SlavePort_ar_lock"),
+        "&& !request_release[hold_owner_r]",
+        "&& request_release[hold_owner_r]",
+    );
 }

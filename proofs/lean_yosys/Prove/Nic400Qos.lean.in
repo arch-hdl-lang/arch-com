@@ -1,0 +1,11 @@
+-- Four unsigned nibbles, lane 0 in the least significant nibble.
+def qos (s : State) (i : Lane) : BitVec 4 := (n_qos_packed s >>> (i <<< 2)).setWidth 4
+def beats (s : State) (i j : Lane) :=
+  requested s j → (qos s j).ule (qos s i) = true
+def eligible (s : State) (i : Lane) :=
+  requested s i ∧ beats s i 0 ∧ beats s i 1 ∧ beats s i 2 ∧ beats s i 3
+def cursorOK (s : State) := (n_last_grant_r s &&& (n_last_grant_r s - 1)) = 0
+def cursor (s : State) : Lane :=
+  bif n_last_grant_r s == 1 then 1 else
+  bif n_last_grant_r s == 2 then 2 else
+  bif n_last_grant_r s == 4 then 3 else 0

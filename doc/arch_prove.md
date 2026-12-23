@@ -1,10 +1,80 @@
-# Proving FIFO correctness with Lean
+# Proving FIFO and arbiter correctness with Lean
 
 Run from the ARCH repository root with Yosys and Lake on PATH. The
 [Lean project](../proofs/lean_yosys/lean-toolchain) pins Lean 4.34.1.
 The command builds its Lean dependencies automatically. With an installed
 `arch` binary outside the checkout, pass
 `--lean-project /path/to/arch-com/proofs/lean_yosys` from the matching revision.
+
+Pass the source files needed to elaborate a design. If there are several
+FIFOs or arbiters, the CLI lists their names. Use `--top` to select one.
+Each proof covers the selected construct's generated RTL in isolation.
+The trusted path includes ARCH code generation, Yosys, the SMT import and
+Lean's native bit-vector proof evaluation. Replay prints theorem dependencies.
+
+## Arbiters
+
+```sh
+cargo build --bin arch
+target/debug/arch prove examples/bus_arbiter.arch
+target/debug/arch prove examples/nic400/Nic400ArbiterPolicy.arch --out-dir qos-proof
+target/debug/arch prove examples/nic400/BusAxi4.arch examples/nic400/Nic400SlavePort.arch \
+  --top _arb_Nic400SlavePort_ar_lock
+```
+
+The [selection proof](../proofs/lean_yosys/Prove/Arbiter.lean.in) checks that
+the ready vector is zero or one-hot, only requesters can win, and any nonempty
+request mask produces a valid grant. The encoded winner must identify exactly
+the asserted ready bit. On a new decision, the winner must have the smallest
+cyclic distance from the scan start among all eligible lanes.
+
+| Policy | Eligibility | Guarantee |
+| --- | --- | --- |
+| `priority` | Request asserted | Lowest index wins a new decision. A higher index can starve. |
+| `round_robin` | Request asserted | Scan from lane zero after reset, then start after the last winner. Grant within N decisions. |
+| `nic400_qos_pick` | Request asserted at the highest currently requested QoS | Pick the maximum unsigned four-bit QoS, rotating among ties. Grant within four cycles of continuous eligibility. |
+
+The [NIC400 reference](../proofs/lean_yosys/Prove/Nic400Qos.lean.in) compares
+each requesting lane's QoS directly, with lane zero in the low nibble of
+`qos_packed`. It does not call the RTL hook. A persistent low-QoS request can
+wait indefinitely behind higher-QoS traffic.
+
+The [round-robin proof](../proofs/lean_yosys/Prove/RoundRobin.lean.in) starts
+with a sampled reset followed by active cycles. It covers any later window
+in which a lane stays eligible. Every missed decision strictly decreases
+the distance to that lane. No other request needs to stay fixed. With N
+lanes, N arbitration opportunities suffice. For standalone arbiters each
+cycle is an opportunity.
+
+For a [generated mutex arbiter](../proofs/lean_yosys/Prove/Lock.lean.in),
+an owner that continues requesting without releasing keeps its grant.
+A held cycle cannot increase a waiting lane's distance. The bound counts
+new decisions and therefore requires enough releases or withdrawals.
+For example, Nic400SlavePort has nine synthesized request lanes, so nine
+new arbitration opportunities suffice. The proof does not establish that
+the surrounding threads release their locks or that downstream AXI
+transactions finish.
+
+Supported arbiters have latency 1, a single valid/ready array of 2–64 lanes
+sized by a literal or a parameter with a literal default, `clk`, `rst`,
+`grant_valid` and `grant_requester`. The supported custom policy is
+the four-lane NIC400 hook above. Non-power-of-two scans use SMT unsigned
+remainder. Large instances can exhaust proof resources.
+
+Recheck saved artifacts and run the arbiter regression suite with
+
+```sh
+(cd qos-proof && yosys -qs arbiter.ys)
+(cd proofs/lean_yosys && lake env lean -s131072 ../../qos-proof/Arbiter.lean)
+cargo test --test prove_cli arbiter -- --include-ignored --nocapture
+```
+
+The suite covers the standalone QoS policy and 18 generated NIC400 locks,
+plus built-in priority and round-robin examples. Mutations must yield
+concrete counterexamples for multiple grants, incorrect QoS, corrupted
+grant history, reversed fixed priority, a stuck pointer and incorrect release.
+
+## FIFOs
 
 ```sh
 cargo build --bin arch
@@ -21,7 +91,7 @@ All three have depth 16. The CLI does not infer parent overrides or verify
 the surrounding logic. See the separate [DMA](../proofs/lean_yosys/Tests/Dma/README.md)
 and [NIC400](../proofs/lean_yosys/README.md#nic400-control-assertions) system proofs.
 
-## What a successful proof means
+### What a successful FIFO proof means
 
 ARCH type-checks the source and generates fresh SystemVerilog. Yosys maps the
 memory to registers and exports the transition relation. The
@@ -47,7 +117,7 @@ the sink must assert `pop_ready` in that cycle or some later cycle. Every fixed 
 prefix then becomes a prefix of the delivered history, even with continuing
 arrivals. There is no latency bound.
 
-## Dual-clock FIFOs
+### Dual-clock FIFOs
 
 ```sh
 target/debug/arch prove examples/nic400/Nic400ArCdcFifo.arch
@@ -88,7 +158,7 @@ edges do not count. Two read edges suffice to make a waiting word visible
 if it has not already been consumed. Delivery covers already accepted words
 even if the write clock stops. Safety requires neither fairness assumption.
 
-## Scope and replay
+### FIFO scope and replay
 
 The backend accepts latency-zero blocking FIFOs with a single `clk` or the
 clock pair above, standard `rst`, `push_*` and `pop_*` ports, a UInt type
@@ -100,8 +170,6 @@ The proof uses ideal digital edges and sampled reset polarity. Single-clock
 designs use Yosys `async2sync`. The dual-clock model assumes coherent
 sampling and does not address metastability, glitches, physical Gray-bus
 skew or reset recovery/removal timing. Physical CDC sign-off is separate.
-The trusted path includes ARCH code generation, Yosys, the SMT import and
-Lean's native bit-vector proof evaluation. Replay prints theorem dependencies.
 
 Use a new output directory to inspect the generated artifacts. By default
 they are temporary. To replay after editing the generated RTL, run both

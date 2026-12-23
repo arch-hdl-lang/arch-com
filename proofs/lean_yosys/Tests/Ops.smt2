@@ -6,6 +6,8 @@
        (= (bvashr #x8 #xf) #xf)
        (= (bvlshr #x8 #x4) #x0)
        (= (bvshl #x1 #x5) #x0)
+       (= (bvurem #xe #x3) #x2)
+       (= (bvurem #xe #x0) #xe)
        (= (bvneg #x1) #xf)
        (= (bvadd #xf #x1) #x0)
        (bvslt #x8 #x1) (bvugt #x8 #x1)

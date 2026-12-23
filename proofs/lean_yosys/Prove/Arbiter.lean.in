@@ -1,0 +1,55 @@
+import YosysLean
+
+namespace Arbiter
+set_option maxHeartbeats 30000000
+set_option maxRecDepth 65536
+#yosys_import "arbiter.smt2"
+
+-- Unfold imported RTL and the specification before bit-blasting.
+open Lean Elab Tactic in
+elab "unfold_arbiter" : tactic => do
+  let env ← getEnv
+  let names : List Ident := env.constants.map₂.toList.filterMap fun (n, info) =>
+    if n.getPrefix == `Arbiter && !n.getString!.startsWith "_" && info.isDefinition then some (mkIdent n) else none
+  let ids := names.toArray
+  evalTactic (← `(tactic| simp only [$[$ids:ident],*, YosysLean.equalBits, YosysLean.equalBool] at *))
+
+abbrev Lane := BitVec 8
+abbrev Mask := BitVec @N@
+def count : Lane := @N@
+def requests (s : State) : Mask := n_@PORT@_valid s
+def grants (s : State) : Mask := n_@PORT@_ready s
+def winner (s : State) : Lane := @WINNER@
+def bit (i : Lane) : Mask := (1 : Mask) <<< i
+def requested (s : State) (i : Lane) := (requests s &&& bit i) ≠ 0
+def granted (s : State) (i : Lane) := (grants s &&& bit i) ≠ 0
+def reset (s : State) := @RESET@
+def successor (i : Lane) : Lane := if i + 1 == count then 0 else i + 1
+@POLICY@
+@LOCK@
+
+-- Cyclic distance from the first lane in the scan. Fixed priority starts at zero.
+def distance (s : State) (i : Lane) : Lane :=
+  if i.ult (cursor s) then count - cursor s + i else i - cursor s
+
+theorem exclusive (s : State) :
+    (grants s &&& (grants s - 1)) = 0 ∧
+    (grants s &&& requests s) = grants s ∧
+    (n_grant_valid s = true ↔ requests s ≠ 0) ∧
+    (grants s = 0 ↔ requests s = 0) ∧
+    (n_grant_valid s = true → (winner s).ult count = true ∧ grants s = bit (winner s)) := by
+  cases s
+  unfold_arbiter
+  bv_decide
+
+theorem priority_correct (s : State) (ok : legal s) (free : fresh s) (i : Lane) (valid : n_grant_valid s = true) :
+    eligible s (winner s) ∧
+    (eligible s i → (distance s (winner s)).ule (distance s i) = true) := by
+  cases s
+  unfold_arbiter
+  bv_decide
+
+#print axioms exclusive
+#print axioms priority_correct
+@FAIRNESS@
+end Arbiter

@@ -260,7 +260,7 @@ For `#yosys_import`, the supported format is a single default Yosys state sort, 
 accessors, and one- or two-state definitions over Booleans and fixed-width
 bit-vectors. Supported terms include binary and hex literals, Boolean
 connectives, binary equality and distinctness, ite, concatenation, extraction,
-extensions, bitwise logic, add, subtract, multiply, signed remainder (`bvsrem`), negation, shifts and
+extensions, bitwise logic, add, subtract, multiply, signed and unsigned remainder (`bvsrem`, `bvurem`), negation, shifts and
 signed and unsigned comparisons. See [Translate.lean](YosysLean/Translate.lean)
 for exact arities. Flatten hierarchy and lower memories before export.
 Arrays, division, let bindings, quantifiers, SMT floating-point sorts, solver

@@ -67,6 +67,7 @@ def operation (op : String) (idx : List Nat) (args : List Value) :
     | "bvadd" => return binary ``BitVec.add
     | "bvsub" => return binary ``BitVec.sub
     | "bvmul" => return binary ``BitVec.mul
+    | "bvurem" => return binary ``BitVec.umod
     | "bvsrem" => return binary ``BitVec.srem
     | "bvand" => return binary ``BitVec.and
     | "bvor" => return binary ``BitVec.or
