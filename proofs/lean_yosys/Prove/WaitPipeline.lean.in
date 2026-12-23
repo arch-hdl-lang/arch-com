@@ -1,0 +1,159 @@
+
+-- An idle FSM can dispatch and finish in one edge. A miss reserves one
+-- in-flight request while the front register captures the next address.
+def busy (s : State) := n_@MID@_fsm_state s
+def ready (s : State) := @READY@
+def front (s : State) : Packet (BitVec @AW@) := ⟨n_@FIRST@_valid_r s, n_@ADDR@ s⟩
+def incoming (s : State) : Packet (BitVec @AW@) := ⟨!busy s, n_@REQ@ s⟩
+def issue (s : State) := send (front s) (busy s)
+def sample (s : State) : Packet (BitVec @DW@) :=
+  ⟨(busy s || (issue s).valid) && ready s, n_@INPUT@ s⟩
+-- The raw valid bit can retain its old value while the FSM is busy.
+def result (s : State) : Packet (BitVec @DW@) :=
+  ⟨n_@MID@_valid_r s && !busy s, n_@DATA@ s⟩
+def last (s : State) : Packet (BitVec @DW@) := ⟨n_@FINAL@_valid_r s, n_@OUTPUT@ s⟩
+
+def Inv (s : State) := (front s).valid = false → busy s = false ∧ (result s).valid = false
+
+variable {s t : State}
+theorem clear (step : s_t s t) (on : reset s = true) :
+    Inv t ∧ (front t).valid = false ∧ busy t = false ∧
+    (result t).valid = false ∧ (last t).valid = false := by
+  cases s
+  cases t
+  unfold_pipe
+  bv_decide
+
+theorem transition (step : s_t s t) (off : reset s = false) (active : reset t = false)
+    (inv : Inv s) :
+    Inv t ∧ Link (front s) (incoming s) (front t) (busy s) false ∧
+    busy t = ((busy s || (issue s).valid) && !ready s) ∧
+    Link (result s) (sample s) (result t) false false ∧
+    Link (last s) (send (result s) false) (last t) false false ∧
+    n_@FIRST@_stall s = busy s ∧ n_@MID@_stall s = busy s ∧
+    @PINS@ := by
+  cases s
+  cases t
+  unfold_pipe
+  bv_decide
+
+def cycle (x : Nat → State) (k : Nat) := x (k+1)
+theorem invariant (r : Run x) (k : Nat) : Inv (cycle x k) := by
+  induction k with
+  | zero => exact (clear (r.step 0) r.start).1
+  | succ k ih => exact (transition (r.step (k+1)) (r.active k) (r.active (k+1)) ih).1
+
+def requests (x : Nat → State) := history (fun i => words (incoming (cycle x i)))
+def issued (x : Nat → State) := history (fun i => words (issue (cycle x i)))
+def responses (x : Nat → State) := history (fun i => words (sample (cycle x i)))
+def outputs (x : Nat → State) := history (fun i => words (send (last (cycle x i)) false))
+def pending (s : State) := words (last s) ++ words (result s)
+def slot (s : State) := if busy s then 1 else 0
+
+theorem dispatch_order (r : Run x) (n : Nat) :
+    requests x n = issued x n ++ words (front (cycle x n)) := by
+  apply YosysLean.Fifo.ordered _ _ n
+  · simp [words, cycle, (clear (r.step 0) r.start).2.1]
+  · intro k
+    have h := transition (r.step (k+1)) (r.active k) (r.active (k+1)) (invariant r k)
+    exact ((account h.2.1).exact_of_empty).symm
+
+theorem outstanding (r : Run x) (n : Nat) :
+    (issued x n).length = (responses x n).length + slot (cycle x n) := by
+  induction n with
+  | zero => simp [issued, responses, history, slot, cycle, (clear (r.step 0) r.start).2.2.1]
+  | succ k ih =>
+    have next : busy (cycle x (k+1)) =
+        ((busy (cycle x k) || (issue (cycle x k)).valid) && !ready (cycle x k)) :=
+      (transition (r.step (k+1)) (r.active k) (r.active (k+1)) (invariant r k)).2.2.1
+    unfold issued responses at *
+    rw [history, history, List.length_append, List.length_append, ih]
+    unfold slot
+    rw [next]
+    cases a : busy (cycle x k) <;> cases b : (front (cycle x k)).valid <;>
+      cases c : ready (cycle x k) <;> simp [sample, words, issue, send, a, b, c]
+
+theorem ordered_payloads (r : Run x) (n : Nat) :
+    responses x n = outputs x n ++ pending (cycle x n) := by
+  apply YosysLean.Fifo.ordered _ _ n
+  · obtain ⟨_,_,_,h,g⟩ := clear (r.step 0) r.start
+    simp [pending, words, cycle, h, g]
+  · intro k
+    obtain ⟨_,_,_,h,g,_⟩ :=
+      transition (r.step (k+1)) (r.active k) (r.active (k+1)) (invariant r k)
+    exact ((Account.chain (account h) (account g)).exact_of_empty).symm
+
+theorem conservation (r : Run x) (n : Nat) :
+    (requests x n).length = (outputs x n).length + (pending (cycle x n)).length +
+      slot (cycle x n) + (words (front (cycle x n))).length := by
+  rw [dispatch_order r, List.length_append, outstanding r, ordered_payloads r, List.length_append]
+
+-- No latency bound and no readiness requirement while idle.
+def FairMemory (x : Nat → State) : Prop :=
+  ∀ i, busy (cycle x i) = true → ∃ j, i ≤ j ∧ ready (cycle x j) = true
+
+theorem eventually_idle (r : Run x) (fair : FairMemory x) (i : Nat) :
+    ∃ j, i ≤ j ∧ busy (cycle x j) = false := by
+  cases h : busy (cycle x i) with
+  | false => exact ⟨i, Nat.le_refl _, h⟩
+  | true =>
+    obtain ⟨j,le,ok⟩ := fair i h
+    refine ⟨j+1, by omega, ?_⟩
+    have next := (transition (r.step (j+1)) (r.active j) (r.active (j+1)) (invariant r j)).2.2.1
+    simpa [cycle] using next.trans (by simp [cycle] at ok; simp [ok])
+
+theorem response_delivery (r : Run x) : Flows (fun i => words (sample (cycle x i)))
+    (fun i => words (send (last (cycle x i)) false)) := by
+  obtain ⟨_,_,_,h,g⟩ := clear (r.step 0) r.start
+  have links := fun k => transition (r.step (k+1)) (r.active k) (r.active (k+1)) (invariant r k)
+  exact Flows.trans
+    (flow (cell := fun i => result (cycle x i)) (stall := fun _ => false)
+      (kill := fun _ => false) h (fun k => (links k).2.2.2.1) (fun _ => rfl)
+      (fun i _ => ⟨i,Nat.le_refl _,rfl⟩))
+    (flow (cell := fun i => last (cycle x i)) (stall := fun _ => false)
+      (kill := fun _ => false) g (fun k => (links k).2.2.2.2.1) (fun _ => rfl)
+      (fun i _ => ⟨i,Nat.le_refl _,rfl⟩))
+
+-- A fair reply is necessary. If readiness stays low while busy, even
+-- draining every already-sampled response leaves a request undelivered.
+theorem starvation (r : Run x) (i : Nat) (waiting : busy (cycle x i) = true)
+    (never : ∀ j, i ≤ j → ready (cycle x j) = false) (j : Nat) (le : i ≤ j) :
+    (outputs x j).length < (requests x i).length := by
+  have frozen : responses x j = responses x i := by
+    induction le with
+    | refl => rfl
+    | @step k hk ih =>
+      unfold responses at *
+      rw [history, ih]
+      simp [words, sample, never k hk]
+  rw [dispatch_order r, List.length_append, outstanding r, ← frozen, ordered_payloads r,
+    List.length_append, slot]
+  simp [waiting]
+  omega
+
+theorem eventual_delivery (r : Run x) (fair : FairMemory x) (n : Nat) :
+    ∃ b j, n ≤ b ∧ b ≤ j ∧ requests x n <+: issued x b ∧
+      (issued x b).length = (responses x b).length ∧ responses x b <+: outputs x j ∧
+      (requests x n).length ≤ (outputs x j).length := by
+  have dispatch := flow (cell := fun i => front (cycle x i)) (stall := fun i => busy (cycle x i))
+    (enter := fun i => incoming (cycle x i)) (kill := fun _ => false)
+    (clear (r.step 0) r.start).2.1
+    (fun k => (transition (r.step (k+1)) (r.active k) (r.active (k+1)) (invariant r k)).2.1)
+    (fun _ => rfl) (fun i _ => eventually_idle r fair i)
+  obtain ⟨a,na,pa⟩ := dispatch n
+  obtain ⟨b,ab,idle⟩ := eventually_idle r fair a
+  obtain ⟨j,bj,pj⟩ := response_delivery r b
+  have pb : requests x n <+: issued x b := pa.trans (YosysLean.Fifo.grows _ ab)
+  have complete := outstanding r b
+  simp [slot, idle] at complete
+  refine ⟨b, j, by omega, bj, pb, complete, pj, ?_⟩
+  have bound := pb.length_le
+  rw [complete] at bound
+  exact Nat.le_trans bound pj.length_le
+
+#print axioms starvation
+#print axioms dispatch_order
+#print axioms ordered_payloads
+#print axioms conservation
+#print axioms eventual_delivery
+end Pipe

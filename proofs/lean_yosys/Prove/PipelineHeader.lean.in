@@ -1,0 +1,29 @@
+import YosysLean
+import YosysLean.Pipeline
+
+namespace Pipe
+open YosysLean.Pipeline
+open YosysLean.Fifo (history)
+set_option maxHeartbeats 90000000
+set_option maxRecDepth 65536
+#yosys_import "pipeline.smt2"
+
+-- Expose both the imported transition and the reference equations to SAT.
+open Lean Elab Tactic in
+elab "unfold_pipe" : tactic => do
+  let env ← getEnv
+  let names : List Ident := env.constants.map₂.toList.filterMap fun (n, info) =>
+    if n.getPrefix == `Pipe && !n.getString!.startsWith "_" && info.isDefinition
+      then some (mkIdent n) else none
+  let ids := names.toArray
+  evalTactic (← `(tactic| simp only [$[$ids:ident],*, Link, send,
+    YosysLean.equalBits, YosysLean.equalBool] at *))
+
+def reset (s : State) := @RESET@
+
+structure Run (x : Nat → State) : Prop where
+  start : reset (x 0) = true
+  active : ∀ k, reset (x (k+1)) = false
+  step : ∀ k, s_t (x k) (x (k+1)) = true
+
+variable {x : Nat → State}

@@ -18,10 +18,6 @@ fn report(out: Output) -> String {
 fn rejects_unsupported_targets_before_starting_tools() {
     for (args, reason) in [
         (
-            vec!["tests/pipeline_wait_stage.arch"],
-            "without wait stages",
-        ),
-        (
             vec!["tests/pipeline_init_reset.arch"],
             "one pipeline clock and reset",
         ),
@@ -315,6 +311,7 @@ fn pipeline_rtl_proofs_and_mutations() {
                 && log.contains("Pipe.conservation")
                 && log.contains("Pipe.ordered_payloads")
                 && log.contains("Pipe.lossless")
+                && log.contains("Pipe.eventual_delivery")
                 && !log.contains("sorryAx"),
             "{log}"
         );
@@ -349,4 +346,114 @@ fn pipeline_rtl_proofs_and_mutations() {
         "assign Co = add3_c3;",
         "assign Co = ~add3_c3;",
     );
+}
+
+#[test]
+fn rejects_unmodeled_wait_controls() {
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("wait.arch");
+    let design = include_str!("pipeline_wait_stage.arch");
+    for (source, reason) in [
+        (
+            design.replace(
+                "end pipeline WaitPipe",
+                "flush Fetch when mem_valid;\nend pipeline WaitPipe",
+            ),
+            "additional stalls or flushes",
+        ),
+        (
+            design.replace(
+                "wait until mem_valid;",
+                "wait until mem_valid;\n      wait until mem_valid;",
+            ),
+            "one wait until",
+        ),
+    ] {
+        std::fs::write(&file, source).unwrap();
+        let out = arch().arg(&file).output().unwrap();
+        assert!(!out.status.success());
+        let log = report(out);
+        assert!(log.contains(reason), "{log}");
+    }
+}
+
+#[test]
+#[ignore = "requires Yosys and the Lean toolchain pinned in proofs/lean_yosys"]
+fn pipeline_wait_delivery_and_mutations() {
+    let tmp = tempfile::tempdir().unwrap();
+    // Exercise structural inference with independent widths, renamed stages,
+    // a compound guard and an externally visible output-valid pin.
+    let variant = tmp.path().join("Lookup.arch");
+    let design = include_str!("pipeline_wait_stage.arch")
+        .replace("WaitPipe", "Lookup")
+        .replace("Fetch", "Capture")
+        .replace("DataAccess", "LookupStage")
+        .replace("Writeback", "Publish")
+        .replace("addr_in: in UInt<32>", "addr_in: in UInt<12>")
+        .replace("addr: UInt<32>", "addr: UInt<12>")
+        .replace(
+            "port mem_valid:",
+            "port pause: in Bool;\n  port done: out Bool;\n  port mem_valid:",
+        )
+        .replace(
+            "wait until mem_valid;",
+            "wait until mem_valid and not pause;",
+        )
+        .replace(
+            "data_out = result;",
+            "data_out = result;\n      done = valid_r;",
+        );
+    std::fs::write(&variant, design).unwrap();
+    for (source, name) in [
+        (variant.to_str().unwrap(), "Lookup"),
+        ("tests/pipeline_wait_stage.arch", "WaitPipe"),
+        ("tests/pipeline_log_wait.arch", "PipeLogWait"),
+    ] {
+        let out = arch()
+            .args([source, "--out-dir"])
+            .arg(tmp.path().join(name))
+            .output()
+            .unwrap();
+        let ok = out.status.success();
+        let log = report(out);
+        assert!(
+            ok && log.contains(&format!("PROVED {name} "))
+                && log.contains("Pipe.dispatch_order")
+                && log.contains("Pipe.conservation")
+                && log.contains("Pipe.ordered_payloads")
+                && log.contains("Pipe.eventual_delivery")
+                && log.contains("Pipe.starvation")
+                && !log.contains("sorryAx"),
+            "{log}"
+        );
+        println!("{log}");
+    }
+    reject_mutation(
+        &tmp.path().join("Lookup"),
+        "assign done = publish_valid_r;",
+        "assign done = !publish_valid_r;",
+    );
+    let dir = tmp.path().join("WaitPipe");
+    // A stuck FSM must fail the RTL step proof even under a fair environment.
+    reject_mutation(
+        &dir,
+        "dataaccess_fsm_state <= '0;\n            dataaccess_valid_r",
+        "dataaccess_fsm_state <= 1'd1;\n            dataaccess_valid_r",
+    );
+    reject_mutation(
+        &dir,
+        "dataaccess_valid_r <= fetch_valid_r;",
+        "dataaccess_valid_r <= 1'b0;",
+    );
+    reject_mutation(
+        &dir,
+        "dataaccess_data <= mem_data;",
+        "dataaccess_data <= ~mem_data;",
+    );
+    reject_mutation(
+        &dir,
+        "writeback_valid_r <= dataaccess_stall ? 1'b0 : dataaccess_valid_r;",
+        "writeback_valid_r <= dataaccess_valid_r;",
+    );
+    reject_mutation(&dir, "fetch_addr <= addr_in;", "fetch_addr <= ~addr_in;");
 }

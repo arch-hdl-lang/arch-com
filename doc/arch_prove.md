@@ -43,7 +43,7 @@ holds A and advances while B arrives, A moves on and B is canceled. If
 stalled, the same flush cancels A instead. An empty slot costs nothing.
 A word can be accepted and immediately flushed. The history counts each
 cancellation from the stage equations, independently of any count deficit.
-There is no fairness or input stability assumption. A permanent stall can
+These safety results require no fairness or input stability. A permanent stall can
 prevent delivery. Invalid data bits, including erasure on `clear`, are outside
 the payload guarantee.
 
@@ -61,8 +61,74 @@ with a direct final output. Widths can be literal or a constant parameter
 with a literal default (2–1024 bits). The first stage can assign `valid_r`
 explicitly, otherwise every advancing cycle accepts a word. Stall, flush
 and valid conditions support Bool inputs, literals and `not`, `and`, `or`.
-Use one rising-edge clock and one reset. Wait stages, forward directives
-and other payload transformations need additional contracts.
+Use one rising-edge clock and one reset. Forward directives and additional
+payload transformations need separate contracts.
+
+### Delivery under fairness
+
+For the registered pipelines above, `eventual_delivery` proves that every
+finite prefix of accepted words eventually appears as a prefix of retired
+words. New arrivals can continue indefinitely. Two hypotheses matter.
+
+- For each occupied stage at cycle i, some cycle j ≥ i has its effective
+  stall deasserted. This includes downstream backpressure. A ready pulse
+  that leaves another stall asserted need not unblock the stage.
+- No valid transaction is canceled during the run. Flushes targeting
+  empty slots are harmless. With cancellations the unconditional safety
+  results still apply.
+
+Lean proves each stage eventually transfers its input prefix, then composes
+these results. There is no fixed cycle bound. The fairness requirement is
+automatic for stages that never stall.
+
+### Variable-latency wait stages
+
+```sh
+target/debug/arch prove tests/pipeline_wait_stage.arch --out-dir wait-proof
+target/debug/arch prove tests/pipeline_log_wait.arch
+```
+
+The [wait proof](../proofs/lean_yosys/Prove/WaitPipeline.lean.in) checks the
+actual FSM and valid bits. The CLI infers the three-stage pattern from
+assignments. The first stage registers a UInt request. The middle stage
+waits on a Bool input expression and captures a UInt response from an
+input. The last stage registers that response and drives a direct data
+output and an optional direct copy of its valid bit. Request and response
+widths may differ. Diagnostic logs do not affect the contract. Multiple waits, `do ... until`, extra stall or
+flush controls and other stage shapes are outside this contract.
+
+For example, when Fetch holds A and the FSM is idle, DataAccess dispatches
+A and Fetch can capture B on the same edge. If `mem_valid` is already high,
+A completes immediately. Otherwise the FSM reserves one outstanding slot
+and holds B in Fetch until A completes. While busy, the old DataAccess
+valid bit can remain set. The proof checks that Writeback sees a bubble
+instead of replaying stale data.
+
+After a reset edge, with reset inactive thereafter, Lean establishes
+
+- `dispatch_order` gives the accepted address list as dispatched addresses
+  followed by any address still in Fetch.
+- `outstanding` counts exactly one more dispatch than sampled response
+  when busy, and equal counts when idle.
+- `ordered_payloads` gives the sampled response list as retired words
+  followed by pending valid words. `conservation` counts each accepted
+  request in exactly one of Fetch, the outstanding slot, response storage
+  or retirement.
+- `response_delivery` proves delivery of sampled data without fairness.
+  `eventual_delivery` additionally assumes that whenever the FSM is busy,
+  the wait guard is true at some current or later cycle. Every accepted
+  prefix then dispatches in order, receives one response per request and
+  has those responses retired in order. Readiness can be low indefinitely
+  while idle. `starvation` proves why readiness matters when busy. If it
+  never returns, the accepted count at that point stays ahead of retirement.
+
+Neither example exports a memory request port or response ID. The contract
+counts dispatch at the internal stage boundary and retirement using the
+internal Writeback valid bit. It preserves each sampled `mem_data` word
+and cannot establish what value external memory should return for an
+address. The logging example checks hardware behavior only.
+
+### Pipeline replay
 
 Replay a saved proof after an RTL edit or run the pipeline regressions
 including deliberate duplication, flush, ordering and payload faults.
@@ -70,7 +136,7 @@ including deliberate duplication, flush, ordering and payload faults.
 ```sh
 (cd pipe-proof && yosys -qs pipeline.ys)
 (cd proofs/lean_yosys && lake env lean -s131072 ../../pipe-proof/Pipeline.lean)
-cargo test --test prove_cli pipeline_rtl_proofs_and_mutations -- --ignored --nocapture
+cargo test --test prove_cli pipeline_ -- --ignored --nocapture
 ```
 
 ## Arbiters
