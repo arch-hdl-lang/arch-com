@@ -22,10 +22,10 @@ serde_json = "1"
 sha2 = "0.10"
 syn = { version = "2", features = ["full", "parsing"] }
 proc-macro2 = { version = "1", features = ["span-locations"] }
+tempfile = "3"
 
 [dev-dependencies]
 insta = "1"
-tempfile = "3"
 
 # The profile that 'dist' will build with
 [profile.dist]

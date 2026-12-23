@@ -1,0 +1,170 @@
+import YosysLean
+import YosysLean.Fifo
+
+namespace Fifo
+open YosysLean.Fifo
+set_option maxHeartbeats 30000000
+set_option maxRecDepth 65536
+#yosys_import "fifo.smt2"
+open Lean Elab Tactic in
+elab "unfold_rtl" : tactic => do
+  let env ← getEnv
+  let names : List Ident := env.constants.map₂.toList.filterMap fun (n, info) =>
+    if n.getPrefix == `Fifo && info.isDefinition then some (mkIdent n) else none
+  let ids := names.toArray
+  evalTactic (← `(tactic| simp only [$[$ids:ident],*, YosysLean.equalBits, YosysLean.equalBool] at *))
+
+abbrev Index := BitVec @BITS@
+abbrev Word := BitVec @WIDTH@
+def reset (s : State) := @RESET@
+def depth (s : State) := n_wr_ptr s - n_rd_ptr s
+def Fits (s : State) := (depth s).ule @DEPTH@ = true
+def slot (s : State) (i : Index) : Word :=
+  let addr := (n_rd_ptr s + i).setWidth @ADDR@
+  @LOOKUP@
+def putBeat (s : State) := n_push_valid s && n_push_ready s
+def getBeat (s : State) := n_pop_valid s && n_pop_ready s
+def bit (b : Bool) : Index := if b then 1 else 0
+def num (b : Bool) : Nat := if b then 1 else 0
+def tailSize (s : State) := depth s - bit (getBeat s)
+
+-- The only RTL-specific proof obligations. Both use unconstrained state
+-- and inputs. Sample reset at both endpoints for async2sync outputs.
+variable {s t : State}
+theorem clear (step : s_t s t) (on : reset s = true) : depth t = 0 := by
+  cases s
+  cases t
+  unfold_rtl
+  bv_decide
+
+theorem transfer (step : s_t s t) (off : reset s = false) (active : reset t = false)
+    (bound : Fits s) (i : Index) :
+    Fits t ∧
+    (n_push_ready s = true ↔ depth s ≠ @DEPTH@) ∧
+    (n_pop_valid s = true ↔ depth s ≠ 0) ∧
+    (getBeat s = true → depth s ≠ 0) ∧
+    depth t = tailSize s + bit (putBeat s) ∧
+    (n_pop_valid s = true → n_pop_data s = slot s 0) ∧
+    (i.ult (tailSize s) = true → slot t i = slot s (i + bit (getBeat s))) ∧
+    (putBeat s = true → slot t (tailSize s) = n_push_data s) ∧
+    (n_pop_valid s = true → n_pop_ready s = false →
+      n_pop_valid t = true ∧ n_pop_data t = n_pop_data s) ∧
+    (n_full s = true ↔ depth s = @DEPTH@) ∧
+    (n_empty s = true ↔ depth s = 0) := by
+  cases s
+  cases t
+  unfold_rtl
+  bv_decide (config := {timeout := 90})
+
+def queue (s : State) : List Word :=
+  List.ofFn fun i : Fin (depth s).toNat => slot s (BitVec.ofNat @BITS@ i.val)
+
+def event (b : Bool) (data : Word) : List Word := if b then [data] else []
+
+private theorem arithmetic (d : Index) (p g : Bool) (cap : d.ule @DEPTH@ = true)
+    (ne : g = true → d ≠ 0) :
+    (d - bit g).toNat + num g = d.toNat ∧
+    (d - bit g + bit p).toNat = (d - bit g).toNat + num p := by
+  have pos : g = true → d.toNat ≠ 0 := fun hg hz => ne hg (BitVec.eq_of_toNat_eq hz)
+  cases p <;> cases g <;> simp [bit,num,BitVec.ule,BitVec.toNat_sub,BitVec.toNat_add] at * <;> omega
+
+theorem move (step : s_t s t) (off : reset s = false) (active : reset t = false) (bound : Fits s) :
+    event (getBeat s) (n_pop_data s) ++ queue t =
+    queue s ++ event (putBeat s) (n_push_data s) := by
+  have law := transfer step off active bound
+  obtain ⟨_,_,_,ne,update,head,_,add,_⟩ := law 0
+  let n := tailSize s
+  let rest := List.ofFn fun i : Fin n.toNat => slot s (BitVec.ofNat @BITS@ i.val + bit (getBeat s))
+  have len := arithmetic (depth s) (putBeat s) (getBeat s) bound ne
+  change n.toNat + _ = _ ∧ (n + _).toNat = n.toNat + _ at len
+  have old : event (getBeat s) (n_pop_data s) ++ rest = queue s := by
+    cases g : getBeat s with
+    | false =>
+      have size : n.toNat = (depth s).toNat := by simpa [g,num] using len.1
+      simp only [event, Bool.false_eq_true, ite_false, List.nil_append]
+      apply List.ext_getElem
+      · simp [rest,queue,size]
+      intro i hi hj
+      simp [queue,rest,g,bit]
+    | true =>
+      have valid := (Bool.and_eq_true_iff.mp (show (n_pop_valid s && n_pop_ready s) = true from g)).1
+      have size : (depth s).toNat = n.toNat + 1 := by rw [← len.1,g]; rfl
+      simp only [event, ite_true, List.singleton_append]
+      apply List.ext_getElem
+      · simp [rest,queue,size]
+      intro i hi hj
+      cases i with
+      | zero => simpa [queue] using head valid
+      | succ i => simp [rest,queue,g,bit,BitVec.ofNat_add]
+  have newQ : queue t = rest ++ event (putBeat s) (n_push_data s) := by
+    have size : (depth t).toNat = n.toNat + num (putBeat s) := by rw [update]; exact len.2
+    apply List.ext_getElem
+    · simp [queue,size,rest,event,num]; split <;> simp
+    intro i hi hj
+    have bd : i < n.toNat + num (putBeat s) := by simpa [queue,size] using hi
+    by_cases lt : i < n.toNat
+    · rw [List.getElem_append_left (by simpa [rest] using lt)]
+      simp only [queue,rest,List.getElem_ofFn]
+      apply (law (BitVec.ofNat @BITS@ i)).2.2.2.2.2.2.1
+      change (BitVec.ofNat @BITS@ i).ult n = true
+      simp [BitVec.ult,BitVec.toNat_ofNat]; omega
+    · have put : putBeat s = true := by unfold num at bd; split at bd <;> simp_all only <;> omega
+      have eq : i = n.toNat := by rw [put] at bd; unfold num at bd; simp at bd; omega
+      rw [List.getElem_append_right (by simp [rest]; omega)]
+      simp [queue,rest,event,put,eq]
+      exact add put
+  rw [newQ,← List.append_assoc,old]
+
+-- x 0 is a sampled reset. Cycle zero is the first active state.
+structure Run (x : Nat → State) : Prop where
+  start : reset (x 0) = true
+  active : ∀ k, reset (x (k+1)) = false
+  step : ∀ k, s_t (x k) (x (k+1)) = true
+
+variable {x : Nat → State}
+abbrev atCycle (x : Nat → State) (k : Nat) := x (k+1)
+
+theorem init (r : Run x) : depth (x 1) = 0 := clear (r.step 0) r.start
+
+theorem bound (r : Run x) (k : Nat) : Fits (atCycle x k) := by
+  induction k with
+  | zero => unfold Fits atCycle; rw [init r]; decide
+  | succ k ih => exact (transfer (r.step (k+1)) (r.active k) (r.active (k+1)) ih 0).1
+
+def pushes (x : Nat → State) (k : Nat) :=
+  event (putBeat (atCycle x k)) (n_push_data (atCycle x k))
+def pops (x : Nat → State) (k : Nat) :=
+  event (getBeat (atCycle x k)) (n_pop_data (atCycle x k))
+
+theorem ordered_payloads (r : Run x) (n : Nat) :
+    history (pushes x) n = history (pops x) n ++ queue (atCycle x n) := by
+  apply ordered (pending := fun i => queue (atCycle x i)) _ _ n
+  · simp [queue,atCycle,init r]
+  · intro k
+    exact move (r.step (k+1)) (r.active k) (r.active (k+1)) (bound r k)
+
+theorem conservation (r : Run x) (n : Nat) :
+    (history (pushes x) n).length =
+      (history (pops x) n).length + (depth (atCycle x n)).toNat := by
+  rw [ordered_payloads r]
+  simp [queue]
+
+def Fair (x : Nat → State) :=
+  ∀ k, n_pop_valid (atCycle x k) = true → ∃ j, k ≤ j ∧ n_pop_ready (atCycle x j) = true
+
+theorem eventual_delivery (r : Run x) (fair : Fair x) (n : Nat) :
+    ∃ j, n ≤ j ∧ history (pushes x) n <+: history (pops x) j := by
+  have valid (k : Nat) (ne : queue (atCycle x k) ≠ []) :
+      n_pop_valid (atCycle x k) = true := by
+    apply (transfer (r.step (k+1)) (r.active k) (r.active (k+1)) (bound r k) 0).2.2.1.mpr
+    intro empty
+    exact ne (by simp [queue,empty])
+  apply delivery (fun i => n_pop_ready (atCycle x i) = true) (ordered_payloads r)
+  · exact fun i ne => fair i (valid i ne)
+  · intro i ne ready
+    simp [pops,event,getBeat,valid i ne,ready]
+
+#print axioms ordered_payloads
+#print axioms conservation
+#print axioms eventual_delivery
+end Fifo

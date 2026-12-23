@@ -4,6 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 mod embedded_python;
+mod prove;
 
 use arch::ast::{BinOp, Expr, ExprKind, Item, LitKind, ParamDecl, ParamKind, SourceFile, UnaryOp};
 use arch::codegen::Codegen;
@@ -390,6 +391,8 @@ enum Command {
         #[arg(long = "fp-compat", default_value = "riscv")]
         fp_compat: String,
     },
+    /// Prove single-clock FIFO correctness from generated RTL using Lean.
+    Prove(prove::Args),
     /// Formal verification: emit SMT-LIB2 and invoke a bit-vector SMT solver.
     ///
     /// Bounded model-checks asserts and covers in the selected module by
@@ -2080,6 +2083,7 @@ fn main() -> miette::Result<()> {
                 Ok(())
             })
         }
+        Command::Prove(args) => prove::run(args),
         Command::Formal {
             files,
             top,
