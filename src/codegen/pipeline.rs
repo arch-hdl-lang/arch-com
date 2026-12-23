@@ -1185,9 +1185,19 @@ impl<'a> Codegen<'a> {
                 port_names,
             );
 
-            // Run pre-assigns (fire once on entry to the wait)
-            // For state 0 these only fire when upstream has valid data
-            self.line(&format!("if ({upstream_valid}) begin"));
+            // Idle means the local FSM is free, but a previous result may
+            // still be blocked downstream. Consume it only on an advance.
+            // An upstream wait can also leave a bubble on this edge.
+            let transfer = if si == 0 {
+                format!("!{prefix}_stall")
+            } else {
+                let prev = stage_names[si - 1].to_lowercase();
+                format!("{upstream_valid} && !{prev}_stall")
+            };
+            if emit_control {
+                self.line(&format!("if (!{prefix}_stall) {prefix}_valid_r <= 1'b0;"));
+            }
+            self.line(&format!("if ({transfer}) begin"));
             self.indent += 1;
             for a in &g.pre_assigns {
                 self.emit_pipeline_reg_stmt_for_targets(

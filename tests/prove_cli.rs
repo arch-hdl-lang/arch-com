@@ -450,7 +450,7 @@ fn pipeline_wait_delivery_and_mutations() {
     reject_mutation(
         &dir,
         "writeback_valid_r <= dataaccess_stall ? 1'b0 : dataaccess_valid_r;",
-        "writeback_valid_r <= dataaccess_valid_r;",
+        "writeback_valid_r <= dataaccess_stall ? 1'b1 : dataaccess_valid_r;",
     );
     reject_mutation(&dir, "fetch_addr <= addr_in;", "fetch_addr <= ~addr_in;");
 }
@@ -522,4 +522,95 @@ fn pipeline_multi_wait_and_mutations() {
         "dataaccess_attempts <= (4 > 1 ? 4 : 1)'(dataaccess_attempts + 1);",
         "if (dataaccess_fsm_state != 0) dataaccess_attempts <= 4'(dataaccess_attempts + 1);",
     );
+}
+
+#[test]
+#[ignore = "requires Yosys and the Lean toolchain pinned in proofs/lean_yosys"]
+fn pipeline_wait_chain_and_mutations() {
+    let tmp = tempfile::tempdir().unwrap();
+    // Exercise both end stages and the no-bubble source in the existing tutorial.
+    let simple = include_str!("../examples/simple_pipeline.arch")
+        .replace(
+            "port clk:",
+            "port begin_ok: in Bool;\n  port end_ok: in Bool;\n  port clk:",
+        )
+        .replace(
+            "captured <= data_in;",
+            "captured <= data_in;\n      wait until begin_ok;",
+        )
+        .replace(
+            "result <= Fetch.captured;",
+            "result <= Fetch.captured;\n      wait until end_ok;",
+        );
+    // Three waiting stages with an intervening ordinary register.
+    let spaced = include_str!("pipeline_wait_chain.arch")
+        .replace("WaitChain", "Spaced")
+        .replace(
+            "  stage Commit\n",
+            "  stage Relay
+    reg word: UInt<16> reset rst => 0;
+    seq on clk rising
+      word <= Decode.word;
+    end seq
+  end stage Relay
+
+  stage Commit\n",
+        )
+        .replace(
+            "word <= Decode.word;\n      wait until ack;",
+            "word <= Relay.word;\n      wait until ack;",
+        )
+        .replace(
+            "word <= Commit.word;",
+            "word <= Commit.word;\n      wait until permit;",
+        );
+    for (source, name, count) in [
+        (include_str!("pipeline_wait_chain.arch"), "WaitChain", 2),
+        (&simple, "SimplePipe", 2),
+        (&spaced, "Spaced", 3),
+    ] {
+        let path = tmp.path().join(format!("{name}.arch"));
+        std::fs::write(&path, source).unwrap();
+        let out = arch()
+            .arg(path)
+            .arg("--out-dir")
+            .arg(tmp.path().join(name))
+            .output()
+            .unwrap();
+        let ok = out.status.success();
+        let log = report(out);
+        assert!(
+            ok && log.contains(&format!("PROVED {name} via Lean: {count} waiting stages"))
+                && log.contains("Pipe.exact_history")
+                && log.contains("Pipe.eventual_delivery")
+                && log.contains("Pipe.conservation")
+                && log.contains("Pipe.ordered_payloads")
+                && !log.contains("sorryAx"),
+            "{log}"
+        );
+    }
+    let dir = tmp.path().join("WaitChain");
+    // Original failure: dispatching C into Decode while Commit still blocks B.
+    reject_mutation(&dir, "capture_valid_r && !capture_stall", "capture_valid_r");
+    reject_mutation(
+        &dir,
+        "if (!decode_stall) decode_valid_r <= 1'b0;",
+        "decode_valid_r <= 1'b0;",
+    );
+    reject_mutation(
+        &dir,
+        "if (!commit_stall) commit_valid_r <= 1'b0;",
+        "if (1'b0) commit_valid_r <= 1'b0;",
+    );
+    reject_mutation(
+        &dir,
+        "commit_word <= decode_word;",
+        "commit_word <= capture_word;",
+    );
+    reject_mutation(
+        &dir,
+        "commit_word <= decode_word;",
+        "commit_word <= ~decode_word;",
+    );
+    reject_mutation(&dir, "if (grant) begin", "if (grant && ack) begin");
 }

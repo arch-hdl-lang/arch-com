@@ -45,6 +45,10 @@ fn value(
             }
             Ok(format!("n_{id} s"))
         }
+        ExprKind::FieldAccess(base, field) => {
+            let stage = ident(base)?.to_ascii_lowercase();
+            Ok(format!("n_{stage}_{} s", field.name))
+        }
         ExprKind::Bool(b) => Ok(b.to_string()),
         ExprKind::Literal(_) => literal(expr)
             .map(|n| n.to_string())
@@ -163,18 +167,13 @@ fn effects(
     Ok((resets.join(" ∧ "), checks.join(" ∧\n    ")))
 }
 
-pub(super) fn prepare(p: &PipelineDecl, reset: &str) -> Result<(String, String)> {
-    if !p.flush_directives.is_empty()
-        || !p.stall_conds.is_empty()
-        || p.stages.iter().any(|s| s.stall_cond.is_some())
-    {
-        bail!("wait pipeline proofs do not support additional stalls or flushes")
-    }
-    let (mid, worker) = match p.stages.as_slice() {
-        [mid] => (mid, true),
-        [_, mid, _] => (mid, false),
-        _ => bail!("expected a standalone wait worker or request/wait/writeback pipeline"),
-    };
+pub(super) fn machine(
+    p: &PipelineDecl,
+    mid: &StageDecl,
+    worker: bool,
+    launch: &str,
+    downstream: &str,
+) -> Result<(String, usize)> {
     let stmts = sequential(mid);
     let guards = stmts
         .iter()
@@ -200,6 +199,33 @@ pub(super) fn prepare(p: &PipelineDecl, reset: &str) -> Result<(String, String)>
         guard = format!("bif p == {} then ({g}) else ({guard})", i + 1);
     }
     let (resets, updates) = effects(p, mid, &stmts, &prefix, worker)?;
+    let lean = MACHINE
+        .replace("@WIDTH@", &width.to_string())
+        .replace("@COUNT@", &count.to_string())
+        .replace("@GUARD@", &guard)
+        .replace("@MID@", &prefix)
+        .replace("@PHASE@", &phase)
+        .replace("@LAUNCH@", launch)
+        .replace("@DOWN@", downstream)
+        .replace("@RESETS@", &resets)
+        .replace("@EFFECTS@", &updates);
+    Ok((lean, count))
+}
+
+pub(super) fn prepare(p: &PipelineDecl, reset: &str) -> Result<(String, String)> {
+    if !p.flush_directives.is_empty()
+        || !p.stall_conds.is_empty()
+        || p.stages.iter().any(|s| s.stall_cond.is_some())
+    {
+        bail!("wait pipeline proofs do not support additional stalls or flushes")
+    }
+    let (mid, worker) = match p.stages.as_slice() {
+        [mid] => (mid, true),
+        [_, mid, _] => (mid, false),
+        _ => bail!("expected a standalone wait worker or request/wait/writeback pipeline"),
+    };
+    let stmts = sequential(mid);
+    let prefix = mid.name.name.to_ascii_lowercase();
     let (tail, launch, summary) = if let [first, _, last] = p.stages.as_slice() {
         let (a, c) = (sequential(first), sequential(last));
         let ([Stmt::Assign(req)], [Stmt::Assign(out)]) = (a.as_slice(), c.as_slice()) else {
@@ -247,17 +273,11 @@ pub(super) fn prepare(p: &PipelineDecl, reset: &str) -> Result<(String, String)>
             "iteration conservation, register updates",
         )
     };
-    let lean = [HEADER, MACHINE, &tail]
+    let (machine, count) = machine(p, mid, worker, &launch, "false")?;
+    let lean = [HEADER, &machine, &tail]
         .concat()
         .replace("@RESET@", reset)
-        .replace("@WIDTH@", &width.to_string())
-        .replace("@COUNT@", &count.to_string())
-        .replace("@GUARD@", &guard)
-        .replace("@MID@", &prefix)
-        .replace("@PHASE@", &phase)
-        .replace("@LAUNCH@", &launch)
-        .replace("@RESETS@", &resets)
-        .replace("@EFFECTS@", &updates);
+        .replace("@MID@", &prefix);
     Ok((
         lean,
         format!("{summary} and eventual delivery under per-phase fairness (wait phases: {count})"),

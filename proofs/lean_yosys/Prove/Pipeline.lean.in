@@ -9,16 +9,16 @@ theorem clear (step : s_t s t) (on : reset s = true) :
   unfold_pipe
   bv_decide
 
-theorem transition (step : s_t s t) (off : reset s = false) (active : reset t = false) :
+theorem transition (step : s_t s t) (off : reset s = false) (active : reset t = false)@ASSUME@ :
     @LINKS@ := by
   cases s
   cases t
   unfold_pipe
   bv_decide (config := {timeout := 90})
 
-theorem movement (step : s_t s t) (off : reset s = false) (active : reset t = false) :
+theorem movement (step : s_t s t) (off : reset s = false) (active : reset t = false)@ASSUME@ :
     Account (pending s ++ accepted s) (retired s ++ pending t) (canceled s) := by
-  obtain ⟨@FACTS@,_⟩ := transition step off active
+  obtain ⟨@FACTS@,_⟩ := transition step off active@USE@
   exact @CHAIN@
 
 def inputs (x : Nat → State) := history (fun k => accepted (x (k+1)))
@@ -31,7 +31,7 @@ theorem balance (r : Run x) (n : Nat) :
   · obtain ⟨@FACTS@,_⟩ := clear (r.step 0) r.start
     simp [pending,words,@FACTS@]
   · intro k
-    exact movement (r.step (k+1)) (r.active k) (r.active (k+1))
+    exact movement (r.step (k+1)) (r.active k) (r.active (k+1))@AT@
 
 theorem conservation (r : Run x) (n : Nat) :
     (inputs x n).length = (outputs x n).length + (pending (x (n+1))).length +
@@ -50,15 +50,16 @@ theorem lossless (r : Run x) (n : Nat) (noKills : flushed x n = []) :
 def FairRun (x : Nat → State) : Prop :=
   @FAIR@
 
-theorem eventual_delivery (r : Run x) (fair : FairRun x)
+theorem @DELIVERY@ (r : Run x) (fair : FairRun x)
     (safe : ∀ k, canceled (x (k+1)) = []) (n : Nat) :
     ∃ j, n ≤ j ∧ inputs x n <+: outputs x j := by
   obtain ⟨@FACTS@,_⟩ := clear (r.step 0) r.start
   simp only [@SPLIT@] at safe
-  have links := fun k => transition (r.step (k+1)) (r.active k) (r.active (k+1))
+  have links := fun k => transition (r.step (k+1)) (r.active k) (r.active (k+1))@AT@
   @FLOWS@
   exact (@COMPOSE@) n
 
+@LIVENESS@
 #print axioms eventual_delivery
 #print axioms conservation
 #print axioms ordered_payloads

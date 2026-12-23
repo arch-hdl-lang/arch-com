@@ -103,15 +103,27 @@ fn output_contract(p: &PipelineDecl, stage: &StageDecl, reg: &str) -> Result<(St
     Ok((port, checks.join(" ∧ ")))
 }
 
+mod chain;
 mod wait;
 
 // Infer an identity transport contract from a chain of registered copies.
-fn transport(p: &PipelineDecl) -> Result<String> {
+fn transport(p: &PipelineDecl, waiting: &[bool]) -> Result<String> {
     let mut data = String::new();
     let mut previous = None;
     let mut checks = String::new();
     for (i, stage) in p.stages.iter().enumerate() {
         let mut stmts = sequential(stage);
+        // A waiting slot captures its payload on dispatch and must retain
+        // it until transfer. All additional writes are checked by phase_step.
+        if waiting[i] {
+            if !matches!(stmts.first(), Some(Stmt::Assign(_))) {
+                bail!(
+                    "stage {} must capture its payload before waiting",
+                    stage.name.name
+                )
+            }
+            stmts.truncate(1);
+        }
         let mut valid = "true".to_owned();
         if i == 0 && stmts.len() == 2 {
             if let Some(index) = stmts.iter().position(
@@ -195,29 +207,52 @@ pub(super) fn prepare(p: &PipelineDecl) -> Result<(String, String)> {
         ""
     };
     let reset = format!("{neg}n_{} s", rst.name.name);
-    if p.stages
+    let waiting: Vec<_> = p
+        .stages
         .iter()
-        .flat_map(sequential)
-        .any(|s| matches!(s, Stmt::WaitUntil(..) | Stmt::DoUntil { .. }))
-    {
+        .map(|s| {
+            sequential(s)
+                .iter()
+                .any(|stmt| matches!(stmt, Stmt::WaitUntil(..) | Stmt::DoUntil { .. }))
+        })
+        .collect();
+    let count = waiting.iter().filter(|w| **w).count();
+    if count == 1 {
         return wait::prepare(p, &reset);
     }
+    let multi = count > 1;
+    if multi
+        && (!p.flush_directives.is_empty()
+            || !p.stall_conds.is_empty()
+            || p.stages.iter().any(|s| s.stall_cond.is_some()))
+    {
+        bail!("wait pipeline proofs do not support additional stalls or flushes")
+    }
     let names: Vec<_> = p.stages.iter().map(|a| a.name.name.as_str()).collect();
-    let cpu = p.name.name == "CpuPipe" && names == ["Fetch", "Decode", "Execute", "Writeback"];
+    let cpu =
+        !multi && p.name.name == "CpuPipe" && names == ["Fetch", "Decode", "Execute", "Writeback"];
     let (payload, desc) = if cpu {
         (
             include_str!("../../proofs/lean_yosys/Prove/CpuPayload.lean.in").to_owned(),
             "PC, rd, write enable and local ALU equations",
         )
-    } else if p.name.name == "pipelined_adder_32bit" && names == ["Add0", "Add1", "Add2", "Add3"] {
+    } else if !multi
+        && p.name.name == "pipelined_adder_32bit"
+        && names == ["Add0", "Add1", "Add2", "Add3"]
+    {
         (
             include_str!("../../proofs/lean_yosys/Prove/AdderPayload.lean.in").to_owned(),
             "33-bit sum",
         )
     } else {
-        (transport(p)?, "registered UInt copies")
+        (transport(p, &waiting)?, "registered UInt copies")
     };
-    let mut stages = String::new();
+    let mut proof = if multi {
+        chain::Chain::build(p, &waiting)?
+    } else {
+        chain::Chain::default()
+    };
+    let mut stages = std::mem::take(&mut proof.machines);
     let mut clear = vec![];
     let mut links = vec![];
     let mut facts = vec![];
@@ -229,6 +264,10 @@ pub(super) fn prepare(p: &PipelineDecl) -> Result<(String, String)> {
     let mut canceled = String::new();
     // A downstream stall blocks every preceding stage.
     for (i, stage) in p.stages.iter().enumerate().rev() {
+        if multi {
+            writeln!(stages, "def kill{i} (_s : State) := false").unwrap();
+            continue;
+        }
         let mut stop = vec![];
         if i + 1 < n {
             stop.push(format!("stop{} s", i + 1))
@@ -265,9 +304,14 @@ pub(super) fn prepare(p: &PipelineDecl) -> Result<(String, String)> {
             let j = i - 1;
             format!("send (cell{j} s) (stop{j} s)")
         };
+        let valid = if waiting[i] {
+            format!("Gate{i}.busy s || n_{prefix}_valid_r s")
+        } else {
+            format!("n_{prefix}_valid_r s")
+        };
         writeln!(
             stages,
-            "def cell{i} (s : State) : Packet Word := ⟨n_{prefix}_valid_r s, data{i} s⟩"
+            "def cell{i} (s : State) : Packet Word := ⟨{valid}, data{i} s⟩"
         )
         .unwrap();
         writeln!(stages, "def enter{i} (s : State) := {input}").unwrap();
@@ -317,20 +361,42 @@ def canceled (s : State) := {canceled}"
     .unwrap();
     fair.push("True".into());
     clear.push("True".into());
+    if multi {
+        for (i, stage) in p.stages.iter().enumerate() {
+            links.push(format!(
+                "n_{}_stall s = stop{i} s",
+                stage.name.name.to_ascii_lowercase()
+            ));
+        }
+    }
     links.push("datapath s t".into());
     Ok((
-        [HEADER, TEMPLATE].concat()
-            .replace("@RESET@", &reset)
-            .replace("@PAYLOAD@", &payload)
-            .replace("@STAGES@", &stages)
-            .replace("@CLEAR@", &clear.join(" ∧ "))
-            .replace("@LINKS@", &links.join(" ∧\n    "))
-            .replace("@FACTS@", &facts.join(","))
-            .replace("@CHAIN@", &chain)
-            .replace("@SPLIT@", if n == 1 { "canceled" } else { "canceled, List.append_eq_nil_iff" })
-            .replace("@FAIR@", &fair.join(" ∧\n  "))
-            .replace("@FLOWS@", flows.trim_end())
-            .replace("@COMPOSE@", &compose),
-        format!("conservation, order and payload integrity ({desc}), eventual delivery with fair stage advances and no cancellations"),
+        proof.finish(
+            [HEADER, TEMPLATE]
+                .concat()
+                .replace("@RESET@", &reset)
+                .replace("@PAYLOAD@", &payload)
+                .replace("@STAGES@", &stages)
+                .replace("@CLEAR@", &clear.join(" ∧ "))
+                .replace("@LINKS@", &links.join(" ∧\n    "))
+                .replace("@FACTS@", &facts.join(","))
+                .replace("@CHAIN@", &chain)
+                .replace(
+                    "@SPLIT@",
+                    if n == 1 {
+                        "canceled"
+                    } else {
+                        "canceled, List.append_eq_nil_iff"
+                    },
+                )
+                .replace("@FAIR@", &fair.join(" ∧\n  "))
+                .replace("@FLOWS@", flows.trim_end())
+                .replace("@COMPOSE@", &compose),
+        ),
+        if multi {
+            format!("{count} waiting stages, conservation, ordered payloads and eventual delivery under per-phase guard fairness")
+        } else {
+            format!("conservation, order and payload integrity ({desc}), eventual delivery with fair stage advances and no cancellations")
+        },
     ))
 }

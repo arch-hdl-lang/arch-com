@@ -74,7 +74,8 @@ module WorkerPipe (
       // Wait-stage FSM: process
       unique case (process_fsm_state)
         1'd0: begin
-          if (capture_valid_r) begin
+          if (!process_stall) process_valid_r <= 1'b0;
+          if (capture_valid_r && !capture_stall) begin
             if (process_worker_done) begin
               process_valid_r <= capture_valid_r;
             end else begin
@@ -103,7 +104,7 @@ module WorkerPipe (
     // Wait-stage FSM: process
     unique case (process_fsm_state)
       1'd0: begin
-        if (capture_valid_r) begin
+        if (capture_valid_r && !capture_stall) begin
           if (process_worker_done) begin
             process_result <= 1'b1;
           end else begin

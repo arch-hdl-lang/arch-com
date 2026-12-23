@@ -114,7 +114,17 @@ The FSM busy signal is added to the stage's stall term:
 stage_stall = user_stall_cond || fsm_busy || downstream_stall
 ```
 
-When the FSM is active (state != 0), all upstream stages stall automatically through the existing backpressure mechanism. No manual stall wiring is needed.
+A busy FSM stalls all upstream stages. A waiting stage dispatches only when
+its FSM is idle and the input transfers. For a noninitial stage that requires
+the previous stage to be valid and unstalled. The previous stall term already
+includes downstream stalls. The initial stage dispatches whenever unstalled.
+
+An already active FSM keeps evaluating its own guard while downstream is
+blocked. Its output valid bit is clear while busy. Once complete, the stage
+holds its result and valid bit until downstream can accept it. On an advance
+with no replacement, the stage clears valid to prevent a duplicate transfer.
+Capture upstream payloads before the first wait, since the upstream stage
+can take the next word on the dispatch edge.
 
 ### Flush Integration
 
