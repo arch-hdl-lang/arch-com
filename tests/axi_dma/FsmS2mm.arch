@@ -75,7 +75,8 @@ fsm FsmS2mm
   end state Idle
 
   state WaitRecv
-    -> SendAW when recv_count >= num_beats_r;
+    // Start draining as soon as data is available, even for bursts larger than the FIFO.
+    -> SendAW when pop_valid or (recv_count >= num_beats_r);
   end state WaitRecv
 
   state SendAW

@@ -1,0 +1,10 @@
+read_verilog -sv *.sv
+hierarchy -top AxiDmaTop
+select -assert-count 2 AxiDmaTop/w:clk %co1 AxiDmaTop/c:*_fifo %i
+prep -flatten -top AxiDmaTop
+check -assert
+memory_map
+async2sync
+opt
+dffunmap
+write_smt2 -stbv -wires top.model

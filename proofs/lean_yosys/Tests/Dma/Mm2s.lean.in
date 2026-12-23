@@ -1,0 +1,80 @@
+namespace Design
+
+def readBeat (s : State) := n_axi_rd_r_valid s && n_axi_rd_r_ready s
+def enqueue (s : State) := n_push_valid s && n_push_ready s
+
+-- Unfold exactly the definitions created by #yosys_import. Intermediate
+-- wire numbers vary with Yosys versions, so discover them in Lean.
+open Lean Elab Tactic in
+elab "dma_decide" : tactic => do
+  let mut defs := #[]
+  for (name, info) in (← getEnv).constants.map₂.toList do
+    if name.getPrefix == `Design && info.isDefinition then
+      defs := defs.push (mkIdent name)
+  let args : Array (TSyntax `term) := defs.map fun id => ⟨id.raw⟩
+  evalTactic (← `(tactic| (simp only [YosysLean.equalBits, YosysLean.equalBool, $[$args:term],*] at *
+                           bv_decide)))
+
+theorem forwarding (s : State) :
+    readBeat s = enqueue s ∧ (readBeat s = true → n_push_data s = n_axi_rd_r_data s) := by
+  cases s
+  dma_decide
+
+theorem complete (s t : State) (step : s_t s t = true) :
+    n_done t = (!n_rst s && readBeat s && n_axi_rd_r_last s) := by
+  dma_decide
+
+theorem address (s t : State) (step : s_t s t = true) (active : n_rst s = false)
+    (start : n_idle_out s = true) (go : n_start s = true) :
+    n_axi_rd_ar_valid t = true ∧ n_axi_rd_ar_addr t = n_src_addr s ∧
+    n_axi_rd_ar_len t = n_num_beats s - 1 ∧ n_axi_rd_ar_size t = 2 ∧
+    n_axi_rd_ar_burst t = 1 ∧ n_axi_rd_ar_id t = false := by
+  dma_decide
+
+theorem address_stable (s t : State) (step : s_t s t = true) (active : n_rst s = false)
+    (valid : n_axi_rd_ar_valid s = true) (stall : n_axi_rd_ar_ready s = false) :
+    n_axi_rd_ar_valid t = true ∧ n_axi_rd_ar_addr t = n_axi_rd_ar_addr s ∧
+    n_axi_rd_ar_len t = n_axi_rd_ar_len s := by
+  dma_decide
+
+-- An accepted address starts the data phase. Stalls and intermediate
+-- transfers keep it active, so the forwarding theorem cannot pass by
+-- permanently deasserting both sides of the interface.
+theorem enter_wait (s t : State) (step : s_t s t = true) (active : n_rst s = false)
+    (valid : n_axi_rd_ar_valid s = true) (ready : n_axi_rd_ar_ready s = true) :
+    n_state_r t = 2 := by
+  dma_decide
+
+theorem waiting (s t : State) (step : s_t s t = true) (active : n_rst s = false)
+    (waitR : n_state_r s = 2) :
+    n_axi_rd_r_ready s = n_push_ready s ∧ n_push_valid s = n_axi_rd_r_valid s ∧
+    (n_state_r t = 2 ↔ (readBeat s && n_axi_rd_r_last s) = false) := by
+  dma_decide
+
+theorem stalled_data (s t : State) (step : s_t s t = true) (active : n_rst s = false)
+    (valid : n_push_valid s = true) (stall : n_push_ready s = false)
+    (held : n_axi_rd_r_valid t = true) (data : n_axi_rd_r_data t = n_axi_rd_r_data s) :
+    n_push_valid t = true ∧ n_push_data t = n_push_data s ∧ n_done t = false := by
+  dma_decide
+
+theorem reset_idle (s t : State) (step : s_t s t = true) (reset : n_rst s = true) :
+    n_idle_out t = true ∧ n_done t = false ∧ n_push_valid t = false := by
+  dma_decide
+
+def history (fire : State → Bool) (data : State → BitVec 32) : List State → List (BitVec 32)
+  | [] => []
+  | s :: ss => if fire s then data s :: history fire data ss else history fire data ss
+
+theorem ordered_payloads (samples : List State) :
+    history readBeat n_axi_rd_r_data samples = history enqueue n_push_data samples := by
+  induction samples with
+  | nil => rfl
+  | cons s ss ih =>
+    obtain ⟨same, data⟩ := forwarding s
+    cases h : readBeat s with
+    | false => simp [history, ← same, h, ih]
+    | true => simp [history, ← same, h, ih, data h]
+
+#print axioms ordered_payloads
+#print axioms complete
+end Design
