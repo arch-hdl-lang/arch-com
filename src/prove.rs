@@ -1,5 +1,6 @@
-//! Specialize FIFO and arbiter proofs against this compiler's fresh RTL.
+//! Specialize FIFO, pipeline and arbiter proofs against this compiler's fresh RTL.
 mod arbiter;
+mod pipeline;
 
 use super::{run_check_multi, Codegen, MultiSource};
 use arch::ast::{
@@ -14,10 +15,10 @@ use std::{
 
 #[derive(clap::Args)]
 pub struct Args {
-    /// ARCH sources containing the FIFO or arbiter and its dependencies.
+    /// ARCH sources containing the FIFO, pipeline or arbiter and its dependencies.
     #[arg(required = true)]
     files: Vec<PathBuf>,
-    /// Select a FIFO or arbiter, including a generated lock arbiter, by name.
+    /// Select a FIFO, pipeline or arbiter, including a generated lock arbiter, by name.
     #[arg(long)]
     top: Option<String>,
     /// Specialize FIFO DATA_WIDTH, e.g. 33 for the DMA read path including RLAST.
@@ -181,6 +182,7 @@ pub fn run(args: Args) -> Result<()> {
             let name = match item {
                 Item::Fifo(f) => &f.name.name,
                 Item::Arbiter(a) => &a.name.name,
+                Item::Pipeline(p) => &p.name.name,
                 _ => return None,
             };
             args.top
@@ -190,7 +192,7 @@ pub fn run(args: Args) -> Result<()> {
         })
         .collect();
     let (item, name) = match targets.as_slice() {
-        [] => bail!("no matching FIFO or arbiter declaration in input"),
+        [] => bail!("no matching FIFO, pipeline or arbiter declaration in input"),
         [one] => *one,
         _ => {
             let names = targets
@@ -198,7 +200,7 @@ pub fn run(args: Args) -> Result<()> {
                 .map(|(_, name)| name.as_str())
                 .collect::<Vec<_>>()
                 .join(", ");
-            bail!("multiple FIFOs or arbiters, select one with --top ({names})")
+            bail!("multiple FIFOs, pipelines or arbiters, select one with --top ({names})")
         }
     };
     if !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
@@ -224,6 +226,31 @@ pub fn run(args: Args) -> Result<()> {
                 codegen.generate_items(std::slice::from_ref(item)),
                 shape.proof(),
                 shape.dual,
+                summary,
+            )
+        }
+        Item::Pipeline(p) => {
+            if args.width.is_some() {
+                bail!("--width applies only to FIFOs")
+            }
+            let (lean, payload) = pipeline::prepare(p)?;
+            let items: Vec<_> = ast
+                .items
+                .iter()
+                .filter(|i| matches!(i, Item::Function(_) | Item::Module(_) | Item::Package(_)))
+                .chain(std::iter::once(item))
+                .cloned()
+                .collect();
+            let summary = format!(
+                "via Lean: conservation, order and payload integrity ({payload}) \
+                 with stalls and flush accounting"
+            );
+            (
+                "pipeline",
+                "Pipeline.lean",
+                codegen.generate_items(&items),
+                lean,
+                false,
                 summary,
             )
         }
@@ -275,9 +302,11 @@ pub fn run(args: Args) -> Result<()> {
     } else {
         "async2sync\nopt\ndffunmap"
     };
-    // Keep the first stages observable even if faulty RTL bypasses them.
+    // Keep proof signals observable even if faulty RTL bypasses a stage.
     let keep = if dual {
         "setattr -set keep 1 w:*_gray_s1\n"
+    } else if stem == "pipeline" {
+        "setattr -set keep 1 w:*\n"
     } else {
         ""
     };
@@ -299,6 +328,8 @@ write_smt2 -wires {stem}.smt2
     let mut build = vec!["build", "YosysLean"];
     if stem == "fifo" {
         build.push("YosysLean.Fifo");
+    } else if stem == "pipeline" {
+        build.push("YosysLean.Pipeline");
     }
     execute(project, "lake", &build)?;
     execute(
