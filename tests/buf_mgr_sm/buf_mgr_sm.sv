@@ -1,5 +1,4 @@
-// BufMgr_Sm — Small variant for arch sim testing
-// 16 entries x 32-bit, 4 queues. Same architecture as BufMgr.
+// Generated BufMgrSm top from arch prove --ram DataMemSm.
 module BufMgrSm #(
   parameter int DEPTH = 16,
   parameter int QUEUE_COUNT = 4,
@@ -16,180 +15,164 @@ module BufMgrSm #(
   input logic [QN_WIDTH-1:0] dequeue_queue_number,
   output logic dequeue_resp_valid,
   output logic [DATA_WIDTH-1:0] dequeue_data,
-  output logic [5-1:0] free_count_out,
-  output logic init_done
+  output logic [4:0] free_count_out,
+  output logic init_done,
+  output logic enqueue_ready,
+  output logic dequeue_ready
 );
 
-  logic [4-1:0] head_arr [0:4-1] = '{default: 0};
-  logic [4-1:0] tail_arr [0:4-1] = '{default: 0};
-  logic [5-1:0] count_arr [0:4-1] = '{default: 0};
+  logic can_push;
+  logic can_pop;
+  logic push;
+  logic pop;
+  logic same_queue;
+  logic [3:0] free_wr_ptr;
+  logic link_write;
+  logic [3:0] successor;
+  logic [3:0] head;
+  logic [3:0] tail;
+  logic [3:0] [3:0] head_arr = 0;
+  logic [3:0] [3:0] tail_arr = 0;
+  logic [3:0] [4:0] count_arr = 0;
   logic [PTR_WIDTH-1:0] free_rd_ptr = 0;
-  logic [PTR_WIDTH-1:0] free_wr_ptr = 0;
-  logic [5-1:0] free_count = 0;
+  logic [4:0] free_count = 0;
   logic setup_done = 0;
   logic [PTR_WIDTH-1:0] setup_ctr = 0;
-  // Enqueue pipeline regs
   logic eq1_valid = 0;
   logic [QN_WIDTH-1:0] eq1_qn = 0;
   logic [DATA_WIDTH-1:0] eq1_data = 0;
   logic [PTR_WIDTH-1:0] eq1_old_tail = 0;
-  logic eq1_was_empty = 0;
-  logic eq2_valid;
-  always_ff @(posedge clk) begin
-    if (rst) begin
-      eq2_valid <= '0;
-    end else begin
-      eq2_valid <= eq1_valid;
-    end
-  end
-  logic [QN_WIDTH-1:0] eq2_qn = 0;
-  logic [DATA_WIDTH-1:0] eq2_data = 0;
-  logic [PTR_WIDTH-1:0] eq2_old_tail = 0;
-  logic eq2_was_empty = 0;
-  logic [PTR_WIDTH-1:0] eq2_free_slot = 0;
-  // Dequeue pipeline regs
+  logic eq1_first = 0;
+  logic [3:0] free_slot_rd_data;
+  logic [31:0] data_rd_data;
+  logic [3:0] next_ptr_rd_data;
   logic dq1_valid = 0;
   logic [QN_WIDTH-1:0] dq1_qn = 0;
-  logic [PTR_WIDTH-1:0] dq1_old_head = 0;
+  logic dq1_follow = 0;
+  logic dq1_data_hit = 0;
+  logic [31:0] dq1_data = 0;
+  logic dq1_link_hit = 0;
+  logic [3:0] dq1_link = 0;
   logic dq2_valid = 0;
-  logic [QN_WIDTH-1:0] dq2_qn = 0;
-  logic [PTR_WIDTH-1:0] dq2_old_head = 0;
-  // SRAM output wires
-  logic [4-1:0] free_slot_rd_data = 0;
-  logic [32-1:0] data_rd_data = 0;
-  logic [4-1:0] next_ptr_rd_data = 0;
-  // Bypass logic
-  logic [PTR_WIDTH-1:0] eq0_tail_bypassed;
-  assign eq0_tail_bypassed = ((eq1_valid && (eq1_qn == enqueue_queue_number))) ? (free_slot_rd_data) : (((eq2_valid && (eq2_qn == enqueue_queue_number))) ? (eq2_free_slot) : (tail_arr[enqueue_queue_number]));
-  logic [5-1:0] eq0_count_raw;
-  assign eq0_count_raw = count_arr[enqueue_queue_number];
-  logic [5-1:0] eq0_count_adj_eq2;
-  assign eq0_count_adj_eq2 = ((eq2_valid && (eq2_qn == enqueue_queue_number))) ? (5'((eq0_count_raw + 4'd1))) : (eq0_count_raw);
-  logic [5-1:0] eq0_count_adj_eq1;
-  assign eq0_count_adj_eq1 = ((eq1_valid && (eq1_qn == enqueue_queue_number))) ? (5'((eq0_count_adj_eq2 + 4'd1))) : (eq0_count_adj_eq2);
-  logic eq0_was_empty;
-  assign eq0_was_empty = (eq0_count_adj_eq1 == 5'd0);
-  logic [PTR_WIDTH-1:0] dq0_head_bypassed;
-  assign dq0_head_bypassed = ((dq2_valid && (dq2_qn == dequeue_queue_number))) ? (next_ptr_rd_data) : (head_arr[dequeue_queue_number]);
-  logic [5-1:0] dq0_count_raw;
-  assign dq0_count_raw = count_arr[dequeue_queue_number];
-  logic [5-1:0] dq0_count_adj_dq2;
-  assign dq0_count_adj_dq2 = ((dq2_valid && (dq2_qn == dequeue_queue_number))) ? (5'((dq0_count_raw - 4'd1))) : (dq0_count_raw);
-  // RAM instances
+  logic [31:0] dq2_data = 0;
+  assign can_push = setup_done && free_count != 0;
+  assign can_pop = setup_done && count_arr[dequeue_queue_number] != 0;
+  assign push = enqueue_valid && can_push;
+  assign pop = dequeue_valid && can_pop;
+  assign same_queue = enqueue_queue_number == dequeue_queue_number;
+  assign free_wr_ptr = (PTR_WIDTH > 4 ? PTR_WIDTH : 4)'(free_rd_ptr + 4'(free_count));
+  assign link_write = eq1_valid && !eq1_first;
+  assign successor = dq1_link_hit ? dq1_link : next_ptr_rd_data;
+  assign head = eq1_valid && eq1_first && eq1_qn == dequeue_queue_number ? free_slot_rd_data : dq1_follow && dq1_qn == dequeue_queue_number ? successor : head_arr[dequeue_queue_number];
+  assign tail = eq1_valid && eq1_qn == enqueue_queue_number ? free_slot_rd_data : tail_arr[enqueue_queue_number];
   DataMemSm dmem (
     .clk(clk),
-    .wr_port_en(eq2_valid),
-    .wr_port_addr(eq2_free_slot),
-    .wr_port_data(eq2_data),
-    .rd_port_en((dequeue_valid && setup_done)),
-    .rd_port_addr(dq0_head_bypassed),
+    .wr_port_en(eq1_valid),
+    .wr_port_addr(free_slot_rd_data),
+    .wr_port_data(eq1_data),
+    .rd_port_en(pop),
+    .rd_port_addr(head),
     .rd_port_data(data_rd_data)
   );
   NextPtrMemSm nptr (
     .clk(clk),
-    .wr_port_en((eq2_valid && (!eq2_was_empty))),
-    .wr_port_addr(eq2_old_tail),
-    .wr_port_data(eq2_free_slot),
-    .rd_port_en((dequeue_valid && setup_done)),
-    .rd_port_addr(dq0_head_bypassed),
+    .wr_port_en(link_write),
+    .wr_port_addr(eq1_old_tail),
+    .wr_port_data(free_slot_rd_data),
+    .rd_port_en(pop),
+    .rd_port_addr(head),
     .rd_port_data(next_ptr_rd_data)
   );
   FreeListMemSm flist (
     .clk(clk),
-    .rd_port_en(((enqueue_valid && setup_done) || (!setup_done))),
-    .rd_port_addr((setup_done) ? (free_rd_ptr) : (setup_ctr)),
-    .wr_port_en(((dq2_valid && setup_done) || (!setup_done))),
-    .wr_port_addr((setup_done) ? (free_wr_ptr) : (setup_ctr)),
-    .wr_port_data((setup_done) ? (dq2_old_head) : (setup_ctr)),
+    .rd_port_en(push),
+    .rd_port_addr(free_rd_ptr),
+    .wr_port_en(pop || !setup_done),
+    .wr_port_addr(setup_done ? free_wr_ptr : setup_ctr),
+    .wr_port_data(setup_done ? head : setup_ctr),
     .rd_port_data(free_slot_rd_data)
   );
   always_ff @(posedge clk) begin
     if (rst) begin
-      count_arr <= '{default: 0};
-      dq1_old_head <= 0;
+      for (int __ri0 = 0; __ri0 < 4; __ri0++) begin
+        count_arr[__ri0] <= 0;
+      end
+      dq1_data <= 0;
+      dq1_data_hit <= 0;
+      dq1_follow <= 0;
+      dq1_link <= 0;
+      dq1_link_hit <= 0;
       dq1_qn <= 0;
       dq1_valid <= 0;
-      dq2_old_head <= 0;
-      dq2_qn <= 0;
+      dq2_data <= 0;
       dq2_valid <= 0;
       eq1_data <= 0;
+      eq1_first <= 0;
       eq1_old_tail <= 0;
       eq1_qn <= 0;
       eq1_valid <= 0;
-      eq1_was_empty <= 0;
-      eq2_data <= 0;
-      eq2_free_slot <= 0;
-      eq2_old_tail <= 0;
-      eq2_qn <= 0;
-      eq2_was_empty <= 0;
       free_count <= 0;
       free_rd_ptr <= 0;
-      free_wr_ptr <= 0;
-      head_arr <= '{default: 0};
+      for (int __ri0 = 0; __ri0 < 4; __ri0++) begin
+        head_arr[__ri0] <= 0;
+      end
       setup_ctr <= 0;
       setup_done <= 0;
-      tail_arr <= '{default: 0};
+      for (int __ri0 = 0; __ri0 < 4; __ri0++) begin
+        tail_arr[__ri0] <= 0;
+      end
     end else begin
-      if ((!setup_done)) begin
-        setup_ctr <= 4'((setup_ctr + 4'd1));
-        if ((setup_ctr == 4'd15)) begin
-          setup_done <= 1'd1;
-          free_count <= 5'd16;
-          free_rd_ptr <= 4'd0;
-          free_wr_ptr <= 4'd0;
+      if (!setup_done) begin
+        setup_ctr <= (PTR_WIDTH > 1 ? PTR_WIDTH : 1)'(setup_ctr + 1);
+        if (setup_ctr == 15) begin
+          setup_done <= 1'b1;
+          free_count <= 16;
         end
       end
-      if ((enqueue_valid && setup_done)) begin
-        eq1_valid <= 1'd1;
-        eq1_qn <= enqueue_queue_number;
-        eq1_data <= enqueue_data;
-        eq1_old_tail <= eq0_tail_bypassed;
-        eq1_was_empty <= eq0_was_empty;
-        free_rd_ptr <= 4'((free_rd_ptr + 4'd1));
-        free_count <= 5'((free_count - 5'd1));
-      end else begin
-        eq1_valid <= 1'd0;
-      end
-      eq2_qn <= eq1_qn;
-      eq2_data <= eq1_data;
-      eq2_old_tail <= eq1_old_tail;
-      eq2_was_empty <= eq1_was_empty;
-      eq2_free_slot <= free_slot_rd_data;
-      if (eq2_valid) begin
-        tail_arr[eq2_qn] <= eq2_free_slot;
-        count_arr[eq2_qn] <= 5'((count_arr[eq2_qn] + 5'd1));
-        if (eq2_was_empty) begin
-          head_arr[eq2_qn] <= eq2_free_slot;
+      if (push) begin
+        free_rd_ptr <= (PTR_WIDTH > 1 ? PTR_WIDTH : 1)'(free_rd_ptr + 1);
+        if (!pop) begin
+          free_count <= (5 > 1 ? 5 : 1)'(free_count - 1);
         end
+      end else if (pop) begin
+        free_count <= (5 > 1 ? 5 : 1)'(free_count + 1);
       end
-      if ((dequeue_valid && setup_done)) begin
-        dq1_valid <= 1'd1;
-        dq1_qn <= dequeue_queue_number;
-        dq1_old_head <= dq0_head_bypassed;
-      end else begin
-        dq1_valid <= 1'd0;
+      if (push && !(pop && same_queue)) begin
+        count_arr[enqueue_queue_number] <= (5 > 1 ? 5 : 1)'(count_arr[enqueue_queue_number] + 1);
       end
+      if (pop && !(push && same_queue)) begin
+        count_arr[dequeue_queue_number] <= (5 > 1 ? 5 : 1)'(count_arr[dequeue_queue_number] - 1);
+      end
+      eq1_valid <= push;
+      eq1_qn <= enqueue_queue_number;
+      eq1_data <= enqueue_data;
+      eq1_old_tail <= tail;
+      eq1_first <= count_arr[enqueue_queue_number] == 0 || pop && same_queue && count_arr[enqueue_queue_number] == 1;
+      if (eq1_valid) begin
+        tail_arr[eq1_qn] <= free_slot_rd_data;
+      end
+      if (eq1_valid && eq1_first) begin
+        head_arr[eq1_qn] <= free_slot_rd_data;
+      end
+      if (dq1_follow) begin
+        head_arr[dq1_qn] <= successor;
+      end
+      dq1_valid <= pop;
+      dq1_qn <= dequeue_queue_number;
+      dq1_follow <= pop && count_arr[dequeue_queue_number] > 1;
+      dq1_data_hit <= eq1_valid && free_slot_rd_data == head;
+      dq1_data <= eq1_data;
+      dq1_link_hit <= link_write && eq1_old_tail == head;
+      dq1_link <= free_slot_rd_data;
       dq2_valid <= dq1_valid;
-      dq2_qn <= dq1_qn;
-      dq2_old_head <= dq1_old_head;
-      if (dq2_valid) begin
-        head_arr[dq2_qn] <= next_ptr_rd_data;
-        count_arr[dq2_qn] <= 5'((count_arr[dq2_qn] - 5'd1));
-        free_wr_ptr <= 4'((free_wr_ptr + 4'd1));
-        free_count <= 5'((free_count + 5'd1));
-      end
-      if (((eq2_valid && dq2_valid) && (eq2_qn == dq2_qn))) begin
-        count_arr[eq2_qn] <= count_arr[eq2_qn];
-      end
-      if (((enqueue_valid && setup_done) && dq2_valid)) begin
-        free_count <= free_count;
-      end
+      dq2_data <= dq1_data_hit ? dq1_data : data_rd_data;
     end
   end
+  assign enqueue_ready = can_push;
+  assign dequeue_ready = can_pop;
   assign dequeue_resp_valid = dq2_valid;
-  assign dequeue_data = data_rd_data;
+  assign dequeue_data = dq2_data;
   assign free_count_out = free_count;
   assign init_done = setup_done;
 
 endmodule
-

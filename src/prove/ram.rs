@@ -1,4 +1,4 @@
-//! Pair an independently synthesized ARCH RAM with a request/wait/writeback pipeline.
+//! RAM proofs for request/wait/writeback pipelines and the shared BufMgrSm pool.
 use super::literal;
 use arch::ast::{Direction, ParamKind, PipelineDecl, RamDecl, RamKind, RamWriteMode, TypeExpr};
 use miette::{bail, miette, Result};
@@ -18,16 +18,16 @@ pub(super) struct Memory {
 
 // A balanced mux keeps Lean's elaboration depth logarithmic. The leaves are
 // the mapped RTL registers, not a second copy of the RAM implementation.
-fn lookup(base: u32, depth: u32) -> String {
+fn lookup(instance: &str, base: u32, depth: u32) -> String {
     if depth == 1 {
-        return format!("«n_mem[{base}]» s");
+        return format!("«n_{instance}mem[{base}]» s");
     }
     let half = depth / 2;
     format!(
         "(bif a.getLsbD {} then {} else {})",
         half.ilog2(),
-        lookup(base + half, half),
-        lookup(base, half)
+        lookup(instance, base + half, half),
+        lookup(instance, base, half)
     )
 }
 
@@ -143,7 +143,7 @@ pub(super) fn prepare(r: &RamDecl, p: &PipelineDecl) -> Result<Memory> {
         .replace("@WR@", wr)
         .replace("@DIN@", &format!("n_{input}"))
         .replace("@DOUT@", &format!("n_{out}"))
-        .replace("@LOOKUP@", &lookup(0, depth));
+        .replace("@LOOKUP@", &lookup("", 0, depth));
     Ok(Memory {
         name,
         proof,
@@ -156,4 +156,116 @@ pub(super) fn prepare(r: &RamDecl, p: &PipelineDecl) -> Result<Memory> {
         dout: out,
         single,
     })
+}
+
+// This profile checks the flattened, shared pool, including its allocator
+// and link memory. The proof refers to their mapped words by instance name.
+pub(super) fn buffer_manager(
+    m: &arch::ast::ModuleDecl,
+    items: &[arch::ast::Item],
+) -> Result<String> {
+    use arch::ast::{ClockEdge, ExprKind, Item, ModuleBodyItem, ResetKind, ResetLevel};
+    // write_smt2 models a common logical tick. Check the physical clock
+    // convention separately, including during the free-list setup writes.
+    let pin = |name: &str, dir| {
+        m.ports
+            .iter()
+            .find(|p| p.name.name == name && p.direction == dir)
+    };
+    let Some(clk) = pin("clk", Direction::In) else {
+        bail!("BufMgrSm requires clk")
+    };
+    if !matches!(clk.ty, TypeExpr::Clock(_))
+        || !pin("rst", Direction::In)
+            .is_some_and(|p| matches!(p.ty, TypeExpr::Reset(ResetKind::Sync, ResetLevel::High)))
+        || m.body.iter().any(|item| match item {
+            ModuleBodyItem::RegBlock(b) => {
+                b.clock.name != "clk" || b.clock_edge != ClockEdge::Rising
+            }
+            ModuleBodyItem::LatchBlock(_) => true,
+            _ => false,
+        })
+    {
+        bail!("BufMgrSm requires rising clk and active-high synchronous rst")
+    }
+    for name in [
+        "enqueue_valid",
+        "enqueue_data",
+        "enqueue_queue_number",
+        "dequeue_valid",
+        "dequeue_queue_number",
+    ] {
+        if pin(name, Direction::In).is_none() {
+            bail!("missing BufMgrSm input {name}")
+        }
+    }
+    for name in [
+        "enqueue_ready",
+        "dequeue_ready",
+        "dequeue_resp_valid",
+        "dequeue_data",
+        "free_count_out",
+        "init_done",
+    ] {
+        if pin(name, Direction::Out).is_none() {
+            bail!("missing BufMgrSm output {name}")
+        }
+    }
+    for (name, value) in [
+        ("DEPTH", 16),
+        ("QUEUE_COUNT", 4),
+        ("DATA_WIDTH", 32),
+        ("PTR_WIDTH", 4),
+        ("QN_WIDTH", 2),
+    ] {
+        if !m
+            .params
+            .iter()
+            .any(|p| p.name.name == name && p.default.as_ref().and_then(literal) == Some(value))
+        {
+            bail!("BufMgrSm requires {name} = {value}")
+        }
+    }
+    let mut proof = concat!(
+        include_str!("../../proofs/lean_yosys/Prove/BufMgrSm.lean.in"),
+        include_str!("../../proofs/lean_yosys/Prove/PoolHistory.lean.in")
+    )
+    .to_string();
+    for (inst, name) in [
+        ("dmem", "DataMemSm"),
+        ("flist", "FreeListMemSm"),
+        ("nptr", "NextPtrMemSm"),
+    ] {
+        let wired = m.body.iter().any(|part| {
+            let ModuleBodyItem::Inst(i) = part else {
+                return false;
+            };
+            i.name.name == inst
+                && i.module_name.name == name
+                && i.param_assigns.is_empty()
+                && i.connections.iter().any(|c| {
+                    c.port_name.name == "clk"
+                        && matches!(&c.signal.kind, ExprKind::Ident(id) if id == "clk")
+                })
+        });
+        let supported = items.iter().any(|part| {
+            let Item::Ram(r) = part else { return false };
+            r.name.name == name
+                && r.kind == RamKind::SimpleDual
+                && r.latency == 1
+                && r.ports.len() == 1
+                && r.ports[0].name.name == "clk"
+                && matches!(r.ports[0].ty, TypeExpr::Clock(_))
+                && r.params.iter().any(|p| {
+                    p.name.name == "DEPTH" && p.default.as_ref().and_then(literal) == Some(16)
+                })
+        });
+        if !wired || !supported {
+            bail!(
+                "BufMgrSm requires {inst} on clk using latency-1 simple_dual {name} with depth 16"
+            )
+        }
+        proof = proof.replace(&format!("@{inst}@"), &lookup(&format!("{inst}."), 0, 16));
+    }
+    Ok(proof)
 }
