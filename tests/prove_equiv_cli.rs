@@ -701,29 +701,31 @@ fn transaction_controller_arch_reference() {
     rejects_policy(parents().arg("--policy").arg(file).output().unwrap());
 }
 
+// Turn a periodic parent into a consecutive-duplicate filter, reusing its
+// pipeline instance and all the real stall/wait logic.
+fn duplicate_parent(pipeline: &str, parent: &str) -> String {
+    let top = fs::read_to_string(parent).unwrap();
+    let body = top[top.find("module ").unwrap()..]
+        .replace(
+            "reg phase: UInt<2> reset rst => 0;",
+            "reg seen: Bool reset rst => false;\n  reg previous: UInt<16> reset rst => 0;",
+        )
+        .replace(
+            "phase <= phase +% 1;",
+            "seen <= true;\n      previous <= data_in;",
+        )
+        .replace("(phase == 1)", "seen and (previous == data_in)");
+    format!("{}\n{body}", fs::read_to_string(pipeline).unwrap())
+}
+
 #[test]
 #[ignore = "requires Yosys and the pinned Lean toolchain"]
 fn transaction_controller_payload_history() {
     let tmp = tempfile::tempdir().unwrap();
     let gold = tmp.path().join("gold.arch");
     let gate = tmp.path().join("gate.arch");
-    // Reuse both pipeline instances and all the real stall/wait logic.
-    let duplicate = |pipeline: &str, parent: &str| {
-        let top = fs::read_to_string(parent).unwrap();
-        let body = top[top.find("module ").unwrap()..]
-            .replace(
-                "reg phase: UInt<2> reset rst => 0;",
-                "reg seen: Bool reset rst => false;\n  reg previous: UInt<16> reset rst => 0;",
-            )
-            .replace(
-                "phase <= phase +% 1;",
-                "seen <= true;\n      previous <= data_in;",
-            )
-            .replace("(phase == 1)", "seen and (previous == data_in)");
-        format!("{}\n{body}", fs::read_to_string(pipeline).unwrap())
-    };
-    fs::write(&gold, duplicate(STALLED, GOLD_TOP)).unwrap();
-    let encoded = duplicate(CONTROL, GATE_TOP)
+    fs::write(&gold, duplicate_parent(STALLED, GOLD_TOP)).unwrap();
+    let encoded = duplicate_parent(CONTROL, GATE_TOP)
         .replace(
             "reg previous: UInt<16> reset rst => 0;",
             "reg stored: UInt<16> reset rst => 0xFFFF;\n  let policy_previous: UInt<16> = ~stored;",
@@ -795,20 +797,68 @@ fn transaction_controller_stateless_filter() {
 }
 
 // Check an independent specification against exactly the model used for equivalence.
-fn check_periodic_intent(dir: &Path) -> Output {
+fn check_intent(dir: &Path, spec: &str) -> Output {
     let proof = fs::read_to_string(dir.join("Equiv.lean")).unwrap();
-    let file = dir.join("Periodic.lean");
-    fs::write(
-        &file,
-        proof + include_str!("prove_equiv/PeriodicCorrect.lean"),
-    )
-    .unwrap();
+    let file = dir.join("Intent.lean");
+    fs::write(&file, proof + spec).unwrap();
     Command::new("lake")
         .current_dir("proofs/lean_yosys")
         .args(["env", "lean", "-s131072"])
         .arg(file)
         .output()
         .unwrap()
+}
+
+fn check_periodic_intent(dir: &Path) -> Output {
+    check_intent(dir, include_str!("prove_equiv/PeriodicCorrect.lean"))
+}
+
+// The duplicate filter depends on payloads, so its specification quantifies
+// over arbitrary accepted histories instead of counting them.
+#[test]
+#[ignore = "requires Yosys and the pinned Lean toolchain"]
+fn transaction_controller_duplicate_intent() {
+    let tmp = tempfile::tempdir().unwrap();
+    let gold = tmp.path().join("gold.arch");
+    let gate = tmp.path().join("gate.arch");
+    let golden = duplicate_parent(STALLED, GOLD_TOP);
+    let gated = duplicate_parent(CONTROL, GATE_TOP);
+    let run = |dir: &Path| {
+        pipelines(gold.to_str().unwrap(), &gate)
+            .arg("--out-dir")
+            .arg(dir)
+            .output()
+            .unwrap()
+    };
+    let intent = |dir: &Path| check_intent(dir, include_str!("prove_equiv/DuplicateCorrect.lean"));
+    fs::write(&gold, &golden).unwrap();
+    fs::write(&gate, &gated).unwrap();
+    let dir = tmp.path().join("proof");
+    check_policy(run(&dir));
+    let out = intent(&dir);
+    let report = log(&out);
+    assert!(
+        out.status.success()
+            && report.contains("Duplicate.policy_correct")
+            && report.contains("Duplicate.gold_correct")
+            && report.contains("Duplicate.gate_correct")
+            && !report.contains("sorryAx"),
+        "{report}"
+    );
+
+    // Both implementations treat the reset value of `previous` as an accepted
+    // zero, so they cancel a first word of zero. Equivalence must pass while
+    // the independent theorem must produce a real counterexample.
+    let from = "seen and (previous == data_in)";
+    let to = "(seen or (data_in == 0)) and (previous == data_in)";
+    assert_eq!(golden.matches(from).count(), 1);
+    assert_eq!(gated.matches(from).count(), 1);
+    fs::write(&gate, gated.replace(from, to)).unwrap();
+    rejects_policy(run(&tmp.path().join("one_wrong")));
+    fs::write(&gold, golden.replace(from, to)).unwrap();
+    let both = tmp.path().join("both_wrong");
+    check_policy(run(&both));
+    rejects_policy(intent(&both));
 }
 
 #[test]
