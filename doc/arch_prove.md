@@ -247,56 +247,69 @@ target/debug/arch prove tests/pipeline_multi_wait.arch \
   tests/buf_mgr_sm/data_mem_sm.arch --ram DataMemSm --out-dir memory-proof
 target/debug/arch prove tests/pipeline_wait_stage.arch \
   examples/single_port_ram.arch --ram SimpleMem
-cargo test --test prove_cli pipeline_ram_read_and_mutations -- --ignored
+# Check an independently written wrapper with the same interface.
+target/debug/arch prove tests/pipeline_multi_wait.arch \
+  tests/buf_mgr_sm/data_mem_sm.arch --ram DataMemSm \
+  --ram-top tests/pipeline_ram_top.sv --out-dir custom-proof
+cargo test --test prove_cli pipeline_ -- --ignored
 ```
 
-The compiler emits both modules, runs Yosys on each and imports both
-transition relations into one [Lean proof](../proofs/lean_yosys/Prove/Memory.lean.in).
-`RamRun` connects their traces on a common clock. This is a proof of the
-specified connection. It does not inspect a user's top-level wiring or
-synthesize an adapter. The [simulation regression](../tests/pipeline_ram_read.sv)
-shows the connection for MultiWait and DataMemSm.
+By default, `--ram` generates a synthesizable `RamTop` wrapper. To check
+your own wiring, start with the generated `top.sv` or the
+[MultiWait example](../tests/pipeline_ram_top.sv) and supply it with
+`--ram-top`. Use the same external pins and two direct instances named
+`pipe` and `ram`. Keep the wrapper combinational. The proof covers the
+selected wrapper only. It does not discover connections in an arbitrary SoC.
 
-- Read enable equals internal dispatch. The RAM address must equal the
-  dispatched word index after zero extension. Wider request inputs must
-  stay in range. The RAM output drives the response input with zero extension.
-- A latency-1 RAM cannot complete on the dispatch edge. The response
-  handshake must respect that delay. In a one-phase pipeline, gate
-  response validity until the stage is busy. Subsequent stalls are allowed.
-- The single port can write on non-read edges. The simple dual port can
-  concurrently write a different address. Same-edge read/write collisions
-  at the same address are excluded.
-- The RAM begins with arbitrary contents at the first post-reset edge.
-  The proof covers any initial values, without certifying an initializer.
-  A read of an unwritten word is relative to that initial image.
+The Yosys script `top.ys` exposes four existing pipeline signals as ports
+before elaborating the wrapper (registered address, fetch valid, wait busy
+and writeback valid). Use the resulting self-contained `linked.v` for
+simulation or synthesis. The [simulation regression](../tests/pipeline_ram_read.sv)
+runs this flattened design.
 
-`Memory.ram_step` checks the synchronous read, output hold, writes and
-preservation of every untouched address with `bv_decide`. `Memory.contents`
-then reconstructs each word from its starting value and the history of
-writes. For a request accepted at i and dispatched at j, `memory_read`
-proves that its output equals the word at the original address **just
-before edge j**. Writes before dispatch matter. A later write to that
-address cannot change the pending reply. For example, the simulation
-reads 0x1234, overwrites the same address with 0x5678 during the wait,
-and checks for 0x1234 followed by 0x5678 on the next read.
+- Both components use `clk`. Assert active-high `rst` on the first edge
+  and deassert it thereafter. Each post-reset edge with `accept` high
+  accepts `addr_in`, a RAM-width word index, zero-extended into the pipeline.
+  There is no input-valid pin. `valid` qualifies `data_out` at retirement.
+- A registered request dispatches when occupied and not busy. Dispatch
+  enables the RAM read. The reply is zero-extended into the pipeline.
+  The wrapper passes through the wait controls (`ctrl_*`) and gates the
+  final response signal with busy to prevent same-edge completion.
+- A write commits when `wr_en && wr_ready` holds. Retry a blocked write.
+  A single-port read blocks every write on that edge. A simple dual-port
+  read blocks a write only at the same address.
+- RAM contents at the first post-reset edge are arbitrary. The proof
+  covers all such images without certifying an initializer.
 
-`ram_response_contract` derives the existing response contract from the
-verified snapshots. Its `read_only` corollary needs only disabled writes
-in addition to the wiring and RTL transitions. With writes enabled,
-`memory_exactly_once` proves one dispatch, one later sample and one correct
-retirement for each accepted ghost ID. Only progress needs fairness.
-Every pending wait phase must eventually observe its own guard true.
-There is no fixed response deadline.
+[Top.components and Top.pins](../proofs/lean_yosys/Prove/RamTop.lean.in)
+use `bv_decide` to check the flattened transition against both independent
+component models and prove the pin equations, including clocks and reset.
+`Top.connected` derives the [component contract](../proofs/lean_yosys/Prove/Memory.lean.in)
+from the top transition and reset sequence. Request provenance establishes
+address range. No separate wiring, collision or response timing premises
+are required.
+
+`Top.writes` reconstructs memory from the initial image and accepted external
+writes. `Top.read_correct` proves that each retirement returns the word at
+the original request address **immediately before dispatch**. A later write
+cannot change a pending reply. The simulation reads 0x1234, overwrites the
+word with 0x5678 during the wait and checks both successive results.
+
+`Top.exactly_once` proves one dispatch, one later sample and one correct
+retirement per accepted ghost ID. Only progress requires fairness
+(`Pipe.FairRun`). Every pending wait phase must eventually observe its
+guard true. There is no fixed response deadline.
 
 Supported RAMs have one clock in the same domain, latency 1, single-port
 `no_change` or `simple_dual` mode, a literal power-of-two DEPTH from 4 to
 256, explicit enables, full-width literal addresses and UInt data of at
 least two bits. The pipeline must accommodate the address and data widths.
-File initialization is unsupported. To replay after editing either RTL file,
-regenerate both SMT models before running Lean.
+File initialization is unsupported. Replay a wrapper edit as follows.
+Rerun `arch prove` for component changes because the generated Lean state
+projections depend on Yosys field numbering.
 
 ```sh
-(cd memory-proof && yosys -qs pipeline.ys && yosys -qs ram.ys)
+(cd memory-proof && yosys -qs pipeline.ys && yosys -qs ram.ys && yosys -qs top.ys)
 (cd proofs/lean_yosys && lake env lean -s131072 ../../memory-proof/Pipeline.lean)
 ```
 

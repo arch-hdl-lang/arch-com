@@ -25,6 +25,9 @@ pub struct Args {
     /// Connect a named latency-1 ARCH RAM from the input sources to a wait pipeline.
     #[arg(long)]
     ram: Option<String>,
+    /// Check a supplied SystemVerilog RamTop wrapper instead of the generated one.
+    #[arg(long, requires = "ram")]
+    ram_top: Option<PathBuf>,
     /// Specialize FIFO DATA_WIDTH, e.g. 33 for the DMA read path including RLAST.
     #[arg(long)]
     width: Option<u32>,
@@ -338,7 +341,7 @@ write_smt2 -wires {stem}.smt2
     fs::write(dir.join(format!("{stem}.sv")), sv).into_diagnostic()?;
     let ys = format!("{stem}.ys");
     fs::write(dir.join(&ys), script).into_diagnostic()?;
-    fs::write(&proof, lean).into_diagnostic()?;
+    let mut lean = lean;
     execute(&dir, "yosys", &["-qs", &ys])?;
     if let Some((declaration, ram)) = memory {
         fs::write(
@@ -362,7 +365,17 @@ write_smt2 -wires ram.smt2
         )
         .into_diagnostic()?;
         execute(&dir, "yosys", &["-qs", "ram.ys"])?;
+        let Item::Pipeline(p) = item else {
+            unreachable!()
+        };
+        lean.push_str(&pipeline::top::verify(
+            p,
+            &ram,
+            &dir,
+            args.ram_top.as_deref(),
+        )?);
     }
+    fs::write(&proof, lean).into_diagnostic()?;
     let mut build = vec!["build", "YosysLean"];
     if stem == "fifo" {
         build.push("YosysLean.Fifo");
@@ -382,6 +395,11 @@ write_smt2 -wires ram.smt2
                 .ok_or_else(|| miette::miette!("expected UTF-8 proof path"))?,
         ],
     )?;
-    println!("PROVED {name} {summary}");
+    let scope = if args.ram.is_some() {
+        ", verified RamTop wiring and external read results"
+    } else {
+        ""
+    };
+    println!("PROVED {name} {summary}{scope}");
     Ok(())
 }
