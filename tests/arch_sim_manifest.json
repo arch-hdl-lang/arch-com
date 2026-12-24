@@ -695,6 +695,20 @@
       ]
     },
     {
+      "name": "buf_mgr",
+      "arch_files": [
+        "tests/buf_mgr/buf_mgr.arch",
+        "tests/buf_mgr/data_mem.arch",
+        "tests/buf_mgr/domain.arch",
+        "tests/buf_mgr/free_list_bank.arch",
+        "tests/buf_mgr/next_ptr_mem.arch",
+        "tests/buf_mgr/setup_counter.arch"
+      ],
+      "tb_files": [
+        "tests/buf_mgr/buf_mgr_tb.cpp"
+      ]
+    },
+    {
       "name": "buf_mgr_sm",
       "arch_files": [
         "tests/buf_mgr_sm/buf_mgr_sm.arch",

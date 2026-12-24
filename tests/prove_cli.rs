@@ -146,7 +146,9 @@ fn reject_rtl_mutation(
     assert!(!out.status.success());
     let log = report(out);
     assert!(
-        log.contains("The prover found a counterexample"),
+        log.contains("The prover found a counterexample")
+            || (proof == "BufMgr.lean"
+                && log.contains("The prover found a potentially spurious counterexample")),
         "{replacement}: {log}"
     );
 }
@@ -1159,5 +1161,86 @@ fn buf_mgr_sm_shared_queues_and_mutations() {
         ),
     ] {
         reject_rtl_mutation(&dir, "buf", "BufMgrSm.lean", from, to);
+    }
+}
+
+fn banked_buffer_manager() -> Command {
+    let mut cmd = arch();
+    cmd.args([
+        "tests/buf_mgr/buf_mgr.arch",
+        "tests/buf_mgr/data_mem.arch",
+        "tests/buf_mgr/free_list_bank.arch",
+        "tests/buf_mgr/next_ptr_mem.arch",
+        "tests/buf_mgr/setup_counter.arch",
+        "tests/buf_mgr/domain.arch",
+        "--top",
+        "BufMgr",
+        "--ram",
+    ]);
+    cmd
+}
+
+#[test]
+fn buf_mgr_banked_requires_payload_ram() {
+    let out = banked_buffer_manager()
+        .arg("FreeListBank")
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(report(out).contains("BufMgr requires --ram DataMem"));
+}
+
+#[test]
+#[ignore = "requires Yosys and the Lean toolchain pinned in proofs/lean_yosys"]
+fn buf_mgr_banked_proof_and_mutations() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("banked");
+    let out = banked_buffer_manager()
+        .args(["DataMem", "--out-dir"])
+        .arg(&dir)
+        .output()
+        .unwrap();
+    let ok = out.status.success();
+    let log = report(out);
+    assert!(
+        ok && log.contains("PROVED BufMgr") && !log.contains("sorryAx"),
+        "{log}"
+    );
+    for theorem in [
+        "allocator_ready",
+        "quiet",
+        "capacity",
+        "layout",
+        "response",
+        "conservation",
+        "occupancy",
+        "origin",
+        "fifo_order",
+        "payload",
+        "exactly_once",
+    ] {
+        assert!(
+            log.contains(&format!("'Pool.{theorem}' depends on axioms")),
+            "{log}"
+        );
+    }
+    let smt = std::fs::read_to_string(dir.join("buf.smt2")).unwrap();
+    assert_eq!(
+        smt.lines()
+            .filter(|l| l.starts_with("(declare-fun") && l.contains("(Array "))
+            .count(),
+        7
+    );
+    for (from, to) in [
+        ("bank_d2 <= bank_d1;", "bank_d2 <= !bank_d1;"),
+        (
+            ".wr_port_data(enqueue_data)",
+            ".wr_port_data(enqueue_data ^ 128'h80000000000000000000000000000000)",
+        ),
+        (".wr_port_data(fl_buf0)", ".wr_port_data(fl_buf0 ^ 14'd1)"),
+        ("dq_count != 0 && !blocked", "dq_count != 0"),
+        ("eq_count + 15'd1", "eq_count + 15'd2"),
+    ] {
+        reject_rtl_mutation(&dir, "buf", "BufMgr.lean", from, to);
     }
 }

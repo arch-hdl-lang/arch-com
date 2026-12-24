@@ -3,13 +3,7 @@ open YosysLean.Fifo
 set_option maxHeartbeats 3000000
 set_option maxRecDepth 8192
 variable {s t : State}
-abbrev Slots := Q → Nat → A
-def num (b : Bool) := if b then 1 else 0
-def size (s : State) (q : Q) := (count s q).toNat
-def keep (s : State) (q : Q) := (left s q).toNat
-def stock (s : State) := (n_free_count_out s).toNat
-def remain (s : State) := (avail s).toNat
-def pool (s : State) (i : Nat) := free s (BitVec.ofNat 5 i)
+def pool (s : State) (i : Nat) := free s (BitVec.ofNat @count@ i)
 def advance (s : State) (p : Slots) : Slots := fun q i =>
   if i < keep s q then p q (i + num (get s q)) else pool s 0
 
@@ -29,13 +23,6 @@ structure Edge (s t : State) : Prop where
 
 variable {p : Slots}
 
-private theorem lengths (d : I) (b c : Bool) (cap : d.ule 16)
-    (pos : b → d ≠ 0) :
-    d.toNat = (d - bit b).toNat + num b ∧
-    (d - bit b + bit c).toNat = (d - bit b).toNat + num c := by
-  have nz : b → d.toNat ≠ 0 := fun hb h => pos hb (BitVec.eq_of_toNat_eq h)
-  cases b <;> cases c <;> simp [bit,num,BitVec.ule,BitVec.toNat_sub,BitVec.toNat_add] at * <;> omega
-
 theorem sizes (e : Edge s t) (q : Q) :
     size s q = keep s q + num (get s q) ∧ size t q = keep s q + num (put s q) := by
   obtain ⟨_,bd,_,_,_,ct,_,ne,_⟩ := controls e.step e.off e.active q
@@ -49,7 +36,7 @@ theorem stocks (e : Edge s t) :
   unfold stock remain avail
   rw [ct]
   apply lengths _ _ _ bd
-  simp [push,ready]
+  exact ready
 
 theorem kept (e : Edge s t) {q : Q} {i : Nat} (h : i < keep s q) :
     i + num (get s q) < size s q := by rw [(sizes e q).1]; omega
@@ -84,8 +71,8 @@ theorem recycled (e : Edge s t) {j : Nat} (h : j < stock t) (l : ¬j < remain s)
 theorem retained (e : Edge s t) {j : Nat} (l : j < remain s) :
     j + num (push s) < stock s ∧ pool t j = pool s (j + num (push s)) := by
   refine ⟨by rw [(stocks e).1]; omega,?_⟩
-  have a := (memory e.step e.off e.active (BitVec.ofNat 5 j) 0 0).1
-  have b : (BitVec.ofNat 5 j).ult (avail s) := by
+  have a := (memory e.step e.off e.active (BitVec.ofNat @count@ j) 0 0).1
+  have b : (BitVec.ofNat @count@ j).ult (avail s) := by
     unfold remain at l
     simp [BitVec.ult]; omega
   specialize a b
@@ -220,14 +207,14 @@ structure Run (x : Nat → State) : Prop where
 
 variable {x : Nat → State}
 abbrev boot (x : Nat → State) (k : Nat) := x (k+1)
-abbrev cycle (x : Nat → State) (k : Nat) := x (k+17)
+abbrev cycle (x : Nat → State) (k : Nat) := x (k+@start@)
 
--- The free-list contents are established by the actual sixteen setup writes.
-theorem startup (r : Run x) (k : Nat) (le : k ≤ 16) :
-    cold (boot x k) ∧ n_setup_ctr (boot x k) = BitVec.ofNat 4 k ∧
-    (k < 16 → n_init_done (boot x k) = false) ∧
-    (k = 16 → live (boot x k) ∧ n_free_count_out (boot x k) = 16) ∧
-    ∀ i : I, i.toNat < k → free (boot x k) i = i.setWidth 4 := by
+-- The free-list contents are established by the actual setup writes.
+theorem startup (r : Run x) (k : Nat) (le : k ≤ @depth@) :
+    cold (boot x k) ∧ n_setup_ctr (boot x k) = BitVec.ofNat @ptr@ k ∧
+    (k < @depth@ → n_init_done (boot x k) = false) ∧
+    (k = @depth@ → live (boot x k) ∧ n_free_count_out (boot x k) = @depth@) ∧
+    ∀ i : I, i.toNat < k → free (boot x k) i = i.setWidth @ptr@ := by
   induction k with
   | zero =>
     obtain ⟨c,d,h⟩ := clear (r.step 0) r.reset
@@ -237,60 +224,59 @@ theorem startup (r : Run x) (k : Nat) (le : k ≤ 16) :
     have a := setup (r.step (k+1)) (r.active k) c (d (by omega))
     obtain ⟨ct,h,done,last,_⟩ := a 0
     change n_setup_ctr (boot x (k+1)) = n_setup_ctr (boot x k) + 1 at h
-    change n_init_done (boot x (k+1)) = (n_setup_ctr (boot x k) == 15) at done
+    change n_init_done (boot x (k+1)) = (n_setup_ctr (boot x k) == @last@) at done
     refine ⟨ct,by rw [h,ctr,BitVec.ofNat_add]; rfl,?_,?_,?_⟩
     · intro lt
       rw [done,ctr]
-      have ne : BitVec.ofNat 4 k ≠ 15 := by
+      have ne : BitVec.ofNat @ptr@ k ≠ @last@ := by
         intro eq; have := congrArg BitVec.toNat eq; simp at this; omega
       exact beq_eq_false_iff_ne.mpr ne
-    · intro eq; apply last; rw [show n_setup_ctr (x (k+1)) = _ from ctr,show k = 15 by omega]; rfl
+    · intro eq; apply last; rw [show n_setup_ctr (x (k+1)) = _ from ctr,show k = @last@ by omega]; rfl
     · intro i hi
       have write : free (boot x (k+1)) i =
-          (bif i.setWidth 4 == n_setup_ctr (boot x k) then n_setup_ctr (boot x k) else free (boot x k) i) :=
+          (bif i.setWidth @ptr@ == n_setup_ctr (boot x k) then n_setup_ctr (boot x k) else free (boot x k) i) :=
         (a i).2.2.2.2.1
       rw [write,ctr]
-      by_cases eq : i.setWidth 4 = BitVec.ofNat 4 k
+      by_cases eq : i.setWidth @ptr@ = BitVec.ofNat @ptr@ k
       · simp [eq]
       · have ne : i.toNat ≠ k := by
           intro same; apply eq; apply BitVec.eq_of_toNat_eq; simp [same]
         simp only [beq_eq_false_iff_ne.mpr eq,Bool.cond_false]
         exact slots i (by omega)
 
-theorem quiet (r : Run x) (k : Nat) (lt : k < 16) :
+theorem quiet (r : Run x) (k : Nat) (lt : k < @depth@) :
     n_enqueue_ready (boot x k) = false ∧ n_dequeue_ready (boot x k) = false ∧
     n_dequeue_resp_valid (boot x k) = false := by
   obtain ⟨c,_,d,_⟩ := startup r k (by omega)
   have h := (setup (r.step (k+1)) (r.active k) c (d lt) 0).2.2.2.2.2
-  exact ⟨h.1,h.2,c.2.2.2.1⟩
+  exact ⟨h.1,h.2,(quietCold c).1⟩
 
 def slots (x : Nat → State) : Nat → Slots
   | 0 => fun _ _ => 0
   | k+1 => advance (cycle x k) (slots x k)
 
 theorem edge (r : Run x) (k : Nat) : Edge (cycle x k) (cycle x (k+1)) := by
-  refine ⟨r.step (k+17),r.active (k+16),?_⟩
+  refine ⟨r.step (k+@start@),r.active (k+@depth@),?_⟩
   induction k with
-  | zero => exact ((startup r 16 (by decide)).2.2.2.1 rfl).1
-  | succ k ih => exact (controls (r.step (k+17)) (r.active (k+16)) ih 0).1
+  | zero => exact ((startup r @depth@ (by decide)).2.2.2.1 rfl).1
+  | succ k ih => exact (controls (r.step (k+@start@)) (r.active (k+@depth@)) ih 0).1
 
 theorem empty (r : Run x) (q : Q) : size (cycle x 0) q = 0 := by
-  have z : n_count_arr (cycle x 0) = 0 := (startup r 16 (by decide)).1.2.2.2.2.1
-  simp [size,count,z]
+  exact emptyCold (startup r @depth@ (by decide)).1 (edge r 0).active q
 
 theorem layout (r : Run x) (k : Nat) : Layout (cycle x k) (slots x k) := by
   induction k with
   | succ k ih => exact preserve (edge r k) ih
   | zero =>
-    obtain ⟨_,_,_,last,init⟩ := startup r 16 (by decide)
-    have stock0 : stock (cycle x 0) = 16 := by
-      have z : n_free_count_out (cycle x 0) = 16 := (last rfl).2
+    obtain ⟨_,_,_,last,init⟩ := startup r @depth@ (by decide)
+    have stock0 : stock (cycle x 0) = @depth@ := by
+      have z : n_free_count_out (cycle x 0) = @depth@ := (last rfl).2
       rw [stock,z]; rfl
     have addr (i : Nat) (h : i < stock (cycle x 0)) : (pool (cycle x 0) i).toNat = i := by
       rw [stock0] at h
-      have hz : (BitVec.ofNat 5 i).toNat < 16 := by simp; omega
+      have hz : (BitVec.ofNat @count@ i).toNat < @depth@ := by simp; omega
       unfold pool cycle
-      rw [show free (x (0+17)) (BitVec.ofNat 5 i) = _ from init _ hz]
+      rw [show free (x (0+@start@)) (BitVec.ofNat @count@ i) = _ from init _ hz]
       simp; omega
     constructor
     · simp [empty r]
@@ -317,10 +303,10 @@ theorem response (r : Run x) (k : Nat) :
 
 theorem noEarlyResponse (r : Run x) :
     n_dequeue_resp_valid (cycle x 0) = false ∧ n_dequeue_resp_valid (cycle x 1) = false := by
-  have c : cold (cycle x 0) := (startup r 16 (by decide)).1
+  have c : cold (cycle x 0) := (startup r @depth@ (by decide)).1
   have a := edge r 0
   obtain ⟨_,_,_,_,_,_,_,_,_,_,valid,_⟩ := controls a.step a.off a.active 0
-  exact ⟨c.2.2.2.1,valid.trans c.2.2.1⟩
+  exact ⟨(quietCold c).1,valid.trans (quietCold c).2⟩
 
 def event (b : Bool) (w : W) := if b then [w] else []
 def accepted (x : Nat → State) (q : Q) (k : Nat) :=
@@ -402,14 +388,36 @@ def Fair (x : Nat → State) (q : Q) :=
 
 theorem progress (r : Run x) (q : Q) (f : Fair x q) (k : Nat) :
     ∃ j, k ≤ j ∧ history (accepted x q) k <+: history (delivered x q) j := by
-  apply delivery (request x q) (conservation r q) _ _ k
-  · intro i h; apply f i; intro z; apply h; simp [pending,z]
+  -- A blocked request witnesses an accepted pop on the previous edge.
+  apply delivery (fun i => get (cycle x i) q = true ∨
+      (request x q i ∧ n_blocked (cycle x i) = false)) (conservation r q) _ _ k
+  · intro i h
+    by_cases now : get (cycle x i) q
+    · exact ⟨i,Nat.le_refl _,.inl now⟩
+    have nz : size (cycle x i) q ≠ 0 := by intro z; apply h; simp [pending,z]
+    obtain ⟨a,b⟩ := sizes (edge r i) q
+    simp [num,now] at a
+    obtain ⟨j,le,valid,sel⟩ := f (i+1) (by omega)
+    cases j with
+    | zero => omega
+    | succ j =>
+      have prev := edge r j
+      by_cases blocked : n_blocked (cycle x (j+1))
+      · have popPrev := blockedAfter prev.step prev.off blocked
+        rw [sel] at popPrev
+        exact ⟨j,by omega,.inl popPrev⟩
+      exact ⟨j+1,by omega,.inr ⟨⟨valid,sel⟩,by simpa using blocked⟩⟩
   · intro i h req
-    have e := edge r i
-    obtain ⟨_,_,_,_,ready,_⟩ := controls e.step e.off e.active q
-    have ne : count (cycle x i) q ≠ 0 := by
-      intro z; apply h; simp [pending,size,z]
-    simp [delivered,event,(response r i).1,pop,ready,req.1,req.2]; exact ne
+    have g : get (cycle x i) q := by
+      rcases req with g|⟨⟨valid,sel⟩,openPort⟩
+      · exact g
+      have e := edge r i
+      obtain ⟨_,_,_,_,ready,_⟩ := controls e.step e.off e.active q
+      have ne : count (cycle x i) q ≠ 0 := by
+        intro z; apply h; simp [pending,size,z]
+      simp [get,pop,ready,valid,sel,openPort]; exact ne
+    unfold get at g
+    simp [delivered,event,(response r i).1,g]
 
 -- A ghost ID is (queue, ordinal), independent of the word's bits.
 def rank (events : Nat → List W) (k : Nat) := (history events k).length
@@ -500,12 +508,7 @@ theorem exactly_once (r : Run x) (q : Q) (f : Fair x q) (i : Nat)
 -- Include the free pool in the capacity accounting. The sum uses Nat,
 -- so wraparound of the individual hardware counters cannot hide a loss.
 theorem capacity (r : Run x) (k : Nat) :
-    stock (cycle x k) + size (cycle x k) 0 + size (cycle x k) 1 +
-      size (cycle x k) 2 + size (cycle x k) 3 = 16 := by
-  have h := congrArg BitVec.toNat (edge r k).active.2.1
-  simp [total,BitVec.toNat_add] at h
-  simp [stock,size]
-  omega
+    balanced (cycle x k) := balance (edge r k).active
 
 theorem occupancy (r : Run x) (q : Q) (k : Nat) :
     rank (accepted x q) k = rank (delivered x q) k + size (cycle x k) q := by

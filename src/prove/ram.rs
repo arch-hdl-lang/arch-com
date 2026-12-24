@@ -1,4 +1,4 @@
-//! RAM proofs for request/wait/writeback pipelines and the shared BufMgrSm pool.
+//! RAM proofs for request/wait/writeback pipelines and shared queue pools.
 use super::literal;
 use arch::ast::{Direction, ParamKind, PipelineDecl, RamDecl, RamKind, RamWriteMode, TypeExpr};
 use miette::{bail, miette, Result};
@@ -172,8 +172,15 @@ pub(super) fn buffer_manager(
             .iter()
             .find(|p| p.name.name == name && p.direction == dir)
     };
+    let manager = &m.name.name;
+    let banked = manager == "BufMgr";
+    let (depth, queues, width, ptr, qn) = if banked {
+        (16384, 256, 128, 14, 8)
+    } else {
+        (16, 4, 32, 4, 2)
+    };
     let Some(clk) = pin("clk", Direction::In) else {
-        bail!("BufMgrSm requires clk")
+        bail!("{manager} requires clk")
     };
     if !matches!(clk.ty, TypeExpr::Clock(_))
         || !pin("rst", Direction::In)
@@ -186,7 +193,7 @@ pub(super) fn buffer_manager(
             _ => false,
         })
     {
-        bail!("BufMgrSm requires rising clk and active-high synchronous rst")
+        bail!("{manager} requires rising clk and active-high synchronous rst")
     }
     for name in [
         "enqueue_valid",
@@ -196,7 +203,7 @@ pub(super) fn buffer_manager(
         "dequeue_queue_number",
     ] {
         if pin(name, Direction::In).is_none() {
-            bail!("missing BufMgrSm input {name}")
+            bail!("missing {manager} input {name}")
         }
     }
     for name in [
@@ -208,34 +215,68 @@ pub(super) fn buffer_manager(
         "init_done",
     ] {
         if pin(name, Direction::Out).is_none() {
-            bail!("missing BufMgrSm output {name}")
+            bail!("missing {manager} output {name}")
         }
     }
     for (name, value) in [
-        ("DEPTH", 16),
-        ("QUEUE_COUNT", 4),
-        ("DATA_WIDTH", 32),
-        ("PTR_WIDTH", 4),
-        ("QN_WIDTH", 2),
+        ("DEPTH", depth),
+        ("QUEUE_COUNT", queues),
+        ("DATA_WIDTH", width),
+        ("PTR_WIDTH", ptr),
+        ("QN_WIDTH", qn),
     ] {
         if !m
             .params
             .iter()
             .any(|p| p.name.name == name && p.default.as_ref().and_then(literal) == Some(value))
         {
-            bail!("BufMgrSm requires {name} = {value}")
+            bail!("{manager} requires {name} = {value}")
         }
     }
-    let mut proof = concat!(
-        include_str!("../../proofs/lean_yosys/Prove/BufMgrSm.lean.in"),
-        include_str!("../../proofs/lean_yosys/Prove/PoolHistory.lean.in")
+    let rtl = if banked {
+        include_str!("../../proofs/lean_yosys/Prove/BufMgr.lean.in")
+    } else {
+        include_str!("../../proofs/lean_yosys/Prove/BufMgrSm.lean.in")
+    };
+    let mut proof = [
+        rtl,
+        include_str!("../../proofs/lean_yosys/Prove/PoolHistory.lean.in"),
+    ]
+    .concat()
+    .replace(
+        "@sizes@",
+        include_str!("../../proofs/lean_yosys/Prove/PoolSizes.lean.in"),
     )
-    .to_string();
-    for (inst, name) in [
-        ("dmem", "DataMemSm"),
-        ("flist", "FreeListMemSm"),
-        ("nptr", "NextPtrMemSm"),
-    ] {
+    .replace("@depth@", &depth.to_string())
+    .replace("@start@", &(depth + 1).to_string())
+    .replace("@last@", &(depth - 1).to_string())
+    .replace("@ptr@", &ptr.to_string())
+    .replace("@count@", &(ptr + 1).to_string());
+    let instances: &[(&str, &str)] = if banked {
+        &[
+            ("dmem", "DataMem"),
+            ("nptr", "NextPtrMem"),
+            ("fbank0", "FreeListBank"),
+            ("fbank1", "FreeListBank"),
+            ("heads", "QueueHeads"),
+            ("tails", "QueueTails"),
+            ("counts", "QueueCounts"),
+            ("setup_ctr", "SetupCounter"),
+        ]
+    } else {
+        &[
+            ("dmem", "DataMemSm"),
+            ("flist", "FreeListMemSm"),
+            ("nptr", "NextPtrMemSm"),
+        ]
+    };
+    let latency = if banked { 2 } else { 1 };
+    for &(inst, name) in instances {
+        let words = if name == "FreeListBank" {
+            depth / 2
+        } else {
+            depth
+        };
         let wired = m.body.iter().any(|part| {
             let ModuleBodyItem::Inst(i) = part else {
                 return false;
@@ -249,23 +290,39 @@ pub(super) fn buffer_manager(
                 })
         });
         let supported = items.iter().any(|part| {
+            if inst == "setup_ctr" {
+                return matches!(part, Item::Counter(c) if c.name.name == name);
+            }
+            if matches!(inst, "heads" | "tails" | "counts") {
+                let Item::Regfile(r) = part else { return false };
+                return r.name.name == name
+                    && r.params.iter().any(|p| {
+                        p.name.name == "NREGS"
+                            && p.default.as_ref().and_then(literal) == Some(queues)
+                    });
+            }
             let Item::Ram(r) = part else { return false };
             r.name.name == name
                 && r.kind == RamKind::SimpleDual
-                && r.latency == 1
+                && r.latency == latency
                 && r.ports.len() == 1
                 && r.ports[0].name.name == "clk"
                 && matches!(r.ports[0].ty, TypeExpr::Clock(_))
                 && r.params.iter().any(|p| {
-                    p.name.name == "DEPTH" && p.default.as_ref().and_then(literal) == Some(16)
+                    p.name.name == "DEPTH" && p.default.as_ref().and_then(literal) == Some(words)
                 })
         });
         if !wired || !supported {
+            if banked {
+                bail!("{manager} requires {inst}: {name} on clk with default dimensions and latency-2 SRAMs")
+            }
             bail!(
-                "BufMgrSm requires {inst} on clk using latency-1 simple_dual {name} with depth 16"
+                "{manager} requires {inst} on clk using latency-1 simple_dual {name} with depth 16"
             )
         }
-        proof = proof.replace(&format!("@{inst}@"), &lookup(&format!("{inst}."), 0, 16));
+        if !banked {
+            proof = proof.replace(&format!("@{inst}@"), &lookup(&format!("{inst}."), 0, 16));
+        }
     }
     Ok(proof)
 }

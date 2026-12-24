@@ -17,6 +17,8 @@ private def localName (stem name : String) : Except String String := do
   if name.startsWith (stem ++ "#") then
     let id := (name.drop (stem.length + 1)).toString
     if id.toNat?.isSome then return "v" ++ id
+    if let [n,k] := id.splitOn "#" then
+      if n.toNat?.isSome && k.toNat?.isSome then return "v" ++ n ++ "_" ++ k
   if name.startsWith (stem ++ "_") then
     let id := (name.drop (stem.length + 1)).toString
     if id.startsWith "n " then return "n_" ++ (id.drop 2).toString
@@ -28,6 +30,11 @@ private def checked {α} (v : Except String α) : CommandElabM α :=
   match v with
   | .ok a => pure a
   | .error msg => throwError "{msg}"
+
+private def shape (s : String) : Except String (Nat × Nat) := do
+  if let ["Array","BitVec",a,"BitVec",d] := s.splitOn " " then
+    return (← width ("BitVec " ++ a), ← width ("BitVec " ++ d))
+  return (0, ← width s)
 
 private def generate (script : Script) : CommandElabM Unit := do
   let [state] := script.sorts.toList | throwError "expected one flattened Yosys module"
@@ -41,10 +48,10 @@ private def generate (script : Script) : CommandElabM Unit := do
     unless sig.params[0]!.2 == state do throwError "bad field {sig.name}"
     let id ← checked (localName stem sig.name)
     unless id == "s_is" || id.startsWith "v" do throwError "invalid field {sig.name}"
-    let w ← checked (width sig.result)
-    let ty := if w == 0 then "Bool" else s!"BitVec {w}"
+    let (a,w) ← checked (shape sig.result)
+    let ty := if a > 0 then s!"BitVec {a} → BitVec {w}" else if w == 0 then "Bool" else s!"BitVec {w}"
     fields := fields ++ s!"  {id} : {ty}\n"
-    env := env.insert sig.name ⟨st.str id,1,w⟩
+    env := env.insert sig.name ⟨st.str id,1,w,a⟩
   let cmd ← checked (Parser.runParserCategory (← getEnv) `command fields)
   elabCommand cmd
   for (sig,body) in script.defs do
@@ -53,19 +60,23 @@ private def generate (script : Script) : CommandElabM Unit := do
     unless (params.length == 1 || params.length == 2) && params.eraseDups == params &&
            sig.params.all (·.2 == state) && !env.contains sig.name do
       throwError "invalid or repeated definition {sig.name}"
-    let w ← checked (width sig.result)
+    let (a,w) ← checked (shape sig.result)
     let val ← checked ((translate env params body).mapError (s!"{sig.name}: " ++ ·))
-    unless w == val.width do throwError "result sort mismatch for {sig.name}"
+    unless a == val.address && w == val.width do throwError "result sort mismatch for {sig.name}"
     let name := ns.str id
-    let mut type := valueType w
+    let mut type := if a == 0 then valueType w else mkForall .anonymous .default (valueType a) (valueType w)
     let mut value := val.expr
     for p in params.reverse do
       type := mkForall (Name.mkSimple p) .default (mkConst st) type
       value := mkLambda (Name.mkSimple p) .default (mkConst st) value
-    liftCoreM <| addAndCompile (.defnDecl {
-      name, type, value, levelParams := [], hints := .regular 1, safety := .safe })
+    let decl := Declaration.defnDecl {
+      name, type, value, levelParams := [], hints := .regular 1, safety := .safe }
+    if script.fields.any (·.result.startsWith "Array ") then
+      liftCoreM <| addDecl decl
+    else
+      liftCoreM <| addAndCompile decl
     liftCoreM <| enableRealizationsForConst name
-    env := env.insert sig.name ⟨name,params.length,w⟩
+    env := env.insert sig.name ⟨name,params.length,w,a⟩
 
 /-- Import a flattened Yosys write_smt2 file into the current namespace. -/
 elab "#yosys_import " path:str : command => do

@@ -2,6 +2,7 @@
 #include "VBufMgr.h"
 #include "verilated.h"
 #include <cstdio>
+#include "scoreboard.h"
 #include <cstring>
 #include <memory>
 
@@ -32,12 +33,12 @@ static void reset() {
 static void wait_init() {
     for (int i = 0; i < 20000; i++) {
         tick();
-        if (dut->init_done) {
-            printf("  init_done after %d cycles\n", i + 1);
+        if (dut->init_done && dut->enqueue_ready) {
+            printf("  first enqueue ready after %d cycles\n", i + 1);
             return;
         }
     }
-    printf("  FAIL: init_done never asserted after 20000 cycles\n");
+    printf("  FAIL: enqueue never became ready after 20000 cycles\n");
     ++fail_count;
 }
 
@@ -187,7 +188,11 @@ int main(int argc, char** argv) {
     v = dequeue(128);
     CHECK(v == 0x8000, "dequeue(q=128): got 0x%08X expected 0x00008000", v);
 
-    // ── Summary ──
+    // Stress all queues, including repeated payloads and same-queue retries.
+    reset();
+    wait_init();
+    CHECK(scoreboard(*dut, dut->enqueue_data, dut->dequeue_data), "full pool and randomized 128-bit traffic");
+
     printf("\nBufMgr Verilator: %d/%d tests passed\n", pass_count, pass_count + fail_count);
 
     dut->final();

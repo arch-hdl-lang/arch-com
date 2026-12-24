@@ -92,14 +92,13 @@
       ]
     },
     {
-      "name": "buf_mgr__domain",
+      "name": "buf_mgr",
       "files": [
-        "tests/buf_mgr/domain.arch"
-      ]
-    },
-    {
-      "name": "buf_mgr__setup_counter",
-      "files": [
+        "tests/buf_mgr/buf_mgr.arch",
+        "tests/buf_mgr/data_mem.arch",
+        "tests/buf_mgr/domain.arch",
+        "tests/buf_mgr/free_list_bank.arch",
+        "tests/buf_mgr/next_ptr_mem.arch",
         "tests/buf_mgr/setup_counter.arch"
       ]
     },

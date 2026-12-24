@@ -1,0 +1,19 @@
+namespace Pool
+open YosysLean.Fifo
+set_option maxHeartbeats 3000000
+set_option maxRecDepth 8192
+variable {s t : State}
+abbrev Slots := Q → Nat → A
+def num (b : Bool) := if b then 1 else 0
+def size (s : State) (q : Q) := (count s q).toNat
+def keep (s : State) (q : Q) := (left s q).toNat
+def stock (s : State) := (n_free_count_out s).toNat
+def remain (s : State) := (avail s).toNat
+private theorem lengths (d : I) (b c : Bool) (cap : d.ule @depth@)
+    (pos : b → d ≠ 0) :
+    d.toNat = (d - bit b).toNat + num b ∧
+    (d - bit b + bit c).toNat = (d - bit b).toNat + num c := by
+  have nz : b → d.toNat ≠ 0 := fun hb h => pos hb (BitVec.eq_of_toNat_eq h)
+  cases b <;> cases c <;> simp [bit,num,BitVec.ule,BitVec.toNat_sub,BitVec.toNat_add] at * <;> omega
+
+end Pool

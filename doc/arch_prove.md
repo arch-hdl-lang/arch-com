@@ -1,4 +1,4 @@
-# Proving FIFO, pipeline and arbiter correctness with Lean
+# Proving FIFO, shared queue, pipeline and arbiter correctness with Lean
 
 Run from the ARCH repository root with Yosys and Lake on PATH. The
 [Lean project](../proofs/lean_yosys/lean-toolchain) pins Lean 4.34.1.
@@ -10,9 +10,78 @@ Pass the source files needed to elaborate a design. If there are several
 FIFOs, pipelines or arbiters, the CLI lists their names. Use `--top` to select one.
 By default the proof covers the selected construct in isolation. Use
 [`--ram`](#reading-an-arch-ram) to compose a wait pipeline with a RAM or prove the
-[BufMgrSm shared queues](#bufmgrsm-shared-queues).
+[banked BufMgr](#banked-bufmgr-shared-queues) or [BufMgrSm](#bufmgrsm-shared-queues) shared queues.
 The trusted path includes ARCH code generation, Yosys, the SMT import and
 Lean's native bit-vector proof evaluation. Replay prints theorem dependencies.
+
+## Banked BufMgr shared queues
+
+Run from the repository root. Use a fresh output directory or omit
+`--out-dir` for a temporary proof.
+
+```sh
+cargo build --bin arch
+target/debug/arch prove tests/buf_mgr/*.arch --top BufMgr --ram DataMem --out-dir banked-proof
+cargo test --test prove_cli buf_mgr_banked -- --include-ignored
+target/debug/arch sim tests/buf_mgr/*.arch --tb tests/buf_mgr/buf_mgr_tb.cpp
+verilator --cc --exe --build --top-module BufMgr --Mdir /tmp/bufmgr-vl tests/buf_mgr/*.sv "$PWD/tests/buf_mgr/buf_mgr_vl_tb.cpp"
+/tmp/bufmgr-vl/VBufMgr
+```
+
+This profile verifies the default [BufMgr](../tests/buf_mgr/buf_mgr.arch)
+with 256 queues sharing 16,384 slots. The CLI flattens the parent, setup
+counter, three queue metadata files, 128-bit data RAM, 14-bit link RAM and
+both 8,192-entry free-list banks. The four SRAMs have two-cycle read latency.
+The profile relies on these instance names, dimensions and internal signals.
+It emits `buf.sv`, `buf.ys`, `buf.smt2` and `BufMgr.lean`.
+
+### Using the handshake
+
+- Assert synchronous reset on the first rising edge, then keep reset inactive.
+  The next 16,384 edges populate the two banks and clear all queue counts.
+  Initial memory contents are arbitrary. `init_done` marks completion of setup.
+  Wait for `enqueue_ready` before counting a transfer. The first slot takes
+  three more cycles to reach the prefetch buffer.
+- A transfer occurs on a rising edge with both valid and ready high. Retry
+  rejected requests. Enqueue and dequeue can transfer together. An empty
+  queue cannot pop a word arriving on that edge. A full pool cannot reuse
+  a slot on the edge that releases it.
+- After a pop from a queue with at least two words, that queue stalls for one
+  cycle while its link is read. Another queue can use the port. Every accepted
+  pop at cycle `j` produces a valid response at `j+2`. There is no response
+  backpressure. The consumer must sample every valid response.
+- **Fairness** applies only to eventual delivery. For each nonempty cycle
+  of queue `q`, the environment must present a valid dequeue request for
+  `q` then or later. No time bound or knowledge of the internal stall is
+  required. A blocked request witnesses a successful pop one cycle earlier.
+  A queue that the environment ignores forever can retain its words forever.
+
+### Proof coverage
+
+[BufMgr.lean.in](../proofs/lean_yosys/Prove/BufMgr.lean.in) imports all seven
+memories as SMT arrays. Lean represents each as a total function and checks
+updates at symbolic addresses. The proof tracks the logical head through
+both link read registers and checks the four prefetched slots and in-flight
+bank reads against the free ring. `Pool.allocator_ready` proves that with
+a free slot and no reset, enqueue is ready now or within three more edges.
+
+Both sizes use [the same history proof](../proofs/lean_yosys/Prove/PoolHistory.lean.in).
+For arbitrary execution lengths, free slots plus the sum of all queue counts
+equals the pool capacity. Distinct queues cannot own the same slot. For
+each queue, accepted words equal the ordered responses followed by the
+words still queued. Responses are attributed to their pop cycle, so the
+identity includes the corresponding responses two cycles later. Ghost
+ordinals distinguish identical words. Every output has a unique input
+origin, and under fairness every accepted ordinal produces exactly one
+matching response. These claims concern accepted requests only.
+
+The mutation regression requires proof failure for incorrect bank selection,
+a flipped payload MSB, a corrupted successor pointer, a missing dequeue stall
+and an incorrect count increment. Because `bv_decide` treats symbolic memory
+reads as opaque, a failed proof can report a potentially spurious counterexample.
+The regression tests rejection and does not claim a reachable trace for every
+mutation. The native and Verilator testbenches independently check all four
+payload limbs against the same per-queue reference model.
 
 ## BufMgrSm shared queues
 
@@ -30,8 +99,7 @@ with four queues and sixteen shared 32-bit words. The CLI flattens the actual
 parent and all three latency-one SRAMs. `--ram` names the payload store
 (`dmem`). The next-pointer store (`nptr`) and circular free list (`flist`)
 are part of the same proof. It depends on the default sizes, instance names,
-and internal state of this implementation. The large banked BufMgr is outside
-this profile.
+and internal state of this implementation.
 
 ### Interface and assumptions
 
