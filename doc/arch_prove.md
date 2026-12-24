@@ -35,50 +35,70 @@ target/debug/arch prove-equiv --transactions \
 cargo test --test prove_equiv_cli transaction -- --include-ignored
 ```
 
-Supply one concrete pipeline per file with one clock, one reset,
-`data_in` and `data_out` of the same UInt width (2–1024 bits), Bool
-`in_valid` and `out_valid`, and any additional Bool control inputs.
-The first stage directly captures the word and valid bit. Subsequent stages
-copy the previous register and can use the [wait and stall
-controls](#stalls-flushes-and-fairness) supported by the transport proof.
-The final stage directly exposes its register and valid bit. Arithmetic,
-request/response transformations, forwarding and extra outputs are outside
-this mode. Omit `--top` for different pipeline names.
+Supply one concrete pipeline per file with one clock, one reset, one
+UInt input and output of the same width (2–1024 bits), a Bool valid output
+and Bool inputs for validity and controls. The names may differ between
+designs. The first stage directly captures the word and drives `valid_r`
+from a Bool input. If `in_valid` is declared it must be that input.
+Subsequent stages copy the previous register and can use the [wait and
+stall controls](#stalls-flushes-and-fairness) supported by the transport
+proof. The final stage directly exposes its register and valid bit.
+Arithmetic, request/response transformations, forwarding and extra outputs
+are outside this mode. Omit `--top` for different pipeline names.
 
-### What the comparison proves
+### Shared flush contract
 
 Both runs start with a reset edge and keep reset inactive afterwards.
 An input is accepted when valid and the first stage can advance. Retirement
-requires a valid, advancing final stage. A flush cancels the next occupant
-of its target, including a held word when stalled. The existing `arch prove`
-transition proofs check these rules against each imported model using
-`bv_decide`. The relational proof in `Equiv.lean` then uses induction on
-histories of arbitrary length.
+requires a valid, advancing final stage. Lean numbers each acceptance from
+zero on each side. The common policy is a function `Nat → Bool` selecting
+which acceptance IDs to cancel. No list of pins or stage correspondence
+is needed. The two designs can have different depths and schedules.
 
-- Compare any two prefixes with the same list of **accepted** words.
-  Lean numbers each acceptance from zero in its own trace. For example,
-  two copies of 42 accepted on edges 1 and 4 match copies accepted on
-  edges 3 and 9. The IDs are 0 and 1 in both runs.
-- `cancellation_iff` proves that the surviving (word, ID) lists, in
-  retirement order followed by pending order, agree exactly when the same
-  IDs have been canceled. Cancellation order and timing may differ.
-  Canceling ID 0 on one side and ID 1 on the other fails this condition
-  even though both remaining payloads equal 42.
-- With matching cancellations, `transaction_equivalence` proves equality
-  of retired plus pending payloads. `retired_prefix` proves agreement up
-  to the number already retired by both sides. These safety results need
-  no fairness. When both are empty their entire output histories agree.
-- `eventual_equivalence` proves that finite batches eventually drain
-  after acceptance stops. From then on outputs agree for matching canceled
-  IDs. Each side requires its own `FairRun` (fair advances) or `FairGuards`
-  (eventual phase completion or flush and fair stall release). There is
-  no fixed bound on latency.
+For each side ARCH derives the control predicates from its own `flush`
+directives. The generated `controller` premise constrains the environment
+on each edge, using the candidate **before** the flush takes effect.
 
-The environment must align accepted inputs and logical cancellation
-decisions. Equal wall-clock flush pulses can hit different transactions.
-This comparison does not establish identical ready timing, acceptance
-under identical pin drives, or equality of the flush policies themselves.
-With no cancellations the cancellation condition holds automatically.
+1. A stage that advances considers its incoming word. A blocked stage
+   considers the word it holds, even while waiting. Empty candidates
+   impose no constraint.
+2. A flush may only target a selected ID. A selected word can travel
+   through earlier stages or be canceled there.
+3. At the last stage with a flush directive, a selected candidate must
+   see a flush. Lean proves subsequent stages preserve that decision.
+   If either pipeline has no flush directives the policy must be empty.
+
+For example, two copies of 42 accepted on edges 1 and 4 match copies
+accepted on edges 3 and 9. If the policy selects ID 1, one pipeline
+can cancel it while blocked in Buffer and the other as it enters Commit.
+Both must deliver ID 0 under fair progress. Driving the same pulse on the
+same edge could instead hit different IDs.
+
+### What the comparison proves
+
+The existing `arch prove` transition proofs check each imported RTL model
+against its source-derived stage equations with `bv_decide`. The combined
+Lean proof uses these equations and induction over arbitrary histories.
+The shared theorems derive agreement on canceled IDs. They do not take
+that agreement as a premise.
+
+- `shared_prefix` proves that for matching accepted words both output
+  histories are prefixes of the same ordered list after removing selected
+  IDs. This needs no fairness, even if one side has yet to flush a word.
+- `flush_account` partitions requested IDs into outstanding and canceled
+  IDs. `shared_cancellations` proves equality of canceled IDs up to order
+  once neither side holds any selected words. Other traffic can remain.
+- `shared_outcome` proves that each matched ID eventually has cancellation
+  count one if selected and zero otherwise, even under continuous traffic.
+  `shared_equivalence` proves matching canceled IDs and equal output
+  histories after a finite batch drains. These two progress results require
+  each pipeline's `FairRun` (fair advances) or `FairGuards` (phase completion
+  or flush and fair stall release). There is no fixed latency bound.
+
+These are conditional results for runs satisfying the contract. They do
+not prove that an upstream controller implements it or that every policy
+is realizable with coupled control signals. Acceptance under identical pin
+drives and cycle-by-cycle ready timing are outside the comparison.
 
 The mutation test keeps the ARCH contracts fixed and changes the emitted
 candidate RTL for payload routing, stall propagation, flush targeting,

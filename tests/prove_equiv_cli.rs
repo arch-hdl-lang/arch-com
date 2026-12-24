@@ -359,6 +359,10 @@ fn transaction_wait_depth_and_fairness() {
                 && report.contains("PROVED transaction equivalence")
                 && report.contains("Equiv.transaction_ids")
                 && report.contains("Equiv.eventual_equivalence")
+                && report.contains("Equiv.shared_equivalence")
+                && report.contains("Equiv.shared_outcome")
+                && report.contains("empty flush policy")
+                    == (gold == CHAIN || gate == Path::new(CHAIN))
                 && !report.contains("sorryAx"),
             "{gold}: {report}"
         );
@@ -379,6 +383,10 @@ fn transaction_stalls_flushes_and_mutations() {
     assert!(
         out.status.success()
             && report.contains("Equiv.transaction_equivalence")
+            && report.contains("Equiv.shared_prefix")
+            && report.contains("Equiv.shared_cancellations")
+            && report.contains("Equiv.shared_equivalence")
+            && report.contains("shared flush policy")
             && !report.contains("sorryAx"),
         "{report}"
     );
@@ -392,6 +400,8 @@ fn transaction_stalls_flushes_and_mutations() {
         ),
         ("pause || buffer_fsm_busy", "buffer_fsm_busy"),
         ("if (kill_c) begin", "if (kill_a) begin"),
+        ("if (kill_b) begin", "if (kill_b && !buffer_fsm_busy) begin"),
+        ("if (kill_a) begin", "if (kill_a || kill_c) begin"),
         ("if (ack) begin", "if (permit) begin"),
         (
             "assign out_valid = commit_valid_r;",
@@ -418,4 +428,37 @@ fn transaction_stalls_flushes_and_mutations() {
             "{to}: {report}"
         );
     }
+}
+
+#[test]
+#[ignore = "requires Yosys and the pinned Lean toolchain"]
+fn transaction_shared_flush_infers_sparse_controls_and_renamed_ports() {
+    let tmp = tempfile::tempdir().unwrap();
+    let gate = tmp.path().join("sparse.arch");
+    // Four stages versus three, with two non-flushable stages after Decode.
+    let source = fs::read_to_string(CHAIN)
+        .unwrap()
+        .replace("data_in", "word_i")
+        .replace("data_out", "word_o")
+        .replace("in_valid", "push")
+        .replace("out_valid", "present")
+        .replace(
+            "port permit:",
+            "port abort_req: in Bool;\n  port retry_req: in Bool;\n  port permit:",
+        )
+        .replace(
+            "end pipeline WaitChain",
+            "  flush Decode when abort_req or retry_req;\nend pipeline WaitChain",
+        );
+    fs::write(&gate, source).unwrap();
+    let out = transactions(CONTROL, &gate).output().unwrap();
+    let report = log(&out);
+    assert!(
+        out.status.success()
+            && report.contains("shared flush policy")
+            && report.contains("Equiv.shared_equivalence")
+            && report.contains("Equiv.shared_outcome")
+            && !report.contains("sorryAx"),
+        "{report}"
+    );
 }

@@ -180,7 +180,11 @@ pub(super) fn prepare(
 
 // A single wait can also implement a transport, rather than the
 // request/response contract selected by standalone arch prove.
-pub(super) fn prepare_transport(p: &PipelineDecl) -> Result<(String, bool)> {
+pub(super) fn prepare_transport(
+    p: &PipelineDecl,
+    input: &str,
+    valid_out: &str,
+) -> Result<(String, bool)> {
     let first = p
         .stages
         .first()
@@ -188,19 +192,36 @@ pub(super) fn prepare_transport(p: &PipelineDecl) -> Result<(String, bool)> {
     if has_wait(first) {
         bail!("first stage must accept input before any waiting stage")
     }
+    // Preserve the established in_valid contract if explicitly present.
+    // Otherwise the direct Bool input captured by valid_r defines acceptance.
+    let named_valid = p
+        .ports
+        .iter()
+        .any(|port| port.direction == Direction::In && port.name.name == "in_valid");
     let mut data = false;
     let mut valid = false;
     for stmt in sequential(first) {
         if let Stmt::Assign(a) = stmt {
             if ident(&a.target)? == "valid_r" {
-                valid = ident(&a.value)? == "in_valid";
+                let source = ident(&a.value)?;
+                valid = (!named_valid || source == "in_valid")
+                    && p.ports.iter().any(|port| {
+                        port.direction == Direction::In
+                            && port.name.name == source
+                            && matches!(port.ty, TypeExpr::Bool)
+                    });
             } else {
-                data = ident(&a.value)? == "data_in";
+                data = ident(&a.value)? == input;
             }
         }
     }
     if !data || !valid {
-        bail!("first stage must capture data_in and in_valid directly")
+        let valid_name = if named_valid {
+            "in_valid"
+        } else {
+            "a Bool valid input"
+        };
+        bail!("first stage must capture {input} and {valid_name} directly")
     }
     // output_contract checks each direct assignment, but arch prove also
     // accepts pipelines without an externally visible valid signal.
@@ -210,12 +231,12 @@ pub(super) fn prepare_transport(p: &PipelineDecl) -> Result<(String, bool)> {
             return false;
         };
         block.stmts.iter().any(|stmt| {
-            matches!(stmt, Stmt::Assign(a) if ident(&a.target).ok() == Some("out_valid")
+            matches!(stmt, Stmt::Assign(a) if ident(&a.target).ok() == Some(valid_out)
                 && ident(&a.value).ok() == Some("valid_r"))
         })
     });
     if !drives_valid {
-        bail!("last stage must drive out_valid directly from valid_r")
+        bail!("last stage must drive {valid_out} directly from valid_r")
     }
     let (proof, _) = prepare_inner(p, None, true)?;
     Ok((proof, p.stages.iter().any(has_wait)))

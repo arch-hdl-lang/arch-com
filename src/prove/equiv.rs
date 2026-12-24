@@ -25,7 +25,7 @@ pub struct Args {
     /// Emit the gate file with arch build --staged-ops and require a staged operator.
     #[arg(long)]
     gate_staged_ops: bool,
-    /// Compare UInt transport pipelines by accepted transaction and canceled ID.
+    /// Compare UInt transports under a shared flush policy using each pipeline’s flush directives.
     #[arg(long, conflicts_with = "gate_staged_ops")]
     transactions: bool,
     /// Sequential equivalence backend.
