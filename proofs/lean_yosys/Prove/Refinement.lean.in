@@ -10,7 +10,7 @@ theorem refinesRTL {z : Nat → State} (r : Run z) :
          let t := z (k+2)
          (if (incoming s).valid then Reference.s_t (specState s) (specState t) = true
           else Reference.readMem (specState t) = Reference.readMem (specState s)) ∧
-         @NS@.kill0 (pipe s) = ((incoming s).valid && Reference.n_discard (specState s)) := by
+         @NS@.kill0 (pipe s) = ((incoming s).valid && Reference.decision (specState s)) := by
   have enc (s : State) := Reference.encode (memory s) (n_data_in s) (n_rst s)
   have mem (s : State) : Reference.readMem (specState s) = memory s := (enc s).1
   have data (s : State) : Reference.n_data_in (specState s) = (incoming s).data := (enc s).2.1

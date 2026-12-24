@@ -123,7 +123,11 @@ pub(super) fn compile(file: &Path, dir: &Path, width: u32) -> Result<Spec> {
         ),
     )?;
     let smt = fs::read_to_string(dir.join("policy.smt2")).into_diagnostic()?;
-    let lean = transducer(&smt, &regs)?;
+    from_model(&smt, regs, "discard")
+}
+
+pub(super) fn from_model(smt: &str, regs: Vec<(String, u32)>, discard: &str) -> Result<Spec> {
+    let lean = transducer(smt, &regs)?.replace("@DISCARD@", discard);
     Ok(Spec { regs, lean })
 }
 

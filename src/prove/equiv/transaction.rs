@@ -23,7 +23,7 @@ fn compile(file: &PathBuf, top: Option<&str>, combined: bool) -> Result<Design> 
         [Item::Pipeline(p)] if !combined => p,
         [Item::Pipeline(p), Item::Module(_)] if combined => p,
         _ if combined => bail!(
-            "--policy needs a pipeline followed by its controller module per file, or supply --gold-top and --gate-top"
+            "expected a pipeline followed by its controller module per file, or supply --gold-top and --gate-top"
         ),
         _ => bail!("expected one transport pipeline per file"),
     };
@@ -78,8 +78,10 @@ fn compile(file: &PathBuf, top: Option<&str>, combined: bool) -> Result<Design> 
     })
 }
 
-pub(super) fn run(args: Args) -> Result<()> {
-    let combined = args.policy.is_some() && args.gold_top.is_none();
+pub(super) fn run(args: Args, combined: bool) -> Result<()> {
+    if args.gate_staged_ops {
+        bail!("controller proofs do not support --gate-staged-ops")
+    }
     let gold =
         compile(&args.gold, args.top.as_deref(), combined).wrap_err("invalid gold transport")?;
     let gate =
@@ -88,11 +90,16 @@ pub(super) fn run(args: Args) -> Result<()> {
         bail!("transport word widths must match")
     }
     let (_tmp, dir) = output(&args.lean_project, args.out_dir)?;
-    let spec = args
-        .policy
-        .as_deref()
-        .map(|file| super::policy::compile(file, &dir, gold.width))
-        .transpose()?;
+    let spec = if let Some(file) = &args.policy {
+        Some(super::policy::compile(file, &dir, gold.width)?)
+    } else if combined || args.gold_top.is_some() {
+        Some(
+            super::extract::gold(&args.gold, args.gold_top.as_deref(), &dir)
+                .wrap_err("cannot extract a transaction policy from gold, try --policy")?,
+        )
+    } else {
+        None
+    };
     let mut tops = String::new();
     if let Some(reference) = &spec {
         tops.push_str(&reference.lean);
@@ -173,11 +180,12 @@ pub(super) fn run(args: Args) -> Result<()> {
     let file = dir.join("Equiv.lean");
     fs::write(&file, lean).into_diagnostic()?;
     check_lean(&args.lean_project, &file, false, true)?;
-    if let Some(file) = args.policy {
-        println!(
-            "PROVED both controllers refine ARCH policy {} on accepted words via Lean",
-            file.display()
-        );
+    if spec.is_some() {
+        let description = match args.policy {
+            Some(file) => format!("ARCH policy {}", file.display()),
+            None => "the extracted gold policy".to_owned(),
+        };
+        println!("PROVED both controllers refine {description} on accepted words via Lean");
         println!("  Equal input histories give consistent retirement prefixes, and equal canceled IDs and outputs after fair drain.");
         return Ok(());
     }

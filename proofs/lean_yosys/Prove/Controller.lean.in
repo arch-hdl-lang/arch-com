@@ -102,6 +102,18 @@ theorem histories (r : Run z) (n : Nat) :
     simp only [send,@NS@.cell@LAST@,d,and_self]
 
 @DRIVE@
+-- The physical kill is determined by the external accepted history alone.
+theorem cancellation (r : Run z) (k : Nat) :
+    @NS@.kill0 (pipe (z (k+1))) = ((incoming (z (k+1))).valid &&
+      dropAt (fold (inputs z k)) (n_data_in (z (k+1)))) := by
+  obtain ⟨inv,state⟩ := invariant r k
+  obtain ⟨h,_,_,v,w,_,_⟩ := pins _ inv
+  rw [state,v,w] at h
+  rw [← (histories r k).1]
+  exact h
+
+#print axioms cancellation
+
 theorem refines (r : Run z) (n : Nat) :
     outputs z n <+: survivorsOf (inputs z n) ∧
     ((@NS@.ghost (trace z)).pending n = [] →

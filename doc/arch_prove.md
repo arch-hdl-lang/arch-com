@@ -112,29 +112,61 @@ for every mutant. To replay after editing `gate.sv`, run from the repo root
 
 ### Proving the upstream controllers
 
-To discharge the controller premises, pass the two ARCH parents and an
-independent ARCH reference controller. These example parents
-instantiate the existing pipelines directly.
+Pass both ARCH parents to prove the actual controllers implement a common
+ingress policy. By default, ARCH extracts the policy from the gold parent.
+The parents can accept on different cycles and use different stall logic.
 
 ```sh
 cargo build --bin arch
-target/debug/arch prove-equiv --transactions \
+target/debug/arch prove-equiv \
   --gold tests/pipeline_stalled.arch --gate tests/pipeline_wait_control.arch \
   --gold-top tests/prove_equiv/StalledController.arch \
-  --gate-top tests/prove_equiv/WaitController.arch \
-  --policy tests/prove_equiv/PeriodicPolicy.arch --out-dir controller-proof
+  --gate-top tests/prove_equiv/WaitController.arch --out-dir controller-proof
+```
+
+If each file contains a pipeline followed by its controller module, use
+`arch prove-equiv --gold Gold.arch --gate Gate.arch` directly. Both forms
+select transaction comparison automatically. For bare pipelines,
+`--transactions` retains the conditional controller premises described above.
+
+**Extraction.** The compiler follows the first stage's single flush input
+through the gold instance to a named parent signal. It finds a direct
+`in_ready = ready_now;` assignment and a let binding for
+`in_valid and ready_now` (either operand order). The local names may vary.
+In a copy of the parent, it replaces that handshake with true, removes the
+pipeline instance and exposes only the flush decision as output. Yosys
+removes unrelated logic, including wait tracking that only affects readiness.
+Remaining dependencies on external stall or control pins fail the model check.
+The saved `policy.sv` and `policy.ys` show the specialization and pruning.
+
+The resulting machine takes one logical step per **accepted word** after
+synchronous reset, including for discarded words. The physical gold and gate
+models keep their original control logic. Lean checks both against this
+candidate, including during bubbles and stalls. Extraction can fail on an
+unsupported handshake shape or state encoding even for equivalent designs.
+
+**Independent policy correctness.** Equivalence alone can miss a shared bug.
+For the example, the specification says to discard exactly IDs 1, 5, 9 and
+so on starting at ID 0. Run the separate [Lean theorem](../tests/prove_equiv/PeriodicCorrect.lean)
+on the saved proof from the repository root.
+
+```sh
+cat controller-proof/Equiv.lean tests/prove_equiv/PeriodicCorrect.lean > controller-proof/Periodic.lean
+(cd proofs/lean_yosys && lake env lean -s131072 ../../controller-proof/Periodic.lean)
 cargo test --test prove_equiv_cli transaction_controller -- --include-ignored
 ```
 
-The reference runs on **accepted words**. After one synchronous reset,
-each handshake supplies the current word, samples `discard` and advances
-the reference once, including for a canceled word. Neither bubbles nor
-stalls advance it. The two parents may accept on different physical cycles.
-`--policy` implies `--transactions`. If each input file already contains a
-pipeline followed by its parent module, omit both top flags.
+`Periodic.policy_correct` proves the decision for every preceding word list
+and current payload by induction on the accepted history. `Periodic.gold_correct`
+and `Periodic.gate_correct` apply it to the actual kill pins on every active
+cycle without fairness. This example-specific theorem runs separately from
+the generic CLI. Changing both parents to discard ID 2 modulo 4 preserves
+equivalence but fails the independent check.
 
-[PeriodicPolicy](../tests/prove_equiv/PeriodicPolicy.arch) cancels IDs
-1, 5, 9 and so on, starting at ID 0.
+**Optional ARCH reference.** Pass `--policy tests/prove_equiv/PeriodicPolicy.arch`
+to use a separately authored [reference](../tests/prove_equiv/PeriodicPolicy.arch)
+instead of extracting the gold policy. This also supports different handshake
+expressions in the gold parent.
 
 [DuplicatePolicy](../tests/prove_equiv/DuplicatePolicy.arch) shows why
 an ARCH reference is useful. With inputs `[7, 7, 9, 7]`, it cancels only
@@ -142,11 +174,11 @@ ID 1. With `[7, 9, 9, 7]`, it cancels only ID 2. The regression adapts both
 parents to this policy and stores the previous word inverted on one side.
 Changing just the reference also fails even when the implementations agree.
 
-**Reference interface.** Supply one concrete flat module with `clk`,
+**Reference interface.** For `--policy`, supply one concrete flat module with `clk`,
 active-high synchronous `rst`, `data_in: in UInt<W>` matching the pipeline
 and `discard: out Bool`. Use combinational logic and optional rising-edge
 registers of type Bool, Bit or literal-width UInt with deterministic reset.
-Each reference register needs a same-width register, typed let or wire
+Each extracted or explicit reference register needs a same-width register, typed let or wire
 in each parent named `policy_<name>` or, by default, `<name>`. For example,
 `let policy_previous: UInt<16> = ~stored;` decodes an inverted register.
 Lean checks these projections. The backend requires Yosys to preserve
@@ -162,11 +194,12 @@ For each parent, Yosys flattens the emitted module and pipeline together.
 Lean projects the instance pins and registers into the standalone pipeline
 state. It checks the transition, clock and reset wiring, input and output
 handshakes, payloads, state updates and flush equations using `bv_decide`.
-For `--policy`, Lean imports a fifth model, `policy.smt2`. `Reference.faithful`
+Lean imports the extracted or supplied policy as a fifth model, `policy.smt2`. `Reference.faithful`
 checks the extracted step function against its transition relation and
 discard output for all states. Each top's `refinesRTL` proves reset,
 one reference step per acceptance, unchanged projected state otherwise
-and the actual cancellation decision. Induction over accepted words proves
+and the actual cancellation decision. Each top’s `cancellation` theorem relates
+the physical kill to its accepted history. Induction over accepted words proves
 `implementsPolicy` and `refines` separately for each top. No controller, wiring or matching
 cancellation premise is needed in the combined theorems.
 

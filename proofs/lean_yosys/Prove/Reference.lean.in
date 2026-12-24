@@ -3,6 +3,7 @@ namespace Reference
 set_option maxHeartbeats 90000000
 set_option maxRecDepth 65536
 #yosys_import "policy.smt2"
+abbrev decision := n_@DISCARD@
 abbrev Mem := @MEM@
 def pack (_m : Mem) (word : Gold.Word) (reset : Bool) : State := {
 @PACK@
@@ -11,7 +12,7 @@ def readMem (_s : State) : Mem := @READ@
 def update (_s : State) : Mem := @NEXT@
 def initial := update (pack @ZERO@ 0 true)
 def stepMem (m : Mem) (w : Gold.Word) := update (pack m w false)
-def dropAt (m : Mem) (w : Gold.Word) := n_discard (pack m w false)
+def dropAt (m : Mem) (w : Gold.Word) := decision (pack m w false)
 
 open Lean Elab Tactic in
 elab "unfold_reference" : tactic => do
@@ -28,7 +29,7 @@ elab "unfold_reference" : tactic => do
 theorem faithful (s t : State) :
     (s_t s t = true ↔ (if n_rst s then readMem t = initial
       else readMem t = stepMem (readMem s) (n_data_in s))) ∧
-    (n_rst s = false → n_discard s = dropAt (readMem s) (n_data_in s)) := by
+    (n_rst s = false → decision s = dropAt (readMem s) (n_data_in s)) := by
   cases s
   cases t
   split <;> unfold_reference <;> bv_decide
