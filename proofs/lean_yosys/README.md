@@ -262,8 +262,16 @@ bit-vectors. Supported terms include binary and hex literals, Boolean
 connectives, binary equality and distinctness, ite, concatenation, extraction,
 extensions, bitwise logic, add, subtract, multiply, signed and unsigned remainder (`bvsrem`, `bvurem`), negation, shifts and
 signed and unsigned comparisons. See [Translate.lean](YosysLean/Translate.lean)
-for exact arities. Flatten hierarchy and lower memories before export.
-Arrays, division, let bindings, quantifiers, SMT floating-point sorts, solver
+for exact arities. Flatten the hierarchy before export. For large memories,
+omit `memory_map` and use Yosys's default array encoding. Arrays must have
+bit-vector addresses and bit-vector words. The importer supports `select`,
+`store`, array `ite` and extensional equality. Arrays become Lean functions.
+Use a `noncomputable section` for definitions over these models because
+memory equality uses classical decidability. See [the memory test](Tests/Checks.lean)
+for a symbolic read-after-write proof. Array support is specific to
+`#yosys_import`. The assertion query commands still reject arrays.
+
+Division, let bindings, quantifiers, SMT floating-point sorts, solver
 scripts and alternative state encodings are outside this subset. Unsupported
 operations raise import errors. This is an importer for well-formed Yosys
 models, not an SMT-LIB conformance checker.

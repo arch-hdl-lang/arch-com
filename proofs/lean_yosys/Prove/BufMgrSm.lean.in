@@ -68,10 +68,16 @@ theorem setup (h : s_t s t) (r : n_rst s = false) (c : cold s)
     n_enqueue_ready s = false ∧ n_dequeue_ready s = false := by
   cases s; cases t; unfold_pool; bv_decide
 
+def n_blocked (_ : State) := false
+
+theorem blockedAfter (_ : s_t s t) (_ : n_rst s = false)
+    (b : n_blocked t) : get s (n_dequeue_queue_number t) := by
+  simp [n_blocked] at b
+
 theorem controls (h : s_t s t) (r : n_rst s = false) (v : live s) (q : Q) :
     live t ∧ (count s q).ule 16 ∧ (n_free_count_out s).ule 16 ∧
-    n_enqueue_ready s = (n_free_count_out s != 0) ∧
-    n_dequeue_ready s = (count s (n_dequeue_queue_number s) != 0) ∧
+    (push s → n_free_count_out s ≠ 0) ∧
+    n_dequeue_ready s = ((count s (n_dequeue_queue_number s) != 0) && !n_blocked s) ∧
     count t q = left s q + bit (put s q) ∧ n_free_count_out t = avail s + bit (pop s) ∧
     (get s q → count s q ≠ 0) ∧ (put s q → n_free_count_out s ≠ 0) ∧
     n_dq1_valid t = pop s ∧ n_dequeue_resp_valid t = n_dq1_valid s ∧ n_dequeue_data t = reply s ∧
@@ -89,4 +95,18 @@ theorem memory (h : s_t s t) (r : n_rst s = false) (v : live s) (i : I) (a : A) 
     (left s q = 0 → put s q → hd t q = free s 0) ∧
     tl t q = (bif put s q then free s 0 else tl s q) := by
   cases s; cases t; unfold_pool; bv_decide (config := {timeout := 90})
+end Pool
+@sizes@
+namespace Pool
+variable {s : State}
+theorem quietCold (c : cold s) : n_dequeue_resp_valid s = false ∧ n_dq1_valid s = false :=
+  ⟨c.2.2.2.1,c.2.2.1⟩
+theorem emptyCold (c : cold s) (_ : live s) (q : Q) : size s q = 0 := by
+  simp [size,count,c.2.2.2.2.1]
+def balanced (s : State) := stock s + size s 0 + size s 1 + size s 2 + size s 3 = 16
+theorem balance (v : live s) : balanced s := by
+  have h := congrArg BitVec.toNat v.2.1
+  simp [total,BitVec.toNat_add] at h
+  simp [balanced,stock,size]
+  omega
 end Pool

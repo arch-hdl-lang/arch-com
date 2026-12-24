@@ -3,10 +3,9 @@
 // All RAMs are sync_out (2-cycle read latency).
 // Free list uses 2-bank interleaving with prefetch buffer.
 
-#define private public
 #include "VBufMgr.h"
-#undef private
 #include <cstdio>
+#include "scoreboard.h"
 #include <cassert>
 #include <cstring>
 
@@ -35,15 +34,15 @@ static void reset() {
 }
 
 static void wait_init() {
-    // Init fills 16K free-list entries + 2 cycles to prime prefetch buffer
+    // Init fills 16K free-list entries + 3 cycles to prime prefetch buffer
     for (int i = 0; i < 20000; i++) {
         tick();
-        if (dut.init_done) {
-            printf("  init_done after %d cycles\n", i + 1);
+        if (dut.init_done && dut.enqueue_ready) {
+            printf("  first enqueue ready after %d cycles\n", i + 1);
             return;
         }
     }
-    printf("  FAIL: init_done never asserted after 20000 cycles\n");
+    printf("  FAIL: enqueue never became ready after 20000 cycles\n");
     ++fail_count;
 }
 
@@ -88,8 +87,6 @@ static void idle(int n) {
 }
 
 int main() {
-    memset(&dut, 0, sizeof(dut));
-
     // ── Test 1: Reset + Init ──
     printf("[Test 1] Reset + Init\n");
     reset();
@@ -207,7 +204,11 @@ int main() {
     v = dequeue(128);
     CHECK(v == 0x8000, "dequeue(q=128): got 0x%08X expected 0x00008000", v);
 
-    // ── Summary ──
+    // Stress all queues, including repeated payloads and same-queue retries.
+    reset();
+    wait_init();
+    CHECK(scoreboard(dut, dut.enqueue_data._data, dut.dequeue_data._data), "full pool and randomized 128-bit traffic");
+
     printf("\nBufMgr: %d/%d tests passed\n", pass_count, pass_count + fail_count);
     return fail_count != 0 ? 1 : 0;
 }

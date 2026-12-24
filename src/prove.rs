@@ -22,7 +22,7 @@ pub struct Args {
     /// Select a FIFO, pipeline, arbiter or (with --ram) ARCH module by name.
     #[arg(long)]
     top: Option<String>,
-    /// Verify a latency-1 RAM with a wait pipeline or the BufMgrSm shared queue manager.
+    /// Verify a latency-1 RAM with a wait pipeline or the BufMgr or BufMgrSm shared queue manager.
     #[arg(long)]
     ram: Option<String>,
     /// Check a supplied SystemVerilog RamTop wrapper instead of the generated one.
@@ -182,18 +182,25 @@ fn execute(dir: &Path, tool: &str, args: &[&str]) -> Result<()> {
 pub fn run(args: Args) -> Result<()> {
     let ms = MultiSource::from_files(&args.files)?;
     let (ast, symbols, overloads) = run_check_multi(&ms)?;
-    let pool = args.ram.is_some()
-        && args.top.as_deref().is_none_or(|top| top == "BufMgrSm")
-        && ast
-            .items
-            .iter()
-            .any(|i| matches!(i, Item::Module(m) if m.name.name == "BufMgrSm"));
+    let pool_module = |name: &str| {
+        args.ram.is_some()
+            && args.top.as_deref().is_none_or(|top| top == name)
+            && ast
+                .items
+                .iter()
+                .any(|i| matches!(i, Item::Module(m) if m.name.name == name))
+    };
+    let banked = pool_module("BufMgr");
+    let pool = banked || pool_module("BufMgrSm");
+    let (manager, payload) = if banked {
+        ("BufMgr", "DataMem")
+    } else {
+        ("BufMgrSm", "DataMemSm")
+    };
     if pool
-        && (args.ram.as_deref() != Some("DataMemSm")
-            || args.ram_top.is_some()
-            || args.width.is_some())
+        && (args.ram.as_deref() != Some(payload) || args.ram_top.is_some() || args.width.is_some())
     {
-        bail!("BufMgrSm requires --ram DataMemSm without --ram-top or --width")
+        bail!("{manager} requires --ram {payload} without --ram-top or --width")
     }
     let design = match args.ram.as_deref() {
         _ if pool => None,
@@ -211,7 +218,11 @@ pub fn run(args: Args) -> Result<()> {
         .iter()
         .filter_map(|item| {
             let name = match item {
-                Item::Module(m) if pool && m.name.name == "BufMgrSm" => &m.name.name,
+                Item::Module(m)
+                    if pool && matches!(m.name.name.as_str(), "BufMgrSm" | "BufMgr") =>
+                {
+                    &m.name.name
+                }
                 Item::Fifo(f) => &f.name.name,
                 Item::Arbiter(a) => &a.name.name,
                 Item::Pipeline(p) => &p.name.name,
@@ -257,7 +268,11 @@ pub fn run(args: Args) -> Result<()> {
                 payload integrity and exactly-once delivery under fair dequeue requests";
             (
                 "buf",
-                "BufMgrSm.lean",
+                if banked {
+                    "BufMgr.lean"
+                } else {
+                    "BufMgrSm.lean"
+                },
                 codegen.generate_items(&ast.items),
                 proof,
                 false,
@@ -363,6 +378,8 @@ pub fn run(args: Args) -> Result<()> {
     // Keep proof signals observable even if faulty RTL bypasses a stage.
     let keep = if dual {
         "setattr -set keep 1 w:*_gray_s1\n"
+    } else if banked {
+        "hierarchy -check -top BufMgr\nsetattr -set keep 1 w:*\n"
     } else if pool {
         "hierarchy -check -top BufMgrSm\nsetattr -set keep 1 w:*\n"
     } else if stem == "pipeline" {
@@ -370,11 +387,13 @@ pub fn run(args: Args) -> Result<()> {
     } else {
         ""
     };
+    // Keep the seven large memories as SMT arrays, including the three metadata files.
+    let mapping = if banked { "" } else { "memory_map" };
     let script = format!(
         "read_verilog -sv {stem}.sv
 {specialize}{keep}prep -flatten -top {name}
 check -assert
-memory_map
+{mapping}
 {lower}
 write_smt2 -wires {stem}.smt2
 "

@@ -93,11 +93,10 @@ ALLOWLIST=(
   "tests/thread_sim_perf/named_batch_tb.cpp|performance benchmark, not a pass/fail test"
   "tests/thread_sim_perf/threadmm2s_perf_tb.cpp|performance benchmark, not a pass/fail test"
   "tests/thread_sim_perf/threadmm2s_batch_tb.cpp|performance benchmark, not a pass/fail test"
-  "tests/buf_mgr/buf_mgr_tb.cpp|tests/buf_mgr/buf_mgr.arch does not pass 'arch check' — it drives a sub-module Reset port from a combinational expression (RDC violation), so the testbench cannot be run until the fixture is fixed"
   "tests/backend_equiv/Vsel_vl_tb.cpp|Verilator half of the backend-equivalence co-sim pair above; compiled by Verilator, not by 'arch sim --tb'"
   "tests/backend_equiv/VselWr_vl_tb.cpp|Verilator half of the backend-equivalence co-sim pair above"
   "tests/backend_equiv/VselThread_vl_tb.cpp|Verilator half of the backend-equivalence co-sim pair above"
-  "tests/buf_mgr/buf_mgr_vl_tb.cpp|Verilator cross-check for tests/buf_mgr, whose design does not pass 'arch check' either (see above)"
+  "tests/buf_mgr/buf_mgr_vl_tb.cpp|Verilator cross-check of the split SV files using the native BufMgr scoreboard"
   "tests/aes/aes_cipher_top_tb.cpp|Verilator testbench for the AES NIST FIPS-197 vector; does not run under 'arch sim --tb' (exits non-zero), so registering it would only add a red unit"
 )
 

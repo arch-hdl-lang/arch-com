@@ -56,7 +56,12 @@ instance : Handler Script Id where
   Scope := Array (String × Node)
   setVersion _ := pure ()
   handleSort i args := do
-    unless args.asSlice.isEmpty do throw (.handler "unsupported compound sort")
+    if !args.asSlice.isEmpty then
+      let [a,d] := args.asSlice.toList | throw (.handler "unsupported compound sort")
+      unless !(← get).query && sym i.name == "Array" && (← indices i).isEmpty &&
+          a.startsWith "BitVec " && d.startsWith "BitVec " do
+        throw (.handler "expected an array of bit-vectors indexed by bit-vectors")
+      return s!"Array {a} {d}"
     match sym i.name, ← indices i with
     | "BitVec", [w+1] => return s!"BitVec {w+1}"
     | "FloatingPoint", [8,24] =>

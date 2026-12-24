@@ -1,0 +1,7 @@
+(declare-sort |Mem_s| 0)
+(declare-fun |Mem#0#0| (|Mem_s|) (Array (_ BitVec 4) (_ BitVec 8)))
+(declare-fun |Mem#1| (|Mem_s|) Bool)
+(define-fun |Mem#0#1| ((s |Mem_s|)) (Array (_ BitVec 4) (_ BitVec 8))
+  (ite (|Mem#1| s) (store (|Mem#0#0| s) #xa #x15) (|Mem#0#0| s)))
+(define-fun |Mem_n read| ((s |Mem_s|)) (_ BitVec 8) (select (|Mem#0#0| s) #xa))
+(define-fun |Mem_t| ((s |Mem_s|) (t |Mem_s|)) Bool (= (|Mem#0#1| s) (|Mem#0#0| t)))

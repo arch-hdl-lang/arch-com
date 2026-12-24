@@ -20,6 +20,7 @@ structure Binding where
   name : Name
   arity : Nat
   width : Nat
+  address : Nat
 
 abbrev Symbols := Std.HashMap String Binding
 
@@ -87,12 +88,53 @@ def operation (op : String) (idx : List Nat) (args : List Value) :
     | _ => throw bad
   | _, _, _ => throw bad
 
+-- Yosys memories are total functions. Keep muxes and stores pointwise
+-- so a proof can specialize a memory transition at a symbolic address.
+def storeBits {a d : Nat} (m : BitVec a → BitVec d) (i : BitVec a) (v : BitVec d)
+    (j : BitVec a) := bif i == j then v else m j
+def muxBits {a d : Nat} (c : Bool) (m n : BitVec a → BitVec d) (i : BitVec a) :=
+  bif c then m i else n i
+noncomputable def equalMem {a d : Nat} (m n : BitVec a → BitVec d) : Bool :=
+  open Classical in decide (m = n)
+theorem equalMem_true {a d : Nat} {m n : BitVec a → BitVec d} :
+    equalMem m n = true ↔ n = m := by
+  classical
+  simp [equalMem, eq_comm]
+
+structure TermValue where
+  address : Nat
+  width : Nat
+  expr : Expr
+  deriving Inhabited
+
+private def typedOperation (op : String) (idx : List Nat) (args : List TermValue) :
+    Except String TermValue := do
+  if args.all (·.address == 0) then
+    let v ← operation op idx (args.map fun x => ⟨x.width,x.expr⟩)
+    return ⟨0,v.width,v.expr⟩
+  let bad := s!"invalid memory operation {op}"
+  unless idx.isEmpty do throw bad
+  match op,args with
+  | "select",[⟨a,d,m⟩,⟨0,b,i⟩] =>
+    unless a == b do throw bad
+    return ⟨0,d,mkApp m i⟩
+  | "store",[⟨a,d,m⟩,⟨0,b,i⟩,⟨0,w,v⟩] =>
+    unless a == b && d == w do throw bad
+    return ⟨a,d,mkApp5 (mkConst ``storeBits) (mkNatLit a) (mkNatLit d) m i v⟩
+  | "ite",[⟨0,0,c⟩,⟨a,d,m⟩,⟨b,w,n⟩] =>
+    unless a == b && d == w do throw bad
+    return ⟨a,d,mkApp5 (mkConst ``muxBits) (mkNatLit a) (mkNatLit d) c m n⟩
+  | "=",[⟨a,d,m⟩,⟨b,w,n⟩] =>
+    unless a == b && d == w do throw bad
+    return ⟨0,0,mkApp4 (mkConst ``equalMem) (mkNatLit a) (mkNatLit d) m n⟩
+  | _,_ => throw bad
+
 -- State arguments are bound variables in the enclosing generated function.
-partial def translate (env : Symbols) (params : List String) : Node → Except String Value
+partial def translate (env : Symbols) (params : List String) : Node → Except String TermValue
   | .lets .. => throw "unexpected let"
-  | .bits w v => pure ⟨w, mkApp2 (mkConst ``BitVec.ofNat) (mkNatLit w) (mkNatLit v)⟩
-  | .atom "true" => pure ⟨0, mkConst ``Bool.true⟩
-  | .atom "false" => pure ⟨0, mkConst ``Bool.false⟩
+  | .bits w v => pure ⟨0,w, mkApp2 (mkConst ``BitVec.ofNat) (mkNatLit w) (mkNatLit v)⟩
+  | .atom "true" => pure ⟨0,0, mkConst ``Bool.true⟩
+  | .atom "false" => pure ⟨0,0, mkConst ``Bool.false⟩
   | .atom s => throw s!"unknown atom {s}"
   | .app op idx args => do
     if let some f := env[op]? then
@@ -103,7 +145,7 @@ partial def translate (env : Symbols) (params : List String) : Node → Except S
         let i := params.reverse.idxOf p
         unless i < params.length do throw s!"unknown state {p}"
         e := mkApp e (mkBVar i)
-      return ⟨f.width,e⟩
-    operation op idx (← args.toList.mapM (translate env params))
+      return ⟨f.address,f.width,e⟩
+    typedOperation op idx (← args.toList.mapM (translate env params))
 
 end YosysLean
