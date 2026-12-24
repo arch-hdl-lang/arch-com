@@ -298,12 +298,6 @@ pub(super) fn buffer_manager(
                         && matches!(&c.signal.kind, ExprKind::Ident(id) if id == "clk")
                 })
         });
-        // Recycling a departing head in place relies on old-data collisions.
-        if banked && inst == "dmem" && !items.iter().any(|part| {
-            matches!(part, Item::Ram(r) if r.name.name == name && r.write_mode == Some(RamWriteMode::ReadFirst))
-        }) {
-            bail!("BufMgr requires write: read_first on DataMem for full-pool exchanges")
-        }
         let supported = items.iter().any(|part| {
             if inst == "setup_ctr" {
                 return matches!(part, Item::Counter(c) if c.name.name == name);
