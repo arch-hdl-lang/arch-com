@@ -245,7 +245,7 @@ pub(super) fn prepare(p: &PipelineDecl, reset: &str) -> Result<(String, String)>
     };
     let stmts = sequential(mid);
     let prefix = mid.name.name.to_ascii_lowercase();
-    let (tail, launch, summary) = if let [first, _, last] = p.stages.as_slice() {
+    let (tail, launch, summary, provenance) = if let [first, _, last] = p.stages.as_slice() {
         let (a, c) = (sequential(first), sequential(last));
         let ([Stmt::Assign(req)], [Stmt::Assign(out)]) = (a.as_slice(), c.as_slice()) else {
             bail!("expected registered request and writeback")
@@ -269,6 +269,8 @@ pub(super) fn prepare(p: &PipelineDecl, reset: &str) -> Result<(String, String)>
         let request = ident(&req.value)?;
         let input = ident(&sample.value)?;
         let first = first.name.name.to_ascii_lowercase();
+        let aw = input_width(p, request)?.to_string();
+        let dw = input_width(p, input)?.to_string();
         let tail = PIPE
             .replace("@FIRST@", &first)
             .replace("@FINAL@", &last.name.name.to_ascii_lowercase())
@@ -278,18 +280,22 @@ pub(super) fn prepare(p: &PipelineDecl, reset: &str) -> Result<(String, String)>
             .replace("@INPUT@", input)
             .replace("@OUTPUT@", &output)
             .replace("@PINS@", &pins)
-            .replace("@AW@", &input_width(p, request)?.to_string())
-            .replace("@DW@", &input_width(p, input)?.to_string());
+            .replace("@AW@", &aw)
+            .replace("@DW@", &dw);
         (
             tail,
             format!("n_{first}_valid_r s"),
-            "request order, conservation, response payloads",
+            "request order, conservation, end-to-end request and response payload provenance",
+            include_str!("../../../proofs/lean_yosys/Prove/Provenance.lean.in")
+                .replace("@AW@", &aw)
+                .replace("@DW@", &dw),
         )
     } else {
         (
             WORKER.to_owned(),
             "true".into(),
             "iteration conservation, register updates",
+            String::new(),
         )
     };
     let (machine, count) = machine(p, mid, worker, &launch, "false", "false")?;
@@ -299,7 +305,8 @@ pub(super) fn prepare(p: &PipelineDecl, reset: &str) -> Result<(String, String)>
         include_str!("../../../proofs/lean_yosys/Prove/ResponsePath.lean.in")
     };
     let ids = include_str!("../../../proofs/lean_yosys/Prove/WaitIDs.lean.in")
-        .replace("@WAIT_PATH@", path);
+        .replace("@WAIT_PATH@", path)
+        .replace("@PROVENANCE@", &provenance);
     let lean = [HEADER, &machine, &tail]
         .concat()
         .replace("@IDS@", &ids)

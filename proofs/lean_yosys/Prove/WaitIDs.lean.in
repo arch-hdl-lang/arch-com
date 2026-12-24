@@ -39,4 +39,5 @@ theorem exactly_once (r : Run x) (fair : FairRun x) (i : Nat)
 #print axioms ghost_conservation
 #print axioms ghost_order
 #print axioms exactly_once
+@PROVENANCE@
 end Pipe

@@ -86,8 +86,9 @@ occupant from its replacement on a simultaneous transfer and flush.
 - `ghost_erasure` maps IDs back to their source payloads in retirement,
   pending and cancellation lists for the registered payload contracts.
   For workers and request/response designs, it checks completion validity.
-  The existing register and response proofs check data separately because
-  a sampled reply can differ from the request.
+  The [request/response proof](#request-wait-and-writeback) also connects
+  the request and sampled response to that same ID. Standalone workers
+  have no request/reply pair and retain separate register checks.
 - `exactly_once` adds progress under the applicable fairness assumptions
   below. For every accepted ID there is a finite prefix after which its
   retirement count plus cancellation count remains one forever and its
@@ -184,9 +185,56 @@ while waiting. The proof checks that Writeback sees a bubble on those edges.
   accepted prefix dispatches in order, receives one response per request
   and has those responses retired in order.
 
-The examples have no external request port or response ID. The proof
-tracks internal dispatch, sampled data and writeback. The value that
-external memory should return for an address is outside this contract.
+The [payload provenance proof](../proofs/lean_yosys/Prove/Provenance.lean.in)
+uses one ghost ID throughout. The table shows a possible delayed reply
+in `WaitPipe`. Cycle numbers start immediately after the reset edge.
+
+| Cycle | Event | Ghost ID | Payload |
+| --- | --- | --- | --- |
+| 0 | Accept A | 0 | Address A |
+| 1 | Dispatch A and accept B | 0 and 1 | Address A enters service, address B enters Fetch |
+| 2 | Wait | 0 | Fetch holds address B |
+| 3 | Sample A when ready | 0 | Reply R |
+| 4 | Transfer A to writeback | 0 | Reply R |
+| 5 | Retire A | 0 | Output R |
+
+For an acceptance at cycle i, internal dispatch at j and final sample at k,
+the following statements hold without fairness.
+
+- `request_provenance` proves i < j and equality of the dispatched address
+  with the address accepted at i. Dispatch is the first free edge after i.
+- `sample_owner` traces the service ID through every busy cycle from
+  dispatch to completion. The immediate path has j = k. If j < k,
+  `delayed_reply` proves that Fetch now holds ID j and the address
+  accepted at j, even if the addresses are equal.
+- `response_provenance` proves that sampling a given ID at k is equivalent
+  to retiring that ID at k + 2. The output equals the response input
+  sampled at k, even if that input changes on both subsequent edges.
+- `payload_provenance` traces every valid output back to both input
+  payloads and excludes spurious initial outputs. `unique_dispatch`,
+  `unique_sample` and `unique_delivery` rule out duplicates for each ID.
+
+With per-phase fairness, `end_to_end` proves that all three events exist
+exactly once for every accepted ID, with both payload equalities. No
+assumption requires distinct addresses, distinct replies or stable
+response data outside the sample edge.
+
+The examples have no external request port or response ID. Dispatch means
+entry to the wait stage, which can precede an intermediate handshake
+such as `issue_ready`. The proof cannot determine whether external memory
+returned the correct value. `response_contract` makes that dependency
+explicit. If the environment satisfies a relation `spec` between the
+dispatched address and the reply sampled for that service interval, Lean
+proves the same relation between the accepted address and retired data.
+For example, a read-only memory could use `fun addr data => data = rom addr`.
+
+Replay the single-phase, logged, mixed-width and multi-phase cases with
+their RTL mutation checks.
+
+```sh
+cargo test --test prove_cli pipeline_wait_delivery_and_mutations -- --ignored
+cargo test --test prove_cli pipeline_multi_wait_and_mutations -- --ignored
+```
 
 #### Standalone worker
 
