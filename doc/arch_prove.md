@@ -163,6 +163,18 @@ cycle without fairness. This example-specific theorem runs separately from
 the generic CLI. Changing both parents to discard ID 2 modulo 4 preserves
 equivalence but fails the independent check.
 
+**Payload-dependent intent.** [DuplicateCorrect.lean](../tests/prove_equiv/DuplicateCorrect.lean)
+does the same for controllers that cancel consecutive duplicates.
+`Duplicate.policy_correct` proves that a word is canceled exactly when the
+most recent accepted word exists and equals it, for arbitrary payload
+histories, and `Duplicate.gold_correct` and `Duplicate.gate_correct` carry
+that to both kill pins without fairness. Its lemmas describe the extracted
+policy by its decisions only and never name a state component, because
+extraction may order the policy registers differently between designs. When
+both parents treat the reset value of the stored word as an accepted zero,
+equivalence still passes and the check reports the counterexample `w = 0`
+for the first word.
+
 **Optional ARCH reference.** Pass `--policy tests/prove_equiv/PeriodicPolicy.arch`
 to use a separately authored [reference](../tests/prove_equiv/PeriodicPolicy.arch)
 instead of extracting the gold policy. This also supports different handshake
