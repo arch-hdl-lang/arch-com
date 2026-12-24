@@ -14,13 +14,8 @@ abbrev W := BitVec 128
 def count (s : State) (q : Q) : I := «aux_m counts.rf_data» s q
 def raw (s : State) (q : Q) := «aux_m heads.rf_data» s q
 def tl (s : State) (q : Q) := «aux_m tails.rf_data» s q
--- Logical payload memory includes the latest accepted write until it commits.
-def data (s : State) (a : A) :=
-  bif n_store_valid s && a == n_store_addr s then n_store_data s else «aux_m dmem.mem» s a
 def link (s : State) (a : A) := «aux_m nptr.mem» s a
-def reply (s : State) :=
-  bif n_bypass_d1 s then n_bypass_data_d1 s else «n_dmem.rd_port_data_r» s
-
+@payload@
 -- Bypass the synchronous successor until the head file commits.
 def hd (s : State) (q : Q) : A :=
   bif n_dq1_follow s && n_dq1_qn s == q then n_next_ptr_rd_data s else raw s q
@@ -71,13 +66,7 @@ macro "rtl" h:ident : tactic => `(tactic|
    try simp only [YosysLean.storeBits,YosysLean.muxBits] at *
    bv_decide (config := {timeout := 90})))
 
--- Check the physical ports even for unreachable states and invalid replies.
-theorem collision_free (s : State) :
-    «n_dmem.rd_port_en» s → «n_dmem.wr_port_en» s →
-    «n_dmem.rd_port_addr» s ≠ «n_dmem.wr_port_addr» s := by
-  cases s; unfold_pool; bv_decide
-#print axioms collision_free
-
+@collision@
 theorem resetStep (h : s_t s t) (r : n_rst s = true) :
     idle t ∧ n_init_done t = false ∧ n_setup_ctr t = 0 := by
   cases s; cases t; rtl h
@@ -146,8 +135,7 @@ theorem reserveStep (h : s_t s t) (r : n_rst s = false) (d : n_init_done s)
     (reserve s → (4#15).ule (n_free_count_out s) → n_enqueue_ready s) := by
   cases s; cases t; rtl h
 
--- The replacement enters the pending register while the pop samples the
--- old logical word. Source and destination queue numbers can differ.
+-- The pop samples the old logical word. Source and destination queues can differ.
 theorem fullStep (h : s_t s t) (r : n_rst s = false) (d : n_init_done s)
     (b : sane s) (full : n_free_count_out s = 0) :
     n_enqueue_ready s = pop s ∧
@@ -227,6 +215,7 @@ theorem initial (c : idle s) (f : n_free_count_out s = 16384) :
   have z := c.1
   simp only [z,Bool.false_eq_true,false_implies,implies_true]
   cases s; unfold_pool; bv_decide
+@control@
 end Pool
 @sizes@
 namespace Pool

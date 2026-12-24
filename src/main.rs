@@ -393,6 +393,8 @@ enum Command {
     },
     /// Prove FIFO, pipeline or arbiter correctness from generated RTL using Lean.
     Prove(prove::Args),
+    /// Prove sequential equivalence of read-first and bypass BufMgr designs.
+    ProveEquiv(prove::equiv::Args),
     /// Formal verification: emit SMT-LIB2 and invoke a bit-vector SMT solver.
     ///
     /// Bounded model-checks asserts and covers in the selected module by
@@ -2084,6 +2086,7 @@ fn main() -> miette::Result<()> {
             })
         }
         Command::Prove(args) => prove::run(args),
+        Command::ProveEquiv(args) => prove::equiv::run(args),
         Command::Formal {
             files,
             top,

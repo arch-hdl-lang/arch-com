@@ -158,11 +158,19 @@ pub(super) fn prepare(r: &RamDecl, p: &PipelineDecl) -> Result<Memory> {
     })
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Profile {
+    Standard,
+    Gold,
+    Gate,
+}
+
 // This profile checks the flattened, shared pool, including its allocator
 // and link memory. The proof refers to their mapped words by instance name.
 pub(super) fn buffer_manager(
     m: &arch::ast::ModuleDecl,
     items: &[arch::ast::Item],
+    profile: Profile,
 ) -> Result<String> {
     use arch::ast::{ClockEdge, ExprKind, Item, ModuleBodyItem, ResetKind, ResetLevel};
     // write_smt2 models a common logical tick. Check the physical clock
@@ -233,6 +241,11 @@ pub(super) fn buffer_manager(
             bail!("{manager} requires {name} = {value}")
         }
     }
+    if profile == Profile::Gold && !items.iter().any(|i| {
+        matches!(i, Item::Ram(r) if r.name.name == "DataMem" && r.write_mode == Some(RamWriteMode::ReadFirst))
+    }) {
+        bail!("gold BufMgr requires write: read_first on DataMem")
+    }
     let rtl = if banked {
         include_str!("../../proofs/lean_yosys/Prove/BufMgr.lean.in")
     } else {
@@ -241,13 +254,37 @@ pub(super) fn buffer_manager(
     let mut proof = [
         rtl,
         include_str!("../../proofs/lean_yosys/Prove/PoolHistory.lean.in"),
-        if banked {
+        if banked && profile == Profile::Standard {
             include_str!("../../proofs/lean_yosys/Prove/BufMgrRate.lean.in")
         } else {
             ""
         },
     ]
     .concat()
+    .replace(
+        "@payload@",
+        if profile == Profile::Gold {
+            include_str!("../../proofs/lean_yosys/Prove/BufMgrReadFirst.lean.in")
+        } else {
+            include_str!("../../proofs/lean_yosys/Prove/BufMgrBypass.lean.in")
+        },
+    )
+    .replace(
+        "@collision@",
+        if profile == Profile::Gold {
+            ""
+        } else {
+            include_str!("../../proofs/lean_yosys/Prove/BufMgrCollision.lean.in")
+        },
+    )
+    .replace(
+        "@control@",
+        if profile == Profile::Standard {
+            ""
+        } else {
+            include_str!("../../proofs/lean_yosys/Prove/BufMgrControl.lean.in")
+        },
+    )
     .replace(
         "@allocation@",
         include_str!("../../proofs/lean_yosys/Prove/PoolAllocation.lean.in"),

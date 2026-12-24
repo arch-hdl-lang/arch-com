@@ -1,0 +1,2 @@
+def data (s : State) (a : A) := «aux_m dmem.mem» s a
+def reply (s : State) := «n_dmem.rd_port_data_r» s

@@ -14,6 +14,69 @@ By default the proof covers the selected construct in isolation. Use
 The trusted path includes ARCH code generation, Yosys, the SMT import and
 Lean's native bit-vector proof evaluation. Replay prints theorem dependencies.
 
+## Sequential equivalence for BufMgr
+
+Compare two ARCH source directories from the repository root.
+
+```sh
+cargo build --bin arch
+target/debug/arch prove-equiv \
+  --gold tests/prove_equiv/read_first --gate tests/buf_mgr \
+  --top BufMgr --backend lean --out-dir equiv-proof
+cargo test --test prove_equiv_cli -- --include-ignored
+```
+
+The [gold fixture](../tests/prove_equiv/read_first) contains the six ARCH
+sources from `tests/buf_mgr` at `308722cc5` (#1222). The
+[gate design](../tests/buf_mgr) introduced in `f544e6e6c` (#1223) delays
+writes and forwards matching reads. Each directory contributes its immediate
+`.arch` files in sorted order. Both sides are compiled independently with
+the current compiler. Replay needs neither Git history nor generated SV in
+the source directories.
+
+The first profile supports these two implementations of the 256-queue,
+16,384-slot BufMgr with their default parameters and exact ports. It uses
+their internal signal names, memory layout and allocator equations. The
+gold DataMem must declare `write: read_first;`. Lean checks that the gate
+DataMem never reads and writes the same address on one edge. A different
+architecture can require a new profile even when its outputs match.
+
+### Theorem and assumptions
+
+[`Equiv.sequential`](../proofs/lean_yosys/Prove/BufMgrEquiv.lean.in)
+quantifies over two traces satisfying their own imported RTL transition
+relations. Both take a synchronous reset on the first edge and leave reset
+inactive thereafter. Drive identical request valids, queue numbers and
+enqueue data each cycle. Clock edges advance the models in lockstep.
+No fairness, initial SRAM equality or minimum free space is assumed.
+
+On every cycle after the reset edge, **including setup**, the two traces agree on
+`init_done`, `free_count_out`, `enqueue_ready`, `dequeue_ready` and
+`dequeue_resp_valid`. They agree on all 128 bits of `dequeue_data` whenever
+the response is valid. The theorem leaves invalid payloads unconstrained.
+
+1. Each side proves its [control equations](../proofs/lean_yosys/Prove/BufMgrControl.lean.in)
+   from its own Yosys model. Induction relates every queue count, the free
+   count and the prefetch pipeline, establishing equal acceptance each cycle.
+2. The [history proof](../proofs/lean_yosys/Prove/PoolHistory.lean.in)
+   gives each response a per-queue ordinal. Equal accepted histories and
+   occupancy imply equal response ordinals even for repeated payloads.
+3. The gold response's originating enqueue determines the gate response
+   at that same ordinal. The fixed two-cycle response latency aligns both
+   responses in time.
+
+Omit `--out-dir` for temporary files. A fresh output directory retains
+`gold` and `gate` SV, Yosys scripts and SMT models plus `Equiv.lean`.
+To recheck the retained models after the first build, run
+`(cd proofs/lean_yosys && lake env lean -s131072 ../../equiv-proof/Equiv.lean)`.
+The trust boundary is the same as for `arch prove` above.
+
+The regression mutates forwarded data, pending write validity, enqueue
+readiness and the reference free count during setup. Each mutation must
+reach Lean and fail a bit-vector proof. A failed proof may involve an
+unreachable state or an abstract memory read. It does not by itself
+establish a reachable counterexample.
+
 ## Banked BufMgr shared queues
 
 Run from the repository root. Use a fresh output directory or omit

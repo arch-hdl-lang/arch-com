@@ -1,0 +1,5 @@
+-- Logical payload memory includes the latest accepted write until it commits.
+def data (s : State) (a : A) :=
+  bif n_store_valid s && a == n_store_addr s then n_store_data s else «aux_m dmem.mem» s a
+def reply (s : State) :=
+  bif n_bypass_d1 s then n_bypass_data_d1 s else «n_dmem.rd_port_data_r» s

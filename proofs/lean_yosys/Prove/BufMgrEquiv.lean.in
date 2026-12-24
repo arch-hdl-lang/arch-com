@@ -1,0 +1,139 @@
+namespace Equiv
+set_option maxHeartbeats 5000000
+set_option maxRecDepth 16384
+variable {x : Nat → Gold.State} {y : Nat → Gate.State}
+structure Inputs (s : Gold.State) (t : Gate.State) : Prop where
+  ev : Gold.n_enqueue_valid s = Gate.n_enqueue_valid t
+  eqn : Gold.n_enqueue_queue_number s = Gate.n_enqueue_queue_number t
+  word : Gold.n_enqueue_data s = Gate.n_enqueue_data t
+  dv : Gold.n_dequeue_valid s = Gate.n_dequeue_valid t
+  dqn : Gold.n_dequeue_queue_number s = Gate.n_dequeue_queue_number t
+
+def Outputs (s : Gold.State) (t : Gate.State) :=
+  Gold.n_init_done s = Gate.n_init_done t ∧
+  Gold.n_free_count_out s = Gate.n_free_count_out t ∧
+  Gold.n_enqueue_ready s = Gate.n_enqueue_ready t ∧
+  Gold.n_dequeue_ready s = Gate.n_dequeue_ready t ∧
+  Gold.n_dequeue_resp_valid s = Gate.n_dequeue_resp_valid t ∧
+  (Gold.n_dequeue_resp_valid s → Gold.n_dequeue_data s = Gate.n_dequeue_data t)
+
+def Related (s : Gold.State) (t : Gate.State) := ∀ q, Gold.view s q = Gate.view t q
+
+theorem matchReady {s : Gold.State} {t : Gate.State} (a : Gold.n_init_done s)
+    (b : Gate.n_init_done t) (i : Inputs s t) (v : Related s t) :
+    Gold.n_enqueue_ready s = Gate.n_enqueue_ready t ∧
+    Gold.n_dequeue_ready s = Gate.n_dequeue_ready t := by
+  have g := Gold.readyView s a
+  have h := Gate.readyView t b
+  rw [i.dqn, i.dv, v] at g
+  exact Prod.mk.inj (g.trans h.symm)
+
+variable (r : Gold.Run x) (u : Gate.Run y) (same : ∀ j, Inputs (x j) (y j))
+include r u same
+
+theorem lockstep (k : Nat) : Related (Gold.cycle x k) (Gate.cycle y k) := by
+  induction k with
+  | zero =>
+    obtain ⟨c,_,_,f,_⟩ := Gold.startup r 16384 (by decide)
+    obtain ⟨d,_,_,g,_⟩ := Gate.startup u 16384 (by decide)
+    obtain ⟨a,b⟩ := f rfl
+    obtain ⟨e,h⟩ := g rfl
+    intro q
+    change Gold.view (Gold.boot x 16384) q = Gate.view (Gate.boot y 16384) q
+    simp only [Gold.view,Gate.view,c.2 q (.inr a.done),d.2 q (.inr e.done),b,h,
+      c.1.2.2.2.2.1,d.1.2.2.2.2.1,c.1.2.2.2.2.2,d.1.2.2.2.2.2]
+  | succ k ih =>
+    have a := Gold.edge r k
+    have b := Gate.edge u k
+    have i : Inputs (Gold.cycle x k) (Gate.cycle y k) := same _
+    obtain ⟨en,de⟩ := matchReady a.active.done b.active.done i ih
+    intro q
+    rw [Gold.nextView a.step a.off a.active.done q,Gate.nextView b.step b.off b.active.done q]
+    simp only [ih q,Gold.get,Gold.put,Gold.pop,Gold.push,i.ev,i.eqn,i.dv,i.dqn,en,de]
+    rfl
+
+theorem active (k : Nat) :
+    Gold.n_enqueue_ready (Gold.cycle x k) = Gate.n_enqueue_ready (Gate.cycle y k) ∧
+    Gold.n_dequeue_ready (Gold.cycle x k) = Gate.n_dequeue_ready (Gate.cycle y k) :=
+  matchReady (Gold.edge r k).active.done (Gate.edge u k).active.done (same _)
+    (lockstep r u same k)
+
+theorem puts (k : Nat) (q : Gold.Q) :
+    Gold.put (Gold.cycle x k) q = Gate.put (Gate.cycle y k) q := by
+  have i : Inputs (Gold.cycle x k) (Gate.cycle y k) := same _
+  simp only [Gold.put,Gate.put,Gold.push,Gate.push,i.ev,i.eqn,(active r u same k).1]
+
+-- Equal accepted histories and occupancies imply equal response ordinals.
+-- Match the gold response's origin to that ordinal on the gate side.
+theorem responses (k : Nat) :
+    Gold.n_dequeue_resp_valid (Gold.cycle x k) = Gate.n_dequeue_resp_valid (Gate.cycle y k) ∧
+    (Gold.n_dequeue_resp_valid (Gold.cycle x k) →
+      Gold.n_dequeue_data (Gold.cycle x k) = Gate.n_dequeue_data (Gate.cycle y k)) := by
+  match k with
+  | 0 => simp [(Gold.noEarlyResponse r).1,(Gate.noEarlyResponse u).1]
+  | 1 => simp [(Gold.noEarlyResponse r).2,(Gate.noEarlyResponse u).2]
+  | j+2 =>
+    have i : Inputs (Gold.cycle x j) (Gate.cycle y j) := same _
+    have v : Gold.n_dequeue_resp_valid (Gold.cycle x (j+2)) =
+        Gate.n_dequeue_resp_valid (Gate.cycle y (j+2)) := by
+      rw [(Gold.response r j).1,(Gate.response u j).1]
+      simp only [Gold.pop,Gate.pop,i.dv,(active r u same j).2]
+    refine ⟨v,?_⟩
+    intro valid
+    let q := Gate.n_dequeue_queue_number (Gate.cycle y j)
+    have out : Gold.delivered x q j ≠ [] := by
+      simp [Gold.delivered,Gold.event,valid,i.dqn,q]
+    have out' : Gate.delivered y q j ≠ [] := by
+      simp [Gate.delivered,Gate.event,← v,valid,q]
+    have acc : Gold.accepted x q = Gate.accepted y q := by
+      funext n
+      have h : Inputs (Gold.cycle x n) (Gate.cycle y n) := same _
+      simp only [Gold.accepted,Gate.accepted,puts r u same,h.word]
+      rfl
+    have ranks (n) : Gold.rank (Gold.accepted x q) n = Gate.rank (Gate.accepted y q) n := by
+      rw [acc]; rfl
+    have sz : Gold.size (Gold.cycle x j) q = Gate.size (Gate.cycle y j) q :=
+      congrArg BitVec.toNat (congrArg Prod.fst (lockstep r u same j q))
+    have a := Gold.occupancy r q j
+    rw [ranks,Gate.occupancy u q j,sz] at a
+    obtain ⟨n,_,put,id,word⟩ := Gold.origin r q j out
+    rw [puts r u same] at put
+    rw [ranks] at id
+    have index : Gate.rank (Gate.delivered y q) j = Gate.rank (Gate.accepted y q) n :=
+      (Nat.add_right_cancel a).trans id.symm
+    have data := (Gate.payload u q put (j := j) ⟨index,out'⟩).2.2.2
+    exact word.trans ((same (n+16385)).word.trans data.symm)
+
+omit same in
+theorem setupStock (k : Nat) (lt : k < 16384) :
+    Gold.n_free_count_out (Gold.boot x k) = Gate.n_free_count_out (Gate.boot y k) := by
+  induction k with
+  | zero => exact (Gold.resetStock (r.step 0) r.reset).trans (Gate.resetStock (u.step 0) u.reset).symm
+  | succ k ih =>
+    obtain ⟨_,a,b,_⟩ := Gold.startup r k (by omega)
+    obtain ⟨_,c,d,_⟩ := Gate.startup u k (by omega)
+    have ne : BitVec.ofNat 14 k ≠ 16383 := by
+      intro h
+      have := congrArg BitVec.toNat h
+      simp at this
+      omega
+    exact (Gold.bootStock (r.step (k+1)) (r.active k) (b (by omega)) (fun eq => ne (a.symm.trans eq))).trans
+      ((ih (by omega)).trans
+        (Gate.bootStock (u.step (k+1)) (u.active k) (d (by omega)) (fun eq => ne (c.symm.trans eq))).symm)
+
+-- All observations after the synchronous reset edge, including setup.
+theorem sequential (k : Nat) : Outputs (x (k+1)) (y (k+1)) := by
+  by_cases lt : k < 16384
+  · obtain ⟨e,d,v⟩ := Gold.quiet r k lt
+    obtain ⟨f,h,w⟩ := Gate.quiet u k lt
+    exact ⟨((Gold.startup r k (by omega)).2.2.1 lt).trans
+      ((Gate.startup u k (by omega)).2.2.1 lt).symm,setupStock r u k lt,
+      e.trans f.symm,d.trans h.symm,v.trans w.symm,fun g => by simp [v] at g⟩
+  · obtain ⟨j,h⟩ : ∃ j, k+1 = j+16385 := ⟨k-16384,by omega⟩
+    rw [h]
+    obtain ⟨e,d⟩ := active r u same j
+    exact ⟨(Gold.edge r j).active.done.trans (Gate.edge u j).active.done.symm,
+      congrArg (fun v => v.2.1) (lockstep r u same j 0),e,d,responses r u same j⟩
+
+#print axioms sequential
+end Equiv

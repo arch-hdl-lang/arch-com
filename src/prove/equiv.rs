@@ -1,0 +1,129 @@
+//! Relate two independent transition systems through accepted transaction histories.
+use super::{
+    check_lean, export_banked, literal, output, ram, run_check_multi, Codegen, MultiSource,
+};
+use arch::ast::{Direction, Item, ModuleDecl, TypeExpr};
+use miette::{bail, IntoDiagnostic, Result, WrapErr};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
+
+#[derive(clap::Args)]
+pub struct Args {
+    /// Directory of ARCH sources for the original read-first implementation.
+    #[arg(long)]
+    gold: PathBuf,
+    /// Directory of ARCH sources for the pending-write implementation.
+    #[arg(long)]
+    gate: PathBuf,
+    /// Supported top-level module.
+    #[arg(long, default_value="BufMgr", value_parser=["BufMgr"])]
+    top: String,
+    /// Sequential equivalence backend.
+    #[arg(long, default_value="lean", value_parser=["lean"])]
+    backend: String,
+    /// YosysLean Lake project.
+    #[arg(long, default_value = "proofs/lean_yosys")]
+    lean_project: PathBuf,
+    /// Keep both generated models and the combined proof in a new directory.
+    #[arg(long)]
+    out_dir: Option<PathBuf>,
+}
+
+// Reject additional ports rather than silently leaving an observable unchecked.
+fn interface(m: &ModuleDecl) -> Result<()> {
+    use Direction::{In, Out};
+    let ports = [
+        ("clk", In, 0),
+        ("rst", In, 0),
+        ("enqueue_valid", In, 1),
+        ("enqueue_queue_number", In, 8),
+        ("enqueue_data", In, 128),
+        ("dequeue_valid", In, 1),
+        ("dequeue_queue_number", In, 8),
+        ("enqueue_ready", Out, 1),
+        ("dequeue_ready", Out, 1),
+        ("dequeue_resp_valid", Out, 1),
+        ("dequeue_data", Out, 128),
+        ("free_count_out", Out, 15),
+        ("init_done", Out, 1),
+    ];
+    if m.ports.len() != ports.len()
+        || !ports.iter().all(|&(name, dir, width)| {
+            m.ports.iter().any(|p| {
+                p.name.name == name
+                    && p.direction == dir
+                    && match &p.ty {
+                        TypeExpr::Bool => width == 1,
+                        TypeExpr::UInt(w) => width > 1 && literal(w) == Some(width),
+                        TypeExpr::Clock(_) => name == "clk",
+                        TypeExpr::Reset(..) => name == "rst",
+                        _ => false,
+                    }
+            })
+        })
+    {
+        bail!("expected the exact BufMgr port interface")
+    }
+    Ok(())
+}
+
+fn compile(dir: &Path, profile: ram::Profile) -> Result<(String, String)> {
+    let mut files = fs::read_dir(dir)
+        .into_diagnostic()?
+        .map(|e| e.map(|entry| entry.path()))
+        .collect::<std::io::Result<Vec<_>>>()
+        .into_diagnostic()?;
+    files.retain(|f| f.extension().is_some_and(|ext| ext == "arch"));
+    files.sort();
+    let ms = MultiSource::from_files(&files)?;
+    let (ast, symbols, overloads) = run_check_multi(&ms)?;
+    let Some(m) = ast.items.iter().find_map(|item| match item {
+        Item::Module(m) if m.name.name == "BufMgr" => Some(m),
+        _ => None,
+    }) else {
+        bail!("missing BufMgr in {}", dir.display())
+    };
+    interface(m)?;
+    let proof = ram::buffer_manager(m, &ast.items, profile)?;
+    let sv = Codegen::new(&symbols, &ast, overloads)
+        .with_suppress_auto_sva(true)
+        .generate_items(&ast.items);
+    Ok((sv, proof))
+}
+
+pub fn run(args: Args) -> Result<()> {
+    let gold = compile(&args.gold, ram::Profile::Gold).wrap_err("invalid gold design")?;
+    let gate = compile(&args.gate, ram::Profile::Gate).wrap_err("invalid gate design")?;
+    let (_temp, dir) = output(&args.lean_project, args.out_dir)?;
+    let mut lean = String::new();
+    for (name, stem, (sv, body)) in [("Gold", "gold", gold), ("Gate", "gate", gate)] {
+        export_banked(&dir, stem, &sv)?;
+        // One Lean file, independent namespaces and tactic syntax for each import.
+        let (header, pool) = body
+            .split_once("namespace Pool")
+            .ok_or_else(|| miette::miette!("missing pool template"))?;
+        if lean.is_empty() {
+            lean.push_str(header);
+        }
+        lean.push_str(&format!("namespace {name}"));
+        lean.push_str(
+            &pool
+                .replace("Pool", name)
+                .replace("buf.smt2", &format!("{stem}.smt2"))
+                .replace("unfold_pool", &format!("unfold_{stem}"))
+                .replace("rtl h", &format!("rtl_{stem} h"))
+                .replace("macro \"rtl\"", &format!("macro \"rtl_{stem}\"")),
+        );
+        lean.push('\n');
+    }
+    lean.push_str(include_str!(
+        "../../proofs/lean_yosys/Prove/BufMgrEquiv.lean.in"
+    ));
+    let path = dir.join("Equiv.lean");
+    fs::write(&path, lean).into_diagnostic()?;
+    check_lean(&args.lean_project, &path, true, false)?;
+    println!("PROVED sequential equivalence of BufMgr via Lean after reset: init_done, free_count_out, both ready signals, response valid and valid payloads on every cycle (no fairness assumption)");
+    Ok(())
+}

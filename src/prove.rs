@@ -1,5 +1,6 @@
 //! Specialize FIFO, pipeline and arbiter proofs against this compiler's fresh RTL.
 mod arbiter;
+pub mod equiv;
 mod pipeline;
 mod ram;
 
@@ -263,7 +264,7 @@ pub fn run(args: Args) -> Result<()> {
     let mut codegen = Codegen::new(&symbols, &ast, overloads).with_suppress_auto_sva(true);
     let (stem, proof_name, sv, lean, dual, summary) = match item {
         Item::Module(m) if pool => {
-            let proof = ram::buffer_manager(m, &ast.items)?;
+            let proof = ram::buffer_manager(m, &ast.items, ram::Profile::Standard)?;
             let summary = "via Lean: shared slot ownership, per-queue conservation, FIFO order, \
                 payload integrity and exactly-once delivery under fair dequeue requests";
             (
@@ -356,20 +357,7 @@ pub fn run(args: Args) -> Result<()> {
         _ => unreachable!(),
     };
     let project = &args.lean_project;
-    if !project.join("YosysLean.lean").is_file() {
-        bail!("YosysLean project not found, pass --lean-project <arch-com>/proofs/lean_yosys");
-    }
-    let temp;
-    let dir = if let Some(path) = args.out_dir {
-        fs::create_dir(&path)
-            .into_diagnostic()
-            .wrap_err("expected a new output directory")?;
-        path
-    } else {
-        temp = tempfile::tempdir().into_diagnostic()?;
-        temp.path().to_owned()
-    };
-    let dir = dir.canonicalize().into_diagnostic()?;
+    let (_temp, dir) = output(project, args.out_dir)?;
     let specialize = args.width.map_or_else(String::new, |w| {
         format!("chparam -set DATA_WIDTH {w} {name}\n")
     });
@@ -382,32 +370,28 @@ pub fn run(args: Args) -> Result<()> {
     // Keep proof signals observable even if faulty RTL bypasses a stage.
     let keep = if dual {
         "setattr -set keep 1 w:*_gray_s1\n"
-    } else if banked {
-        "hierarchy -check -top BufMgr\nsetattr -set keep 1 w:*\n"
-    } else if pool {
+    } else if pool && !banked {
         "hierarchy -check -top BufMgrSm\nsetattr -set keep 1 w:*\n"
     } else if stem == "pipeline" {
         "setattr -set keep 1 w:*\n"
     } else {
         ""
     };
-    // Keep the seven large memories as SMT arrays, including the three metadata files.
-    let mapping = if banked { "" } else { "memory_map" };
-    let script = format!(
-        "read_verilog -sv {stem}.sv
-{specialize}{keep}prep -flatten -top {name}
-check -assert
-{mapping}
-{lower}
-write_smt2 -wires {stem}.smt2
-"
-    );
+
     let proof = dir.join(proof_name);
-    fs::write(dir.join(format!("{stem}.sv")), sv).into_diagnostic()?;
-    let ys = format!("{stem}.ys");
-    fs::write(dir.join(&ys), script).into_diagnostic()?;
     let mut lean = lean;
-    execute(&dir, "yosys", &["-qs", &ys])?;
+    if banked {
+        export_banked(&dir, stem, &sv)?;
+    } else {
+        export_model(
+            &dir,
+            stem,
+            &sv,
+            &format!(
+                "{specialize}{keep}prep -flatten -top {name}\ncheck -assert\nmemory_map\n{lower}"
+            ),
+        )?;
+    }
     if let Some((declaration, ram)) = memory {
         fs::write(
             dir.join("ram.sv"),
@@ -451,10 +435,48 @@ write_smt2 -wires ram.smt2
         )?);
     }
     fs::write(&proof, lean).into_diagnostic()?;
+    check_lean(project, &proof, stem == "fifo" || pool, stem == "pipeline")?;
+    let scope = if let Some(d) = design {
+        format!(
+            ", verified ARCH module {} wiring and external read results",
+            d.name
+        )
+    } else if args.ram.is_some() && !pool {
+        ", verified RamTop wiring and external read results".to_owned()
+    } else {
+        String::new()
+    };
+    println!("PROVED {name} {summary}{scope}");
+    Ok(())
+}
+
+fn output(
+    project: &Path,
+    out_dir: Option<PathBuf>,
+) -> Result<(Option<tempfile::TempDir>, PathBuf)> {
+    if !project.join("YosysLean.lean").is_file() {
+        bail!("YosysLean project not found, pass --lean-project <arch-com>/proofs/lean_yosys");
+    }
+    let mut temp = None;
+    let dir = if let Some(path) = out_dir {
+        fs::create_dir(&path)
+            .into_diagnostic()
+            .wrap_err("expected a new output directory")?;
+        path
+    } else {
+        temp.insert(tempfile::tempdir().into_diagnostic()?)
+            .path()
+            .to_owned()
+    };
+    let dir = dir.canonicalize().into_diagnostic()?;
+    Ok((temp, dir))
+}
+
+fn check_lean(project: &Path, proof: &Path, fifo: bool, pipeline: bool) -> Result<()> {
     let mut build = vec!["build", "YosysLean"];
-    if stem == "fifo" || pool {
+    if fifo {
         build.push("YosysLean.Fifo");
-    } else if stem == "pipeline" {
+    } else if pipeline {
         build.push("YosysLean.Ghost");
     }
     execute(project, "lake", &build)?;
@@ -470,16 +492,36 @@ write_smt2 -wires ram.smt2
                 .ok_or_else(|| miette::miette!("expected UTF-8 proof path"))?,
         ],
     )?;
-    let scope = if let Some(d) = design {
-        format!(
-            ", verified ARCH module {} wiring and external read results",
-            d.name
-        )
-    } else if args.ram.is_some() && !pool {
-        ", verified RamTop wiring and external read results".to_owned()
-    } else {
-        String::new()
-    };
-    println!("PROVED {name} {summary}{scope}");
     Ok(())
+}
+
+fn export_model(dir: &Path, stem: &str, sv: &str, commands: &str) -> Result<()> {
+    let script = format!(
+        "read_verilog -sv {stem}.sv
+{commands}
+write_smt2 -wires {stem}.smt2
+"
+    );
+    fs::write(dir.join(format!("{stem}.sv")), sv).into_diagnostic()?;
+    let ys = format!("{stem}.ys");
+    fs::write(dir.join(&ys), script).into_diagnostic()?;
+    execute(dir, "yosys", &["-qs", &ys])?;
+    Ok(())
+}
+
+// Keep the seven large memories as SMT arrays, including the three metadata files.
+// Use the same clock lowering and observable wires for both proof commands.
+fn export_banked(dir: &Path, stem: &str, sv: &str) -> Result<()> {
+    export_model(
+        dir,
+        stem,
+        sv,
+        "hierarchy -check -top BufMgr
+setattr -set keep 1 w:*
+prep -flatten -top BufMgr
+check -assert
+async2sync
+opt
+dffunmap",
+    )
 }
