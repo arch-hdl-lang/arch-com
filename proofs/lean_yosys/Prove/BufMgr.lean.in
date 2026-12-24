@@ -31,7 +31,8 @@ def pop (s : State) := n_dequeue_valid s && n_dequeue_ready s
 def put (s : State) (q : Q) := push s && n_enqueue_queue_number s == q
 def get (s : State) (q : Q) := pop s && n_dequeue_queue_number s == q
 def left (s : State) (q : Q) := count s q - bit (get s q)
-def avail (s : State) := n_free_count_out s - bit (push s)
+def bypass (s : State) := n_fl_buf_count s == 0
+@allocation@
 def idle (s : State) := n_dq1_follow s = false ∧
   n_dq1_valid s = false ∧ n_dequeue_resp_valid s = false ∧ n_free_rd_ptr s = 0 ∧
   n_fl_buf_count s = 0 ∧ n_fl_pipe_d1 s = false ∧ n_fl_pipe_d2 s = false
@@ -87,11 +88,11 @@ theorem bufferStep (h : s_t s t) (r : n_rst s = false) (d : n_init_done s)
     (b : sane s) (bd : (n_free_count_out s).ule 16384)
     (i : BitVec 3) (lt : i.ult (n_pending t)) :
     (i.setWidth 15).ult (avail s) ∧
-    (i + (bif push s then 1 else 0)).setWidth 15 = i.setWidth 15 + bit (push s) ∧
-    (((i + (bif push s then 1 else 0)).ult (n_pending s) ∧
-       cached t i = cached s (i + (bif push s then 1 else 0))) ∨
+    (i + (bif draw s then 1 else 0)).setWidth 15 = i.setWidth 15 + bit (draw s) ∧
+    (((i + (bif draw s then 1 else 0)).ult (n_pending s) ∧
+       cached t i = cached s (i + (bif draw s then 1 else 0))) ∨
       (cached t i = incoming t ∧ n_fetch s ∧
-       n_rd s = n_free_rd_ptr s + (i.setWidth 15 + bit (push s)).setWidth 14)) := by
+       n_rd s = n_free_rd_ptr s + (i.setWidth 15 + bit (draw s)).setWidth 14)) := by
   cases s; cases t; rtl h
 
 theorem fetchStep (h : s_t s t) (r : n_rst s = false) (f : n_fetch s) :
@@ -104,12 +105,12 @@ def clean (s : State) (q : Q) :=
 theorem controlStep (h : s_t s t) (r : n_rst s = false) (d : n_init_done s)
     (b : sane s) (bd : (n_free_count_out s).ule 16384) (q : Q) (cap : (count s q).ule 16384) :
     (n_init_done t = true ∧ sane t ∧ clean t q) ∧
-    (push s → n_free_count_out s ≠ 0) ∧
+    (draw s → n_free_count_out s ≠ 0) ∧
     n_dequeue_ready s = (count s (n_dequeue_queue_number s) != 0) ∧
-    count t q = left s q + bit (put s q) ∧ n_free_count_out t = avail s + bit (pop s) ∧
-    (get s q → count s q ≠ 0) ∧ (put s q → n_free_count_out s ≠ 0) ∧
+    count t q = left s q + bit (put s q) ∧ n_free_count_out t = avail s + bit (giveBack s) ∧
+    (get s q → count s q ≠ 0) ∧ (pop s → n_enqueue_ready s) ∧
     n_dq1_valid t = pop s ∧ n_dequeue_resp_valid t = n_dq1_valid s ∧ n_dequeue_data t = reply s ∧
-    (push s → (0#3).ult (n_pending s) ∧ cached s 0 = n_fl_buf0 s) := by
+    (draw s → (0#3).ult (n_pending s) ∧ cached s 0 = n_fl_buf0 s) := by
   have eq : q = n_enqueue_queue_number s → count s q = count s (n_enqueue_queue_number s) := congrArg (count s)
   have dq : q = n_dequeue_queue_number s → count s q = count s (n_dequeue_queue_number s) := congrArg (count s)
   cases s; cases t; rtl h
@@ -134,12 +135,22 @@ theorem reserveStep (h : s_t s t) (r : n_rst s = false) (d : n_init_done s)
     (reserve s → (4#15).ule (n_free_count_out s) → n_enqueue_ready s) := by
   cases s; cases t; rtl h
 
+-- Read-before-write on the payload SRAM is essential. No equality between
+-- the enqueue and dequeue queue numbers is assumed on this path.
+theorem fullStep (h : s_t s t) (r : n_rst s = false) (d : n_init_done s)
+    (b : sane s) (full : n_free_count_out s = 0) :
+    n_enqueue_ready s = pop s ∧
+    (n_enqueue_valid s → pop s →
+      push s ∧ n_free_count_out t = 0 ∧ n_allocated s = n_head s ∧
+      reply t = data s (n_head s) ∧ data t (n_head s) = n_enqueue_data s) := by
+  cases s; cases t; rtl h
+
 def paired (s : State) (q : Q) :=
   n_enqueue_valid s ∧ n_dequeue_valid s ∧
   n_enqueue_queue_number s = q ∧ n_dequeue_queue_number s = q
 
 theorem pairStep (h : s_t s t) (r : n_rst s = false) (d : n_init_done s)
-    (q : Q) (p : paired s q) (en : n_enqueue_ready s) (nz : count s q ≠ 0) :
+    (q : Q) (p : paired s q) (nz : count s q ≠ 0) :
     put s q ∧ get s q ∧ count t q = count s q ∧ n_free_count_out t = n_free_count_out s := by
   have dq : q = n_dequeue_queue_number s → count s q = count s (n_dequeue_queue_number s) :=
     congrArg (count s)
@@ -159,22 +170,22 @@ theorem refill (h : s_t s t) (r : n_rst s = false) (d : n_init_done s)
 -- proves every queue empty there, so no recycle write can occur.
 theorem ptrStep (h : s_t s t) (r : n_rst s = false) (d : n_init_done s)
     (b : sane s) (bd : (n_free_count_out s).ule 16384) (full : n_free_count_out s = 16384 → count s (n_dequeue_queue_number s) = 0) (i : I) :
-    n_free_rd_ptr t + i.setWidth 14 = n_free_rd_ptr s + (i + bit (push s)).setWidth 14 ∧
+    n_free_rd_ptr t + i.setWidth 14 = n_free_rd_ptr s + (i + bit (draw s)).setWidth 14 ∧
     (i.ult (avail s) → n_recycling s → n_free_rd_ptr t + i.setWidth 14 ≠ n_wr s) ∧
-    (pop s → n_recycling s ∧ n_free_rd_ptr t + (avail s).setWidth 14 = n_wr s ∧
+    (giveBack s → n_recycling s ∧ n_free_rd_ptr t + (avail s).setWidth 14 = n_wr s ∧
       n_recycled s = hd s (n_dequeue_queue_number s)) := by
   cases s; cases t; rtl h
 
 theorem storageStep (h : s_t s t) (r : n_rst s = false) (d : n_init_done s)
     (a : A) (q : Q) (c : clean s q) (cap : (count s q).ule 16384)
-    (alloc : push s → n_fl_buf0 s = free s 0) :
-    data t a = (bif push s && a == free s 0 then n_enqueue_data s else data s a) ∧
+    (alloc : draw s → n_fl_buf0 s = free s 0) :
+    data t a = (bif push s && a == chosen s then n_enqueue_data s else data s a) ∧
     link t a = (bif push s && left s (n_enqueue_queue_number s) != 0 &&
-      a == tl s (n_enqueue_queue_number s) then free s 0 else link s a) ∧
+      a == tl s (n_enqueue_queue_number s) then chosen s else link s a) ∧
     (get s q → reply t = data s (hd s q)) ∧
     (left s q ≠ 0 → hd t q = (bif get s q then link s (hd s q) else hd s q)) ∧
-    (left s q = 0 → put s q → hd t q = free s 0) ∧
-    tl t q = (bif put s q then free s 0 else tl s q) := by
+    (left s q = 0 → put s q → hd t q = chosen s) ∧
+    tl t q = (bif put s q then chosen s else tl s q) := by
   have eq : q = n_enqueue_queue_number s → count s q = count s (n_enqueue_queue_number s) :=
     congrArg (count s)
   have dq : q = n_dequeue_queue_number s → count s q = count s (n_dequeue_queue_number s) :=
@@ -268,8 +279,8 @@ theorem live.limit (v : live s) (q : Q) :
   · intro e; apply BitVec.eq_of_toNat_eq; rw [e] at b; simp at b ⊢; omega
 
 theorem keptFree (h : s_t s t) (r : n_rst s = false) (v : live s) (i : I) :
-    (i.ult (avail s) → free t i = free s (i + bit (push s))) ∧
-    (pop s → free t (avail s) = hd s (n_dequeue_queue_number s)) := by
+    (i.ult (avail s) → free t i = free s (i + bit (draw s))) ∧
+    (giveBack s → free t (avail s) = hd s (n_dequeue_queue_number s)) := by
   obtain ⟨_,bd,full⟩ := v.limit (n_dequeue_queue_number s)
   obtain ⟨addr,ne,last⟩ := ptrStep h r v.done v.bounds bd full i
   unfold free
@@ -306,31 +317,34 @@ theorem balanceStep (h : s_t s t) (r : n_rst s = false) (v : live s) :
   rw [funext (fun q => (point q).1),addMass,show mass (fun q => num (get s q)) 256 =
     num (pop s) from (hitMass (pop s) (n_dequeue_queue_number s) 256 (by decide)).trans
       (ite_eq_left (n_dequeue_queue_number s).isLt)] at tot
-  obtain ⟨a,b⟩ := lengths _ _ (pop s) (v.limit 0).2.1 nz
+  obtain ⟨a,b⟩ := lengths _ _ (giveBack s) (v.limit 0).2.1 nz
+  have delta : num (draw s) + num (pop s) = num (giveBack s) + num (push s) := by
+    unfold draw giveBack reuse
+    cases push s <;> cases pop s <;> cases bypass s <;> rfl
   unfold avail; omega
 
 theorem controls (h : s_t s t) (r : n_rst s = false) (v : live s) (q : Q) :
     live t ∧ (count s q).ule 16384 ∧ (n_free_count_out s).ule 16384 ∧
-    (push s → n_free_count_out s ≠ 0) ∧
+    (draw s → n_free_count_out s ≠ 0) ∧
     n_dequeue_ready s = (count s (n_dequeue_queue_number s) != 0) ∧
-    count t q = left s q + bit (put s q) ∧ n_free_count_out t = avail s + bit (pop s) ∧
-    (get s q → count s q ≠ 0) ∧ (put s q → n_free_count_out s ≠ 0) ∧
+    count t q = left s q + bit (put s q) ∧ n_free_count_out t = avail s + bit (giveBack s) ∧
+    (get s q → count s q ≠ 0) ∧ (pop s → n_enqueue_ready s) ∧
     n_dq1_valid t = pop s ∧ n_dequeue_resp_valid t = n_dq1_valid s ∧ n_dequeue_data t = reply s ∧
-    (push s → (0#3).ult (n_pending s) ∧ cached s 0 = n_fl_buf0 s) := by
+    (draw s → (0#3).ult (n_pending s) ∧ cached s 0 = n_fl_buf0 s) := by
   have ctrl := fun u => controlStep h r v.done v.bounds (v.limit u).2.1 u (v.limit u).1
   exact ⟨⟨(ctrl q).1.1,(ctrl q).1.2.1,fun u => (ctrl u).1.2.2,
     cacheStep h r v,balanceStep h r v⟩,(v.limit q).1,(v.limit q).2.1,(ctrl q).2⟩
 
 theorem memory (h : s_t s t) (r : n_rst s = false) (v : live s) (i : I) (a : A) (q : Q) :
-    (i.ult (avail s) → free t i = free s (i + bit (push s))) ∧
-    (pop s → free t (avail s) = hd s (n_dequeue_queue_number s)) ∧
-    data t a = (bif push s && a == free s 0 then n_enqueue_data s else data s a) ∧
+    (i.ult (avail s) → free t i = free s (i + bit (draw s))) ∧
+    (giveBack s → free t (avail s) = hd s (n_dequeue_queue_number s)) ∧
+    data t a = (bif push s && a == chosen s then n_enqueue_data s else data s a) ∧
     link t a = (bif push s && left s (n_enqueue_queue_number s) != 0 &&
-      a == tl s (n_enqueue_queue_number s) then free s 0 else link s a) ∧
+      a == tl s (n_enqueue_queue_number s) then chosen s else link s a) ∧
     (get s q → reply t = data s (hd s q)) ∧
     (left s q ≠ 0 → hd t q = (bif get s q then link s (hd s q) else hd s q)) ∧
-    (left s q = 0 → put s q → hd t q = free s 0) ∧
-    tl t q = (bif put s q then free s 0 else tl s q) := by
+    (left s q = 0 → put s q → hd t q = chosen s) ∧
+    tl t q = (bif put s q then chosen s else tl s q) := by
   obtain ⟨a1,a2⟩ := keptFree h r v i
   refine ⟨a1,a2,storageStep h r v.done a q (v.headOK q) (v.limit q).1 ?_⟩
   intro p

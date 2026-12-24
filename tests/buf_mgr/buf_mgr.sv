@@ -110,11 +110,15 @@ module BufMgr #(
 
   logic same_queue;
   logic can_pop;
-  logic can_push;
   logic pop;
+  logic can_push;
   logic push;
   logic first;
   logic [13:0] head;
+  logic reuse;
+  logic [13:0] allocated;
+  logic draw;
+  logic release_slot;
   logic [7:0] setup_queue;
   logic [14:0] eq_after;
   logic [2:0] pending;
@@ -153,21 +157,25 @@ module BufMgr #(
   logic [13:0] tail;
   assign same_queue = enqueue_queue_number == dequeue_queue_number;
   assign can_pop = setup_done && dq_count != 0;
-  assign can_push = setup_done && fl_buf_count != 0;
   assign pop = can_pop && dequeue_valid;
+  assign can_push = setup_done && (fl_buf_count != 0 || pop);
   assign push = can_push && enqueue_valid;
   assign first = eq_count == 0 || same_queue && pop && eq_count == 1;
   assign head = dq1_follow && dq1_qn == dequeue_queue_number ? next_ptr_rd_data : saved_head;
+  assign reuse = push && pop && fl_buf_count == 0;
+  assign allocated = reuse ? head : fl_buf0;
+  assign draw = push && !reuse;
+  assign release_slot = pop && !reuse;
   assign setup_queue = 8'(setup_ctr_val);
   assign eq_after = ($bits(eq_count) > 15 ? $bits(eq_count) : 15)'(eq_count + 15'd1);
   assign pending = 3'((3'(fl_buf_count + 3'($unsigned(fl_pipe_d1)))) + 3'($unsigned(fl_pipe_d2)));
   assign fetch = setup_done && pending < 4 && 15'($unsigned(pending)) < free_count;
   assign rd = 14'(free_rd_ptr + 14'($unsigned(pending)));
   assign wr = setup_done ? 14'(free_rd_ptr + 14'(free_count)) : setup_ctr_val;
-  assign recycling = pop || !setup_done;
+  assign recycling = release_slot || !setup_done;
   assign recycled = setup_done ? head : setup_ctr_val;
   assign arriving = bank_d2 ? fbank1_rd_data : fbank0_rd_data;
-  assign after_pop = 3'(fl_buf_count - 3'($unsigned(push)));
+  assign after_pop = 3'(fl_buf_count - 3'($unsigned(draw)));
   SetupCounter setup_ctr (
     .clk(clk),
     .rst(rst),
@@ -185,7 +193,7 @@ module BufMgr #(
     .write0_data(next_ptr_rd_data),
     .write1_en(push && first),
     .write1_addr(enqueue_queue_number),
-    .write1_data(fl_buf0)
+    .write1_data(allocated)
   );
   QueueTails tails (
     .clk(clk),
@@ -193,7 +201,7 @@ module BufMgr #(
     .read_data(tail),
     .write_en(push),
     .write_addr(enqueue_queue_number),
-    .write_data(fl_buf0)
+    .write_data(allocated)
   );
   QueueCounts counts (
     .clk(clk),
@@ -211,7 +219,7 @@ module BufMgr #(
   DataMem dmem (
     .clk(clk),
     .wr_port_en(push),
-    .wr_port_addr(fl_buf0),
+    .wr_port_addr(allocated),
     .wr_port_data(enqueue_data),
     .rd_port_en(pop),
     .rd_port_addr(head),
@@ -221,7 +229,7 @@ module BufMgr #(
     .clk(clk),
     .wr_port_en(push && !first),
     .wr_port_addr(tail),
-    .wr_port_data(fl_buf0),
+    .wr_port_data(allocated),
     .rd_port_en(pop),
     .rd_port_addr(head),
     .rd_port_data(next_ptr_rd_data)
@@ -272,15 +280,15 @@ module BufMgr #(
       bank_d1 <= 1'(rd);
       bank_d2 <= bank_d1;
       fl_buf_count <= 3'(after_pop + 3'($unsigned(fl_pipe_d2)));
-      if (push) begin
+      if (draw) begin
         fl_buf0 <= fl_buf1;
         fl_buf1 <= fl_buf2;
         fl_buf2 <= fl_buf3;
         free_rd_ptr <= (14 > 1 ? 14 : 1)'(free_rd_ptr + 1);
-        if (!pop) begin
+        if (!release_slot) begin
           free_count <= (15 > 1 ? 15 : 1)'(free_count - 1);
         end
-      end else if (pop) begin
+      end else if (release_slot) begin
         free_count <= (15 > 1 ? 15 : 1)'(free_count + 1);
       end
       if (fl_pipe_d2) begin

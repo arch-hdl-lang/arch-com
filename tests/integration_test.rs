@@ -1680,6 +1680,56 @@ fn test_simple_dual_ram() {
 }
 
 #[test]
+fn test_simple_dual_read_first_collision_native() {
+    // BufMgr covers wide words. Pin the scalar path and both registered latencies.
+    for latency in [1, 2] {
+        let td = tempfile::tempdir().unwrap();
+        let source = td.path().join("DualMem.arch");
+        let tb = td.path().join("collision.cpp");
+        let ram = include_str!("../examples/simple_dual_ram.arch").replace(
+            "latency 1;",
+            &format!("latency {latency};\n  write: read_first;"),
+        );
+        std::fs::write(&source, ram).unwrap();
+        std::fs::write(
+            &tb,
+            r#"
+#include "VDualMem.h"
+int main() {
+    VDualMem d;
+    auto tick = [&]() { d.clk = 0; d.eval(); d.clk = 1; d.eval(); };
+    d.rd_port_addr = d.wr_port_addr = 3;
+    d.wr_port_en = 1;
+    d.rd_port_en = 0;
+    d.wr_port_data = 0x25;
+    tick();
+    d.rd_port_en = 1;
+    d.wr_port_data = 0x81;
+    tick();
+    d.wr_port_en = 0;
+    if (LATENCY == 2) tick();
+    if (d.rd_port_data != 0x25) return 1;
+    tick();
+    return d.rd_port_data != 0x81;
+}
+"#
+            .replace("LATENCY", &latency.to_string()),
+        )
+        .unwrap();
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_arch"))
+            .arg("sim")
+            .arg(source)
+            .arg("--tb")
+            .arg(tb)
+            .arg("--outdir")
+            .arg(td.path().join("build"))
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "latency {latency}: {output:?}");
+    }
+}
+
+#[test]
 fn test_simple_dual_ram_latency1_no_read_enable() {
     // Regression: a latency-1 simple_dual RAM whose read port omits `en`
     // must NOT reference an undeclared `rd_port_en` in the registered-read
@@ -29239,6 +29289,57 @@ fn comb_loop_errors(source: &str) -> Vec<String> {
         .into_iter()
         .filter(|m| m.contains("combinational feedback cycle") || m.starts_with("arch check:"))
         .collect()
+}
+
+#[test]
+fn test_comb_loop_regfile_clocked_writes_and_forwarding() {
+    let source = r#"
+regfile Table
+  param NREGS: const = 4;
+  param T: type = UInt<2>;
+  port clk: in Clock<SysDomain>;
+  ports[1] read
+    addr: in UInt<2>;
+    data: out UInt<2>;
+  end ports read
+  ports[2] write
+    en: in Bool;
+    addr: in UInt<2>;
+    data: in UInt<2>;
+  end ports write
+  forward write_before_read: false;
+end regfile Table
+
+module Feedback
+  port clk: in Clock<SysDomain>;
+  port idx: in UInt<2>;
+  port en: in Bool;
+  port result: out UInt<2>;
+  wire value: UInt<2>;
+  let increment: UInt<2> = value +% 1;
+  inst rows: Table
+    clk <- clk;
+    read.addr <- idx;
+    read.data -> value;
+    write[0].en <- en;
+    write[0].addr <- idx;
+    write[0].data <- increment;
+    write[1].en <- false;
+    write[1].addr <- idx;
+    write[1].data <- idx;
+  end inst rows
+  comb
+    result = value;
+  end comb
+end module Feedback
+"#;
+    assert!(comb_loop_warnings(source).is_empty());
+    for cycle in [
+        source.replace("write_before_read: false", "write_before_read: true"),
+        source.replace("read.addr <- idx", "read.addr <- increment"),
+    ] {
+        assert!(!comb_loop_errors(&cycle).is_empty());
+    }
 }
 
 #[test]

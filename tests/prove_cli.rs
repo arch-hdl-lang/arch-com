@@ -1164,11 +1164,11 @@ fn buf_mgr_sm_shared_queues_and_mutations() {
     }
 }
 
-fn banked_buffer_manager_with(links: &str) -> Command {
+fn banked_buffer_manager_with(links: &str, data: &str) -> Command {
     let mut cmd = arch();
     cmd.args([
         "tests/buf_mgr/buf_mgr.arch",
-        "tests/buf_mgr/data_mem.arch",
+        data,
         "tests/buf_mgr/free_list_bank.arch",
         links,
         "tests/buf_mgr/setup_counter.arch",
@@ -1181,7 +1181,10 @@ fn banked_buffer_manager_with(links: &str) -> Command {
 }
 
 fn banked_buffer_manager() -> Command {
-    banked_buffer_manager_with("tests/buf_mgr/next_ptr_mem.arch")
+    banked_buffer_manager_with(
+        "tests/buf_mgr/next_ptr_mem.arch",
+        "tests/buf_mgr/data_mem.arch",
+    )
 }
 
 #[test]
@@ -1190,7 +1193,7 @@ fn buf_mgr_banked_requires_one_cycle_successor() {
     let file = tmp.path().join("slower.arch");
     let rtl = include_str!("buf_mgr/next_ptr_mem.arch");
     std::fs::write(&file, rtl.replace("latency 1;", "latency 2;")).unwrap();
-    let out = banked_buffer_manager_with(file.to_str().unwrap())
+    let out = banked_buffer_manager_with(file.to_str().unwrap(), "tests/buf_mgr/data_mem.arch")
         .arg("DataMem")
         .output()
         .unwrap();
@@ -1200,6 +1203,24 @@ fn buf_mgr_banked_requires_one_cycle_successor() {
         !ok && log.contains("latency-1 simple_dual NextPtrMem"),
         "{log}"
     );
+}
+
+#[test]
+fn buf_mgr_banked_requires_read_first() {
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("unsafe_collision.arch");
+    let rtl = include_str!("buf_mgr/data_mem.arch");
+    for policy in ["", "write: first;", "write: no_change;"] {
+        std::fs::write(&file, rtl.replace("write: read_first;", policy)).unwrap();
+        let out =
+            banked_buffer_manager_with("tests/buf_mgr/next_ptr_mem.arch", file.to_str().unwrap())
+                .arg("DataMem")
+                .output()
+                .unwrap();
+        let ok = out.status.success();
+        let log = report(out);
+        assert!(!ok && log.contains("requires write: read_first"), "{log}");
+    }
 }
 
 #[test]
@@ -1231,6 +1252,7 @@ fn buf_mgr_banked_proof_and_mutations() {
     for theorem in [
         "allocator_ready",
         "enqueue_ready",
+        "full_exchange",
         "sustained",
         "quiet",
         "capacity",
@@ -1261,7 +1283,12 @@ fn buf_mgr_banked_proof_and_mutations() {
             ".wr_port_data(enqueue_data)",
             ".wr_port_data(enqueue_data ^ 128'h80000000000000000000000000000000)",
         ),
-        (".wr_port_data(fl_buf0)", ".wr_port_data(fl_buf0 ^ 14'd1)"),
+        (".wr_port_data(allocated)", ".wr_port_data(allocated ^ 14'd1)"),
+        ("fl_buf_count != 0 || pop", "fl_buf_count != 0"),
+        ("reuse ? head : fl_buf0", "reuse ? (head ^ 14'd1) : fl_buf0"),
+        ("assign release_slot = pop && !reuse;", "assign release_slot = pop;"),
+        ("rd_port_data_r <= mem[rd_port_addr];",
+         "rd_port_data_r <= (DATA_WIDTH == 128 && wr_port_en && wr_port_addr == rd_port_addr) ? wr_port_data : mem[rd_port_addr];"),
         ("assign can_pop = setup_done && dq_count != 0;",
          "assign can_pop = setup_done && dq_count != 0 && !(dq1_follow && dq1_qn == dequeue_queue_number);"),
         ("? next_ptr_rd_data : saved_head", "? saved_head : saved_head"),

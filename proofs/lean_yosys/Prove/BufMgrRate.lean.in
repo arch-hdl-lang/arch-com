@@ -23,10 +23,28 @@ theorem enqueue_ready (r : Run x) (k : Nat) (warm : 3 ≤ k)
   rw [show 3 + (k-3) = k by omega] at p
   exact (reserveStep e.step e.off e.active.done e.active.bounds b.2.1 b.2.2).2.2.2.2 p room
 
+-- At full capacity even a cross-queue transfer can hand the head to the
+-- destination tail. Observe both the old response and the new stored word.
+theorem full_exchange (r : Run x) (k : Nat) (full : n_free_count_out (cycle x k) = 0) :
+    n_enqueue_ready (cycle x k) = pop (cycle x k) ∧
+    (n_enqueue_valid (cycle x k) → pop (cycle x k) →
+      push (cycle x k) ∧ n_free_count_out (cycle x (k+1)) = 0 ∧
+      n_dequeue_resp_valid (cycle x (k+2)) ∧
+      n_dequeue_data (cycle x (k+2)) = data (cycle x k) (n_head (cycle x k)) ∧
+      data (cycle x (k+1)) (n_head (cycle x k)) = n_enqueue_data (cycle x k)) := by
+  have a := edge r k
+  have b := edge r (k+1)
+  obtain ⟨ready,swap⟩ := fullStep a.step a.off a.active.done a.active.bounds full
+  refine ⟨ready,?_⟩
+  intro en de
+  obtain ⟨accepted,stock,_,old,new⟩ := swap en de
+  obtain ⟨_,_,_,_,_,_,_,_,_,_,_,out,_⟩ := controls b.step b.off b.active 0
+  exact ⟨accepted,stock,(response r k).1.trans de,out.trans old,new⟩
+
 -- Any finite burst, with no condition on traffic before or after the burst.
--- Only the initial occupancy and headroom are assumed. Both are preserved.
-theorem sustained (r : Run x) (q : Q) (start len : Nat) (warm : 3 ≤ start)
-    (room : (4#15).ule (n_free_count_out (cycle x start)))
+-- An accepted dequeue always provides an allocation, even at zero stock.
+-- Neither prefetch warm-up nor any initial free slots are required.
+theorem sustained (r : Run x) (q : Q) (start len : Nat)
     (nz : count (cycle x start) q ≠ 0)
     (inputs : ∀ i, i < len → paired (cycle x (start+i)) q) :
     ∀ i, i < len →
@@ -40,17 +58,17 @@ theorem sustained (r : Run x) (q : Q) (start len : Nat) (warm : 3 ≤ start)
     intro lt
     have e := edge r start
     obtain ⟨a,b,c,f⟩ := pairStep e.step e.off e.active.done q (inputs 0 lt)
-      (enqueue_ready r start warm room) nz
+      nz
     exact ⟨a,b,(response r start).1.trans (Bool.and_eq_true_iff.mp b).1,c,f⟩
   | succ i ih =>
     intro lt
     obtain ⟨_,_,_,c,f⟩ := ih (by omega)
     have e := edge r (start+i+1)
-    have en := enqueue_ready r (start+i+1) (by omega) (by rw [f]; exact room)
     obtain ⟨a,b,ct,ft⟩ := pairStep e.step e.off e.active.done q (inputs (i+1) lt)
-      en (by rw [c]; exact nz)
+      (by rw [c]; exact nz)
     exact ⟨a,b,(response r _).1.trans (Bool.and_eq_true_iff.mp b).1,ct.trans c,ft.trans f⟩
 
 #print axioms enqueue_ready
+#print axioms full_exchange
 #print axioms sustained
 end Pool

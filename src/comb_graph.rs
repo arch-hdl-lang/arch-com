@@ -1928,8 +1928,45 @@ impl GraphBuilder {
                 .filter(|k| !registered_outs.contains(k.as_str()))
                 .collect()
         };
+        // A local flop regfile without forwarding reads the pre-edge array.
+        // Write inputs cross a register boundary. Keep read addresses, and
+        // stay conservative for latches, forwarding and interface stubs.
+        let clocked_writes = if matches!(
+            symbols.globals.get(&inst.module_name.name),
+            Some((Symbol::Regfile(_), _))
+        ) {
+            source.items.iter().find_map(|item| {
+                let Item::Regfile(r) = item else { return None };
+                if r.name.name != inst.module_name.name
+                    || r.common.is_interface
+                    || r.forward_write_before_read
+                    || r.kind != crate::ast::RegfileKind::Flop
+                {
+                    return None;
+                }
+                Some((r.write_ports.as_ref()?, r.read_ports.as_ref()?))
+            })
+        } else {
+            None
+        };
         let comb_ins: Vec<&String> = if treat_as_opaque {
-            input_conn.keys().collect()
+            input_conn
+                .keys()
+                .filter(|name| {
+                    let Some((writes, reads)) = clocked_writes else {
+                        return true;
+                    };
+                    let belongs = |group: &crate::ast::PortArrayDecl| {
+                        name.strip_prefix(group.name.name.as_str())
+                            .and_then(|suffix| suffix.split_once('_'))
+                            .is_some_and(|(index, field)| {
+                                index.bytes().all(|b| b.is_ascii_digit())
+                                    && group.signals.iter().any(|s| s.name.name == field)
+                            })
+                    };
+                    !belongs(writes) || belongs(reads)
+                })
+                .collect()
         } else {
             info.comb_dep_inputs.iter().collect()
         };

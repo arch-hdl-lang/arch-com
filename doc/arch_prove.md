@@ -33,8 +33,10 @@ with 256 queues sharing 16,384 slots. The CLI flattens the parent, setup
 counter, three queue metadata files, 128-bit data RAM, 14-bit link RAM and
 both 8,192-entry free-list banks. The link RAM must have a **one-cycle**
 synchronous read. The payload RAM and both free-list banks retain their
-two-cycle reads. Using a physical RAM with an extra output register on the
-link path would violate this timing contract.
+two-cycle reads. The payload RAM must declare `write: read_first;`.
+On a simultaneous read and write to the same address, the registered read
+samples the **old** word. A physical RAM must guarantee this mixed-port
+behavior. A macro with undefined or write-first collisions is unsuitable.
 The profile relies on these instance names, dimensions and internal signals.
 It emits `buf.sv`, `buf.ys`, `buf.smt2` and `BufMgr.lean`.
 
@@ -47,8 +49,10 @@ It emits `buf.sv`, `buf.ys`, `buf.smt2` and `BufMgr.lean`.
   three more cycles to reach the prefetch buffer.
 - A transfer occurs on a rising edge with both valid and ready high. Retry
   rejected requests. Enqueue and dequeue can transfer together. An empty
-  queue cannot pop a word arriving on that edge. A full pool cannot reuse
-  a slot on the edge that releases it.
+  queue cannot pop a word arriving on that edge. At full capacity,
+  `enqueue_ready` is true exactly when a dequeue transfers on that edge.
+  This introduces a combinational path from the dequeue request to enqueue
+  readiness. Drive valid independently of ready to avoid feedback.
 - Every nonempty queue is ready to pop, including the queue selected on
   the preceding edge. The registered successor bypasses the head file
   while the file is updated. If a push replaces the last word on a pop,
@@ -65,24 +69,28 @@ It emits `buf.sv`, `buf.ys`, `buf.smt2` and `BufMgr.lean`.
 [`Pool.sustained`](../proofs/lean_yosys/Prove/BufMgrRate.lean.in) proves one
 accepted enqueue and one accepted dequeue per cycle for a burst of any
 length, with a valid response every cycle starting two cycles later.
-The theorem assumes the reset sequence above and three conditions.
+After the reset and setup sequence above, the selected queue must start
+nonempty. Assert both valid signals and select that queue throughout the
+burst. Payloads may vary or repeat. **Zero free slots are sufficient.**
+The proof derives readiness and preserves the initial queue depth and free
+count. It needs no assumption about prefetch state or earlier traffic.
 
-1. Start at least three cycles after `init_done` first asserts.
-2. At the start, the selected queue contains at least one word and at
-   least four slots are free across the shared pool.
-3. On every burst cycle, assert both valid signals and select that same
-   queue on both ports. Payloads may vary or repeat.
+When the prefetch buffer has a slot, the enqueue takes it and the departing
+head returns to the free ring. Otherwise an accepted pop can supply the
+enqueue directly. In that case the old head becomes the destination tail,
+with no free-ring insertion or removal. The outgoing read captures the
+departing payload on the same edge that stores its replacement.
 
-Lean derives both ready signals and proves the initial queue occupancy
-and free count are preserved. No restrictions apply to prior traffic.
-The allocator invariant counts buffered slots plus the two reads in
-flight. Once primed, this count is at least `min(3, max(free_count - 1, 0))`.
-One newly recycled slot may still be waiting for its write to commit.
-With four free slots, at least three are buffered or in flight, so at
-least one is immediately available. Below this headroom, enqueue can
-pause while the free list refills. The dequeue and safety guarantees
-still hold. This result concerns transfers per clock, independent of
-the maximum clock frequency achievable by a particular SRAM.
+`Pool.full_exchange` also covers different source and destination queues.
+At full occupancy it proves the ready condition, unchanged full occupancy
+on an exchange, the new word in the reused slot, and the old word on the
+response two cycles later. If no pop is accepted, a full pool rejects the
+enqueue. An enqueue without a pop can still wait for prefetch when stock
+is low. The independent `Pool.enqueue_ready` bound for four or more free
+slots after priming continues to hold.
+
+These are cycle-level guarantees. Physical timing closure depends on the
+memory implementation and the path from the selected head to the write port.
 
 ### Proof coverage
 
@@ -106,13 +114,17 @@ matching response. These claims concern accepted requests only.
 The mutation regression requires proof failure for incorrect bank selection,
 a flipped payload MSB, a corrupted successor pointer, a reintroduced
 same-queue stall, a disabled successor bypass, reduced prefetch depth
-and an incorrect count increment. Because `bv_decide` treats symbolic memory
+and an incorrect count increment. Further mutations disable direct allocation,
+corrupt the reused address, recycle a reused slot twice or return the new
+payload on a read/write collision. Because `bv_decide` treats symbolic memory
 reads as opaque, a failed proof can report a potentially spurious counterexample.
 The regression tests rejection and does not claim a reachable trace for every
 mutation. The native and Verilator testbenches independently check all four
 payload limbs against the same per-queue reference model. Each simulator
-runs 32,768 consecutive paired transfers at each of depths 1, 2 and 16,380
-before full-pool and randomized traffic.
+runs 32,768 consecutive paired transfers at each of depths 1, 2 and
+16,380 through 16,384. With the pool full, it also moves one word to
+another queue and replaces that singleton 4,096 times before draining
+and testing randomized traffic.
 
 ## BufMgrSm shared queues
 
