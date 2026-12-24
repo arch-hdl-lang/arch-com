@@ -1,0 +1,34 @@
+def bit3 (b : Bool) : BitVec 3 := bif b then 1 else 0
+-- Scalar projection sufficient to determine both handshakes, without
+-- equating uninitialized cells or the physical payload RAMs.
+def view (s : State) (q : Q) :=
+  (count s q, n_free_count_out s, n_fl_buf_count s, n_fl_pipe_d1 s, n_fl_pipe_d2 s)
+
+theorem readyView (s : State) (d : n_init_done s) :
+    let v := view s (n_dequeue_queue_number s)
+    (n_enqueue_ready s, n_dequeue_ready s) =
+      (v.2.2.1 != 0 || (n_dequeue_valid s && v.1 != 0), v.1 != 0) := by
+  cases s; simp only [view,Prod.mk.injEq]; unfold_pool; bv_decide
+
+theorem nextView (h : s_t s t) (r : n_rst s = false) (d : n_init_done s) (q : Q) :
+    let v := view s q
+    let draws := push s && v.2.2.1 != 0
+    let pending := v.2.2.1 + bit3 (v.2.2.2.1) + bit3 (v.2.2.2.2)
+    view t q =
+      (v.1 - bit (get s q) + bit (put s q),
+       v.2.1 - bit (push s) + bit (pop s),
+       v.2.2.1 - bit3 draws + bit3 (v.2.2.2.2),
+       pending.ult 4 && (pending.setWidth 15).ult v.2.1,
+       v.2.2.2.1) := by
+  have eq : q = n_enqueue_queue_number s → count s q = count s (n_enqueue_queue_number s) :=
+    congrArg (count s)
+  have same : q = n_dequeue_queue_number s → count s q = count s (n_dequeue_queue_number s) :=
+    congrArg (count s)
+  cases s; cases t; simp only [view, Prod.mk.injEq]; rtl h
+
+theorem resetStock (h : s_t s t) (r : n_rst s) : n_free_count_out t = 0 := by
+  cases s; cases t; rtl h
+
+theorem bootStock (h : s_t s t) (r : n_rst s = false) (d : n_init_done s = false)
+    (k : n_setup_ctr s ≠ 16383) : n_free_count_out t = n_free_count_out s := by
+  cases s; cases t; rtl h

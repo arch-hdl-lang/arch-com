@@ -1,0 +1,268 @@
+//! 256 dynamically sharing queues, 16K x 128-bit pool, two interleaved free-list banks.
+//! Data and free-list reads take two cycles. The successor RAM returns in one cycle.
+
+/// Asynchronous metadata reads and synchronous updates.
+regfile QueueCounts
+  param NREGS: const = 256;
+  param T: type = UInt<15>;
+  port clk: in Clock<SysDomain>;
+  ports[2] read
+    addr: in UInt<8>;
+    data: out UInt<15>;
+  end ports read
+  ports[2] write
+    en: in Bool;
+    addr: in UInt<8>;
+    data: in UInt<15>;
+  end ports write
+  forward write_before_read: false;
+end regfile QueueCounts
+
+/// Asynchronous metadata reads and synchronous updates.
+regfile QueueHeads
+  param NREGS: const = 256;
+  param T: type = UInt<14>;
+  port clk: in Clock<SysDomain>;
+  ports[1] read
+    addr: in UInt<8>;
+    data: out UInt<14>;
+  end ports read
+  ports[2] write
+    en: in Bool;
+    addr: in UInt<8>;
+    data: in UInt<14>;
+  end ports write
+  forward write_before_read: false;
+end regfile QueueHeads
+
+/// Asynchronous metadata reads and synchronous updates.
+regfile QueueTails
+  param NREGS: const = 256;
+  param T: type = UInt<14>;
+  port clk: in Clock<SysDomain>;
+  ports[1] read
+    addr: in UInt<8>;
+    data: out UInt<14>;
+  end ports read
+  ports[1] write
+    en: in Bool;
+    addr: in UInt<8>;
+    data: in UInt<14>;
+  end ports write
+  forward write_before_read: false;
+end regfile QueueTails
+
+/// Simultaneous enqueue and dequeue with independent ready signals.
+module BufMgr
+  param DEPTH:       const = 16384;
+  param QUEUE_COUNT: const = 256;
+  param DATA_WIDTH:  const = 128;
+  param PTR_WIDTH:   const = 14;
+  param QN_WIDTH:    const = 8;
+
+  port clk: in Clock<SysDomain>;
+  port rst: in Reset<Sync>;
+
+  port enqueue_valid:        in Bool;
+  port enqueue_queue_number: in UInt<8>;
+  port enqueue_data:         in UInt<128>;
+
+  port dequeue_valid:        in Bool;
+  port dequeue_queue_number: in UInt<8>;
+  port dequeue_resp_valid:   out Bool;
+  port dequeue_data:         out UInt<128>;
+
+  port free_count_out: out UInt<15>;
+  port init_done:      out Bool;
+
+  port enqueue_ready: out Bool;
+  port dequeue_ready: out Bool;
+
+  reg default: init 0 reset rst=>0;
+  reg setup_done: Bool;
+  wire setup_ctr_val: UInt<14>;
+  wire setup_at_max: Bool;
+  inst setup_ctr: SetupCounter
+    clk <- clk;
+    rst <- rst;
+    inc <- not setup_done;
+    max <- 14'd16383;
+    value -> setup_ctr_val;
+    at_max -> setup_at_max;
+  end inst setup_ctr
+
+  reg free_count: UInt<15>;
+  reg free_rd_ptr: UInt<14>;
+  reg fl_buf0: UInt<14>;
+  reg fl_buf1: UInt<14>;
+  reg fl_buf2: UInt<14>;
+  reg fl_buf3: UInt<14>;
+  reg fl_buf_count: UInt<3>;
+  reg fl_pipe_d1: Bool;
+  reg fl_pipe_d2: Bool;
+  reg bank_d1: Bool;
+  reg bank_d2: Bool;
+  wire fbank0_rd_data: UInt<14>;
+  wire fbank1_rd_data: UInt<14>;
+  wire data_rd_data: UInt<128>;
+  wire next_ptr_rd_data: UInt<14>;
+
+  reg dq1_valid: Bool;
+  reg dq2_valid: Bool;
+  reg dq1_qn: UInt<8>;
+  reg dq1_follow: Bool;
+
+  wire eq_count: UInt<15>;
+  wire dq_count: UInt<15>;
+  wire saved_head: UInt<14>;
+  wire tail: UInt<14>;
+  let same_queue: Bool = enqueue_queue_number == dequeue_queue_number;
+  let can_pop: Bool = setup_done and (dq_count != 0);
+  let pop: Bool = can_pop and dequeue_valid;
+  // An accepted pop supplies a slot even if the prefetch FIFO is empty.
+  // The data RAM samples the old word before overwriting that address.
+  let can_push: Bool = setup_done and ((fl_buf_count != 0) or pop);
+  let push: Bool = can_push and enqueue_valid;
+  let first: Bool = (eq_count == 0) or (same_queue and pop and (eq_count == 1));
+  let head: UInt<14> = dq1_follow and (dq1_qn == dequeue_queue_number)
+    ? next_ptr_rd_data : saved_head;
+
+  let reuse: Bool = push and pop and (fl_buf_count == 0);
+  let allocated: UInt<14> = reuse ? head : fl_buf0;
+  let draw: Bool = push and (not reuse);
+  let release_slot: Bool = pop and (not reuse);
+
+  // Forward the registered successor on a consecutive pop while committing
+  // it to the head file. A simultaneous last-pop and push installs allocated
+  // through write[1] instead of following an invalid link.
+  inst heads: QueueHeads
+    clk <- clk;
+    read.addr <- dequeue_queue_number;
+    read.data -> saved_head;
+    write[0].en <- dq1_follow;
+    write[0].addr <- dq1_qn;
+    write[0].data <- next_ptr_rd_data;
+    write[1].en <- push and first;
+    write[1].addr <- enqueue_queue_number;
+    write[1].data <- allocated;
+  end inst heads
+  inst tails: QueueTails
+    clk <- clk;
+    read.addr <- enqueue_queue_number;
+    read.data -> tail;
+    write.en <- push;
+    write.addr <- enqueue_queue_number;
+    write.data <- allocated;
+  end inst tails
+  let setup_queue: UInt<8> = setup_ctr_val.trunc<8>();
+  let eq_after: UInt<15> = eq_count +% 15'd1;
+  inst counts: QueueCounts
+    clk <- clk;
+    read[0].addr <- enqueue_queue_number;
+    read[0].data -> eq_count;
+    read[1].addr <- dequeue_queue_number;
+    read[1].data -> dq_count;
+    write[0].en <- (not setup_done) or (push and not (pop and same_queue));
+    write[0].addr <- setup_done ? enqueue_queue_number : setup_queue;
+    write[0].data <- setup_done ? eq_after : 15'd0;
+    write[1].en <- pop and not (push and same_queue);
+    write[1].addr <- dequeue_queue_number;
+    write[1].data <- dq_count -% 1;
+  end inst counts
+
+  inst dmem: DataMem
+    clk <- clk;
+    wr_port.en <- push;
+    wr_port.addr <- allocated;
+    wr_port.data <- enqueue_data;
+    rd_port.en <- pop;
+    rd_port.addr <- head;
+    rd_port.data -> data_rd_data;
+  end inst dmem
+  inst nptr: NextPtrMem
+    clk <- clk;
+    wr_port.en <- push and not first;
+    wr_port.addr <- tail;
+    wr_port.data <- allocated;
+    rd_port.en <- pop;
+    rd_port.addr <- head;
+    rd_port.data -> next_ptr_rd_data;
+  end inst nptr
+
+  // Do not fetch recycled slots until their write has committed.
+  let pending: UInt<3> = fl_buf_count +% fl_pipe_d1.zext<3>() +% fl_pipe_d2.zext<3>();
+  let fetch: Bool = setup_done and (pending < 4) and (pending.zext<15>() < free_count);
+  let rd: UInt<14> = free_rd_ptr +% pending.zext<14>();
+  let wr: UInt<14> = setup_done ? (free_rd_ptr +% free_count.trunc<14>()) : setup_ctr_val;
+  let recycling: Bool = release_slot or (not setup_done);
+  let recycled: UInt<14> = setup_done ? head : setup_ctr_val;
+  let arriving: UInt<14> = bank_d2 ? fbank1_rd_data : fbank0_rd_data;
+  let after_pop: UInt<3> = fl_buf_count -% draw.zext<3>();
+
+  inst fbank0: FreeListBank
+    clk <- clk;
+    rd_port.en <- fetch and (rd.trunc<1>() == 0);
+    rd_port.addr <- (rd >> 1).trunc<13>();
+    rd_port.data -> fbank0_rd_data;
+    wr_port.en <- recycling and (wr.trunc<1>() == 0);
+    wr_port.addr <- (wr >> 1).trunc<13>();
+    wr_port.data <- recycled;
+  end inst fbank0
+
+  inst fbank1: FreeListBank
+    clk <- clk;
+    rd_port.en <- fetch and (rd.trunc<1>() == 1);
+    rd_port.addr <- (rd >> 1).trunc<13>();
+    rd_port.data -> fbank1_rd_data;
+    wr_port.en <- recycling and (wr.trunc<1>() == 1);
+    wr_port.addr <- (wr >> 1).trunc<13>();
+    wr_port.data <- recycled;
+  end inst fbank1
+
+  seq on clk rising
+    if setup_at_max and not setup_done
+      setup_done <= true;
+      free_count <= 16384;
+    end if
+    fl_pipe_d1 <= fetch;
+    fl_pipe_d2 <= fl_pipe_d1;
+    bank_d1 <= rd.trunc<1>();
+    bank_d2 <= bank_d1;
+    fl_buf_count <= after_pop +% fl_pipe_d2.zext<3>();
+    if draw
+      fl_buf0 <= fl_buf1;
+      fl_buf1 <= fl_buf2;
+      fl_buf2 <= fl_buf3;
+      free_rd_ptr <= free_rd_ptr +% 1;
+      if not release_slot
+        free_count <= free_count -% 1;
+      end if
+    elsif release_slot
+      free_count <= free_count +% 1;
+    end if
+    if fl_pipe_d2
+      if after_pop == 0
+        fl_buf0 <= arriving;
+      elsif after_pop == 1
+        fl_buf1 <= arriving;
+      elsif after_pop == 2
+        fl_buf2 <= arriving;
+      else
+        fl_buf3 <= arriving;
+      end if
+    end if
+    dq1_valid <= pop;
+    dq2_valid <= dq1_valid;
+    dq1_qn <= dequeue_queue_number;
+    dq1_follow <= pop and (dq_count > 1);
+  end seq
+
+  comb
+    dequeue_resp_valid = dq2_valid;
+    dequeue_data = data_rd_data;
+    enqueue_ready = can_push;
+    dequeue_ready = can_pop;
+    free_count_out = free_count;
+    init_done = setup_done;
+  end comb
+end module BufMgr

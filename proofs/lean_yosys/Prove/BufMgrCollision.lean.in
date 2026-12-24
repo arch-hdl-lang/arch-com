@@ -1,0 +1,6 @@
+-- Check the physical ports even for unreachable states and invalid replies.
+theorem collision_free (s : State) :
+    «n_dmem.rd_port_en» s → «n_dmem.wr_port_en» s →
+    «n_dmem.rd_port_addr» s ≠ «n_dmem.wr_port_addr» s := by
+  cases s; unfold_pool; bv_decide
+#print axioms collision_free
