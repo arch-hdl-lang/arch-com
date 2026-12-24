@@ -8,7 +8,8 @@ The command builds its Lean dependencies automatically. With an installed
 
 Pass the source files needed to elaborate a design. If there are several
 FIFOs, pipelines or arbiters, the CLI lists their names. Use `--top` to select one.
-Each proof covers the selected construct's generated RTL in isolation.
+By default the proof covers the selected construct in isolation. Use
+[`--ram`](#reading-an-arch-ram) to compose a wait pipeline with a RAM.
 The trusted path includes ARCH code generation, Yosys, the SMT import and
 Lean's native bit-vector proof evaluation. Replay prints theorem dependencies.
 
@@ -234,6 +235,69 @@ their RTL mutation checks.
 ```sh
 cargo test --test prove_cli pipeline_wait_delivery_and_mutations -- --ignored
 cargo test --test prove_cli pipeline_multi_wait_and_mutations -- --ignored
+```
+
+#### Reading an ARCH RAM
+
+Select a RAM from the input sources by name. The existing three-stage
+request/wait/writeback pipeline remains the proof target.
+
+```sh
+target/debug/arch prove tests/pipeline_multi_wait.arch \
+  tests/buf_mgr_sm/data_mem_sm.arch --ram DataMemSm --out-dir memory-proof
+target/debug/arch prove tests/pipeline_wait_stage.arch \
+  examples/single_port_ram.arch --ram SimpleMem
+cargo test --test prove_cli pipeline_ram_read_and_mutations -- --ignored
+```
+
+The compiler emits both modules, runs Yosys on each and imports both
+transition relations into one [Lean proof](../proofs/lean_yosys/Prove/Memory.lean.in).
+`RamRun` connects their traces on a common clock. This is a proof of the
+specified connection. It does not inspect a user's top-level wiring or
+synthesize an adapter. The [simulation regression](../tests/pipeline_ram_read.sv)
+shows the connection for MultiWait and DataMemSm.
+
+- Read enable equals internal dispatch. The RAM address must equal the
+  dispatched word index after zero extension. Wider request inputs must
+  stay in range. The RAM output drives the response input with zero extension.
+- A latency-1 RAM cannot complete on the dispatch edge. The response
+  handshake must respect that delay. In a one-phase pipeline, gate
+  response validity until the stage is busy. Subsequent stalls are allowed.
+- The single port can write on non-read edges. The simple dual port can
+  concurrently write a different address. Same-edge read/write collisions
+  at the same address are excluded.
+- The RAM begins with arbitrary contents at the first post-reset edge.
+  The proof covers any initial values, without certifying an initializer.
+  A read of an unwritten word is relative to that initial image.
+
+`Memory.ram_step` checks the synchronous read, output hold, writes and
+preservation of every untouched address with `bv_decide`. `Memory.contents`
+then reconstructs each word from its starting value and the history of
+writes. For a request accepted at i and dispatched at j, `memory_read`
+proves that its output equals the word at the original address **just
+before edge j**. Writes before dispatch matter. A later write to that
+address cannot change the pending reply. For example, the simulation
+reads 0x1234, overwrites the same address with 0x5678 during the wait,
+and checks for 0x1234 followed by 0x5678 on the next read.
+
+`ram_response_contract` derives the existing response contract from the
+verified snapshots. Its `read_only` corollary needs only disabled writes
+in addition to the wiring and RTL transitions. With writes enabled,
+`memory_exactly_once` proves one dispatch, one later sample and one correct
+retirement for each accepted ghost ID. Only progress needs fairness.
+Every pending wait phase must eventually observe its own guard true.
+There is no fixed response deadline.
+
+Supported RAMs have one clock in the same domain, latency 1, single-port
+`no_change` or `simple_dual` mode, a literal power-of-two DEPTH from 4 to
+256, explicit enables, full-width literal addresses and UInt data of at
+least two bits. The pipeline must accommodate the address and data widths.
+File initialization is unsupported. To replay after editing either RTL file,
+regenerate both SMT models before running Lean.
+
+```sh
+(cd memory-proof && yosys -qs pipeline.ys && yosys -qs ram.ys)
+(cd proofs/lean_yosys && lake env lean -s131072 ../../memory-proof/Pipeline.lean)
 ```
 
 #### Standalone worker

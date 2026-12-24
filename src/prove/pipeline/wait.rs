@@ -231,7 +231,11 @@ pub(super) fn machine(
     Ok((lean, count))
 }
 
-pub(super) fn prepare(p: &PipelineDecl, reset: &str) -> Result<(String, String)> {
+pub(super) fn prepare(
+    p: &PipelineDecl,
+    reset: &str,
+    memory: Option<&crate::prove::ram::Memory>,
+) -> Result<(String, String)> {
     if !p.flush_directives.is_empty()
         || !p.stall_conds.is_empty()
         || p.stages.iter().any(|s| s.stall_cond.is_some())
@@ -245,6 +249,10 @@ pub(super) fn prepare(p: &PipelineDecl, reset: &str) -> Result<(String, String)>
     };
     let stmts = sequential(mid);
     let prefix = mid.name.name.to_ascii_lowercase();
+    let mut ram_proof = String::new();
+    if worker && memory.is_some() {
+        bail!("--ram requires a request/wait/writeback pipeline")
+    }
     let (tail, launch, summary, provenance) = if let [first, _, last] = p.stages.as_slice() {
         let (a, c) = (sequential(first), sequential(last));
         let ([Stmt::Assign(req)], [Stmt::Assign(out)]) = (a.as_slice(), c.as_slice()) else {
@@ -269,8 +277,22 @@ pub(super) fn prepare(p: &PipelineDecl, reset: &str) -> Result<(String, String)>
         let request = ident(&req.value)?;
         let input = ident(&sample.value)?;
         let first = first.name.name.to_ascii_lowercase();
-        let aw = input_width(p, request)?.to_string();
-        let dw = input_width(p, input)?.to_string();
+        let aw = input_width(p, request)?;
+        let dw = input_width(p, input)?;
+        if let Some(m) = memory {
+            if aw < m.addr_width || dw < m.data_width {
+                bail!(
+                    "--ram requires at least {} address and {} response bits",
+                    m.addr_width,
+                    m.data_width
+                );
+            }
+            ram_proof = m
+                .proof
+                .replace("@AW@", &aw.to_string())
+                .replace("@DW@", &dw.to_string());
+        }
+        let (aw, dw) = (aw.to_string(), dw.to_string());
         let tail = PIPE
             .replace("@FIRST@", &first)
             .replace("@FINAL@", &last.name.name.to_ascii_lowercase())
@@ -307,13 +329,16 @@ pub(super) fn prepare(p: &PipelineDecl, reset: &str) -> Result<(String, String)>
     let ids = include_str!("../../../proofs/lean_yosys/Prove/WaitIDs.lean.in")
         .replace("@WAIT_PATH@", path)
         .replace("@PROVENANCE@", &provenance);
-    let lean = [HEADER, &machine, &tail]
+    let lean = [HEADER, &machine, &tail, &ram_proof]
         .concat()
         .replace("@IDS@", &ids)
         .replace("@RESET@", reset)
         .replace("@MID@", &prefix);
+    let extra = memory
+        .map(|m| format!(", verified {} RAM reads at dispatch", m.name))
+        .unwrap_or_default();
     Ok((
         lean,
-        format!("{summary} and eventual delivery under per-phase fairness (wait phases: {count})"),
+        format!("{summary} and eventual delivery under per-phase fairness (wait phases: {count}){extra}"),
     ))
 }
