@@ -1,5 +1,6 @@
 //! Relate independent transition systems by transaction history or fixed latency.
 mod fixed;
+mod policy;
 mod transaction;
 mod upstream;
 use super::{
@@ -30,7 +31,7 @@ pub struct Args {
     #[arg(long, conflicts_with = "gate_staged_ops")]
     transactions: bool,
     /// ARCH controller module instantiating the gold pipeline.
-    #[arg(long, requires_all = ["transactions", "gate_top", "flush_pattern"])]
+    #[arg(long, requires = "gate_top", conflicts_with = "gate_staged_ops")]
     gold_top: Option<PathBuf>,
     /// ARCH controller module instantiating the gate pipeline.
     #[arg(long, requires = "gold_top")]
@@ -38,6 +39,9 @@ pub struct Args {
     /// Periodic ingress cancellation bits, starting at accepted ID zero.
     #[arg(long, requires = "gold_top")]
     flush_pattern: Option<String>,
+    /// ARCH reference controller. Each reference step consumes one accepted word.
+    #[arg(long, conflicts_with_all = ["flush_pattern", "gate_staged_ops"])]
+    policy: Option<PathBuf>,
     /// Sequential equivalence backend.
     #[arg(long, default_value="lean", value_parser=["lean"])]
     backend: String,
@@ -112,7 +116,10 @@ fn compile(dir: &Path, profile: ram::Profile) -> Result<(String, String)> {
 }
 
 pub fn run(args: Args) -> Result<()> {
-    if args.transactions {
+    if args.gold_top.is_some() && args.flush_pattern.is_none() && args.policy.is_none() {
+        bail!("controller comparison needs --flush-pattern or --policy")
+    }
+    if args.transactions || args.policy.is_some() || args.gold_top.is_some() {
         return transaction::run(args);
     }
     if args.gold.is_file() && args.gate.is_file() {

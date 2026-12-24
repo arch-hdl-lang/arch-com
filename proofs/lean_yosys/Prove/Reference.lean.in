@@ -1,0 +1,48 @@
+
+namespace Reference
+set_option maxHeartbeats 90000000
+set_option maxRecDepth 65536
+#yosys_import "policy.smt2"
+abbrev Mem := @MEM@
+def pack (_m : Mem) (word : Gold.Word) (reset : Bool) : State := {
+@PACK@
+}
+def readMem (_s : State) : Mem := @READ@
+def update (_s : State) : Mem := @NEXT@
+def initial := update (pack @ZERO@ 0 true)
+def stepMem (m : Mem) (w : Gold.Word) := update (pack m w false)
+def dropAt (m : Mem) (w : Gold.Word) := n_discard (pack m w false)
+
+open Lean Elab Tactic in
+elab "unfold_reference" : tactic => do
+  let env ← getEnv
+  let names := env.constants.map₂.toList.filterMap fun (n, info) =>
+    if n.getPrefix == `Reference && !n.getString!.startsWith "_" && info.isDefinition
+      then some (mkIdent n) else none
+  let ids := names.toArray
+  evalTactic (← `(tactic| simp only [$[$ids:ident],*,Prod.mk.injEq,
+    YosysLean.equalBits,YosysLean.equalBool] at *))
+
+-- Check over all imported states, including noncanonical input and clock
+-- assignments. This also rules out a reset that depends on old contents.
+theorem faithful (s t : State) :
+    (s_t s t = true ↔ (if n_rst s then readMem t = initial
+      else readMem t = stepMem (readMem s) (n_data_in s))) ∧
+    (n_rst s = false → n_discard s = dropAt (readMem s) (n_data_in s)) := by
+  cases s
+  cases t
+  split <;> unfold_reference <;> bv_decide
+
+theorem encode (m : Mem) (w : Gold.Word) (r : Bool) :
+    readMem (pack m w r) = m ∧ n_data_in (pack m w r) = w ∧ n_rst (pack m w r) = r := by
+  refine ⟨rfl,?_,by cases r <;> rfl⟩
+  unfold_reference <;> bv_decide
+
+#print axioms faithful
+end Reference
+namespace Ingress
+abbrev Memory := Reference.Mem
+abbrev initial := Reference.initial
+abbrev stepMem := Reference.stepMem
+abbrev dropAt := Reference.dropAt
+end Ingress

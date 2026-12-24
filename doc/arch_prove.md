@@ -113,7 +113,7 @@ for every mutant. To replay after editing `gate.sv`, run from the repo root
 ### Proving the upstream controllers
 
 To discharge the controller premises, pass the two ARCH parents and an
-independent periodic cancellation specification. These example parents
+independent ARCH reference controller. These example parents
 instantiate the existing pipelines directly.
 
 ```sh
@@ -122,15 +122,38 @@ target/debug/arch prove-equiv --transactions \
   --gold tests/pipeline_stalled.arch --gate tests/pipeline_wait_control.arch \
   --gold-top tests/prove_equiv/StalledController.arch \
   --gate-top tests/prove_equiv/WaitController.arch \
-  --flush-pattern 0100 --out-dir controller-proof
+  --policy tests/prove_equiv/PeriodicPolicy.arch --out-dir controller-proof
 cargo test --test prove_equiv_cli transaction_controller -- --include-ignored
 ```
 
-Read the pattern left to right, starting at acceptance ID 0. A one
-cancels the word on its acceptance edge. `0100` cancels IDs 1, 5, 9 and
-so on. An accepted cancellation advances the counter. A bubble or a cycle
-with `in_ready` low leaves it alone. The specification is independent of
-both RTL implementations, so using `0010` with these same tops fails.
+The reference runs on **accepted words**. After one synchronous reset,
+each handshake supplies the current word, samples `discard` and advances
+the reference once, including for a canceled word. Neither bubbles nor
+stalls advance it. The two parents may accept on different physical cycles.
+`--policy` implies `--transactions`. If each input file already contains a
+pipeline followed by its parent module, omit both top flags.
+
+[PeriodicPolicy](../tests/prove_equiv/PeriodicPolicy.arch) cancels IDs
+1, 5, 9 and so on, starting at ID 0. For compatibility, `--flush-pattern
+0100` specifies the same behavior in place of `--policy`. That shorthand
+requires a binary string of power-of-two length ≥ 2 and a UInt `phase`
+of log₂(length) bits.
+
+[DuplicatePolicy](../tests/prove_equiv/DuplicatePolicy.arch) shows why
+an ARCH reference is useful. With inputs `[7, 7, 9, 7]`, it cancels only
+ID 1. With `[7, 9, 9, 7]`, it cancels only ID 2. The regression adapts both
+parents to this policy and stores the previous word inverted on one side.
+Changing just the reference also fails even when the implementations agree.
+
+**Reference interface.** Supply one concrete flat module with `clk`,
+active-high synchronous `rst`, `data_in: in UInt<W>` matching the pipeline
+and `discard: out Bool`. Use combinational logic and optional rising-edge
+registers of type Bool, Bit or literal-width UInt with deterministic reset.
+Each reference register needs a same-width register, typed let or wire
+in each parent named `policy_<name>` or, by default, `<name>`. For example,
+`let policy_previous: UInt<16> = ~stored;` decodes an inverted register.
+Lean checks these projections. The backend requires Yosys to preserve
+the reference registers and expose their next-state equations.
 
 [StalledController](../tests/prove_equiv/StalledController.arch) computes
 readiness from the stall inputs. [WaitController](../tests/prove_equiv/WaitController.arch)
@@ -141,9 +164,13 @@ reset and at every transition against the actual instance registers.
 For each parent, Yosys flattens the emitted module and pipeline together.
 Lean projects the instance pins and registers into the standalone pipeline
 state. It checks the transition, clock and reset wiring, input and output
-handshakes, payloads, phase update and flush equations using `bv_decide`.
-Induction relates the phase to the count of accepted transactions and
-proves `implementsPolicy` for each top. No controller, wiring or matching
+handshakes, payloads, state updates and flush equations using `bv_decide`.
+For `--policy`, Lean imports a fifth model, `policy.smt2`. `Reference.faithful`
+checks the extracted step function against its transition relation and
+discard output for all states. Each top's `refinesRTL` proves reset,
+one reference step per acceptance, unchanged projected state otherwise
+and the actual cancellation decision. Induction over accepted words proves
+`implementsPolicy` and `refines` separately for each top. No controller, wiring or matching
 cancellation premise is needed in the combined theorems.
 
 - `Controlled.prefix_equivalence` compares external retirement histories
@@ -158,23 +185,23 @@ cancellation premise is needed in the combined theorems.
 module with one direct pipeline instance, rising-edge `clk`, active-high
 synchronous `rst`, matching UInt `data_in` and `data_out`, Bool
 `in_valid`, `in_ready`, `out_valid`, `out_ready` and optional Bool control
-inputs. The pipeline clock is named `clk`. The pattern length is a power
-of two of at least two. The parent's `phase` register is a UInt with
-log₂(length) bits. Optional registers named `shadow_<net>` declare
+inputs. The pipeline clock is named `clk`. Optional registers named `shadow_<net>` declare
 induction goals equating their values to pipeline nets. Only the first
 stage may receive a flush, and the proof checks that the remaining flush
-conditions stay inactive. For later cancellation points or nonperiodic
-policies use the conditional standalone comparison above.
+conditions stay inactive. For later cancellation points use the conditional
+standalone comparison above. Time-dependent decisions and arbitrary
+protocol interfaces are outside this ingress contract.
 
 The regression mutates reset, counting during stalls, phase selection,
 extra flushes, wait tracking, readiness and output validity. With Icarus
 Verilog installed it also exercises 128 accepted words per side, including
 repeated payloads, and checks 96 retirements under varying stalls and waits.
-Replay the saved models after changing the RTL from the repository root
+Rebuild the saved SMT models and replay Lean from the repository root
+with the following commands. Regenerate the proof after ARCH source changes.
 
 ```sh
 (cd controller-proof && yosys -qs gold.ys && yosys -qs gate.ys && \
-  yosys -qs gold_top.ys && yosys -qs gate_top.ys)
+  yosys -qs gold_top.ys && yosys -qs gate_top.ys && yosys -qs policy.ys)
 (cd proofs/lean_yosys && lake env lean -s131072 ../../controller-proof/Equiv.lean)
 ```
 

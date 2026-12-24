@@ -16,11 +16,16 @@ struct Design {
     flush: Vec<bool>,
 }
 
-fn compile(file: &PathBuf, top: Option<&str>) -> Result<Design> {
+fn compile(file: &PathBuf, top: Option<&str>, combined: bool) -> Result<Design> {
     let ms = MultiSource::from_files(std::slice::from_ref(file))?;
     let (ast, symbols, overloads) = run_check_multi(&ms)?;
-    let [Item::Pipeline(p)] = ast.items.as_slice() else {
-        bail!("expected one transport pipeline per file")
+    let p = match ast.items.as_slice() {
+        [Item::Pipeline(p)] if !combined => p,
+        [Item::Pipeline(p), Item::Module(_)] if combined => p,
+        _ if combined => bail!(
+            "--policy needs a pipeline followed by its controller module per file, or supply --gold-top and --gate-top"
+        ),
+        _ => bail!("expected one transport pipeline per file"),
     };
     if !p.params.is_empty() || top.is_some_and(|t| t != p.name.name) {
         bail!("expected a concrete transport pipeline matching --top")
@@ -54,7 +59,7 @@ fn compile(file: &PathBuf, top: Option<&str>) -> Result<Design> {
     let (proof, waits) = pipeline::prepare_transport(p, input, valid)?;
     let sv = Codegen::new(&symbols, &ast, overloads)
         .with_suppress_auto_sva(true)
-        .generate_items(&ast.items);
+        .generate_items(&ast.items[..1]);
     Ok(Design {
         name: p.name.name.clone(),
         width,
@@ -74,19 +79,32 @@ fn compile(file: &PathBuf, top: Option<&str>) -> Result<Design> {
 }
 
 pub(super) fn run(args: Args) -> Result<()> {
-    let gold = compile(&args.gold, args.top.as_deref()).wrap_err("invalid gold transport")?;
-    let gate = compile(&args.gate, args.top.as_deref()).wrap_err("invalid gate transport")?;
+    let combined = args.policy.is_some() && args.gold_top.is_none();
+    let gold =
+        compile(&args.gold, args.top.as_deref(), combined).wrap_err("invalid gold transport")?;
+    let gate =
+        compile(&args.gate, args.top.as_deref(), combined).wrap_err("invalid gate transport")?;
     if gold.width != gate.width {
         bail!("transport word widths must match")
     }
+    let spec = args
+        .flush_pattern
+        .as_deref()
+        .map(super::policy::pattern)
+        .transpose()?;
+    let (_tmp, dir) = output(&args.lean_project, args.out_dir)?;
+    let spec = if let Some(file) = &args.policy {
+        Some(super::policy::compile(file, &dir, gold.width)?)
+    } else {
+        spec
+    };
     let mut tops = String::new();
-    if let Some(pattern) = args.flush_pattern.as_deref() {
-        tops.push_str(&super::upstream::policy(pattern)?);
+    if let Some(reference) = &spec {
+        tops.push_str(&reference.lean);
         tops.push_str(include_str!(
             "../../../proofs/lean_yosys/Prove/Ingress.lean.in"
         ));
     }
-    let (_tmp, dir) = output(&args.lean_project, args.out_dir)?;
     let mut lean = String::new();
     let mut relation =
         include_str!("../../../proofs/lean_yosys/Prove/Transaction.lean.in").to_owned();
@@ -108,21 +126,19 @@ pub(super) fn run(args: Args) -> Result<()> {
             design.name
         );
         export_model(&dir, stem, &design.sv, &commands)?;
-        if let Some(pattern) = args.flush_pattern.as_deref() {
+        if let Some(reference) = &spec {
             let (file, parent) = if ns == "Gold" {
                 (&args.gold, &args.gold_top)
             } else {
                 (&args.gate, &args.gate_top)
             };
-            let parent = parent
-                .as_ref()
-                .ok_or_else(|| miette::miette!("both controller tops are required"))?;
+            let parent = parent.as_ref().unwrap_or(file);
             tops.push_str(&super::upstream::verify(
                 &dir,
                 file,
                 parent,
                 ns,
-                pattern,
+                reference,
                 design.width,
                 &design.flush,
             )?);
@@ -147,6 +163,14 @@ pub(super) fn run(args: Args) -> Result<()> {
     }
     if !tops.is_empty() {
         relation.push_str(&tops);
+        if args.policy.is_some() {
+            for ns in ["Gold", "Gate"] {
+                relation.push_str(
+                    &include_str!("../../../proofs/lean_yosys/Prove/Refinement.lean.in")
+                        .replace("@NS@", ns),
+                );
+            }
+        }
         relation.push_str(include_str!(
             "../../../proofs/lean_yosys/Prove/ControlledEquiv.lean.in"
         ));
@@ -156,6 +180,14 @@ pub(super) fn run(args: Args) -> Result<()> {
     let file = dir.join("Equiv.lean");
     fs::write(&file, lean).into_diagnostic()?;
     check_lean(&args.lean_project, &file, false, true)?;
+    if let Some(file) = args.policy {
+        println!(
+            "PROVED both controllers refine ARCH policy {} on accepted words via Lean",
+            file.display()
+        );
+        println!("  Equal input histories give consistent retirement prefixes, and equal canceled IDs and outputs after fair drain.");
+        return Ok(());
+    }
     if let Some(pattern) = args.flush_pattern {
         println!("PROVED controller implementation and transaction equivalence via Lean for ingress pattern {pattern}");
         println!("  Both tops implement the policy after reset. Equal accepted words imply equal canceled IDs and outputs after fair drain.");

@@ -38,3 +38,98 @@ theorem optional {input : Nat → Nat} (h : Drives cell enter stop kill input se
     Drives cell enter stop kill input select false :=
   fun k v => ⟨(h k v).1,by simp⟩
 end Ingress
+
+namespace Ingress
+open Equiv YosysLean.Pipeline
+open YosysLean.Fifo (history grows)
+
+-- A policy step consumes exactly one acceptance, including discarded words.
+def fold (xs : List Gold.Word) := xs.foldl stepMem initial
+def answer (xs : List Gold.Word) (i : Nat) :=
+  dropAt (fold (xs.take i)) (xs[i]?.getD 0)
+
+-- Embed the decisions for a run into the ordinal interface used by Ghost.
+-- Values outside the accepted prefix never enter any observation.
+noncomputable def decisions (a : Nat → Packet Gold.Word) (i : Nat) : Bool :=
+  open Classical in decide (∃ n, i < (stream a n).length ∧ answer (stream a n) i = true)
+
+theorem stable {xs ys : List Gold.Word} (pre : xs <+: ys) {i : Nat} (lt : i < xs.length) :
+    answer xs i = answer ys i := by
+  have e := pre.getElem lt
+  have bound : i < ys.length := Nat.lt_of_lt_of_le lt pre.length_le
+  have take : ys.take i = xs.take i := by
+    obtain ⟨zs,rfl⟩ := pre
+    exact List.take_append_of_le_length (Nat.le_of_lt lt)
+  simp [answer,take,List.getElem?_eq_getElem lt,List.getElem?_eq_getElem bound,e]
+
+theorem agreed (a : Nat → Packet Gold.Word) (n i : Nat) (lt : i < (stream a n).length) :
+    decisions a i = answer (stream a n) i := by
+  apply Bool.eq_iff_iff.mpr
+  simp only [decisions,decide_eq_true_eq]
+  constructor
+  · rintro ⟨m,hm,h⟩
+    rcases Nat.le_total n m with le | le
+    · exact (stable (grows _ le) lt).trans h
+    · exact (stable (grows _ le) hm).symm.trans h
+  · exact fun h => ⟨n,lt,h⟩
+
+theorem decision_at (a : Nat → Packet Gold.Word) (k : Nat) (v : (a k).valid = true) :
+    decisions a (rank a k) = dropAt (fold (stream a k)) (a k).data := by
+  have h : stream a (k+1) = stream a k ++ [(a k).data] := by
+    simp [stream,history,words,v]
+  rw [agreed a (k+1) _ (by simp [h,rank]),h]
+  simp [answer,rank]
+
+theorem sameRequests (a : Nat → Packet Gold.Word) (n : Nat) :
+    requested (decisions a) (stream a n) = requested (answer (stream a n)) (stream a n) := by
+  apply List.filter_congr
+  exact fun i h => agreed a n i (List.mem_range.mp h)
+
+theorem sameExpected (a : Nat → Packet Gold.Word) (n : Nat) :
+    expected (decisions a) (stream a n) = expected (answer (stream a n)) (stream a n) := by
+  unfold expected
+  apply congrArg (List.map Prod.fst)
+  apply List.filter_congr
+  rintro ⟨x,i⟩ h
+  have lt : i < (stream a n).length := by simpa using (List.mem_zipIdx h).2.1
+  simp [agreed a n i lt]
+end Ingress
+
+namespace Ingress
+open Equiv YosysLean.Pipeline
+open YosysLean.Fifo (history)
+def survivorsOf (xs : List Gold.Word) := expected (answer xs) xs
+def cancellations (xs : List Gold.Word) := requested (answer xs) xs
+
+-- The reference answer for any prefix only reads that prefix. No assumption
+-- that future inputs coincide is required, even under infinite traffic.
+theorem refines {a : Nat → Packet Gold.Word} {p : Ghost.Path Gold.Word} {fair : Prop}
+    (t : Ghost.Tracks (fun i => (a i).data) a id p fair)
+    (r : Routes p (fun i => decisions a (rank a i)) true)
+    (out : Nat → List Gold.Word) (eraseOut : ∀ k, (p.sent k).map (fun i => (a i).data) = out k)
+    (n : Nat) :
+    history out n <+: survivorsOf (stream a n) ∧
+    (p.pending n = [] →
+      (cancellations (stream a n)).Perm (kills a p n) ∧
+      history out n = survivorsOf (stream a n)) := by
+  unfold survivorsOf cancellations
+  rw [← sameExpected,← sameRequests]
+  refine ⟨output_prefix t r out eraseOut n,?_⟩
+  intro empty
+  have gone := List.map_eq_nil_iff.mp ((t.held n).trans empty)
+  have cancelled := flush_account t r n
+  simp only [outstanding,gone,List.map_nil,List.filter_nil,List.nil_append] at cancelled
+  refine ⟨cancelled,?_⟩
+  have h := erase (a := a) (p := p) (out := out) (held := p.pending)
+    (fun k => ⟨eraseOut k,t.held k⟩) n
+  rw [empty,List.append_nil,survivors t] at h
+  rw [← h]
+  apply congrArg (List.map Prod.fst)
+  apply List.filter_congr
+  rintro ⟨w,i⟩ hi
+  have lt : i < (stream a n).length := by simpa using (List.mem_zipIdx hi).2.1
+  have mem : i ∈ kills a p n ↔ decisions a i = true := by
+    rw [← cancelled.mem_iff]
+    simp [requested,lt]
+  simp [mem]
+end Ingress

@@ -6,54 +6,32 @@ use arch::ast::{ClockEdge, ModuleBodyItem, ResetKind, ResetLevel};
 use miette::{bail, IntoDiagnostic, Result};
 use std::{fmt::Write, fs, path::Path};
 
-pub(super) fn policy(bits: &str) -> Result<String> {
-    if bits.len() < 2
-        || !bits.len().is_power_of_two()
-        || !bits.bytes().all(|b| matches!(b, b'0' | b'1'))
-    {
-        bail!("--flush-pattern requires a power-of-two number of binary digits (at least two)")
-    }
-    let w = bits.len().ilog2();
-    let mut terms = vec!["false".to_owned()];
-    for (i, b) in bits.bytes().enumerate() {
-        if b == b'1' {
-            terms.push(format!("(phase == {i})"));
-        }
-    }
-    let predicate = terms.join(" || ");
-    Ok(format!(
-        "
-namespace Ingress
-abbrev Phase := BitVec {w}
-def dropAt (phase : Phase) := {predicate}
-def policy (i : Nat) := dropAt (BitVec.ofNat {w} i)
-end Ingress
-"
-    ))
-}
-
 pub(super) fn verify(
     dir: &Path,
     file: &Path,
     parent: &Path,
     ns: &str,
-    pattern: &str,
+    reference: &super::policy::Spec,
     width: u32,
     flush: &[bool],
 ) -> Result<String> {
     if !flush[0] {
         bail!("controller mode needs a flushable ingress stage")
     }
-    let ms = MultiSource::from_files(&[file.to_owned(), parent.to_owned()])?;
+    let mut files = vec![file.to_owned()];
+    if parent != file {
+        files.push(parent.to_owned());
+    }
+    let ms = MultiSource::from_files(&files)?;
     let (ast, symbols, overloads) = run_check_multi(&ms)?;
     let [Item::Pipeline(p), item @ Item::Module(m)] = ast.items.as_slice() else {
         bail!("expected one ARCH controller module alongside the pipeline")
     };
     let name = &m.name.name;
     let mut instance = None;
-    let mut phase = false;
+
     let mut shadows = vec!["True".to_owned()];
-    let w = pattern.len().ilog2();
+
     for b in &m.body {
         match b {
             ModuleBodyItem::Inst(i)
@@ -64,9 +42,6 @@ pub(super) fn verify(
                 instance = Some(&i.name.name);
             }
             ModuleBodyItem::RegDecl(r) => {
-                if r.name.name == "phase" && matches!(&r.ty, TypeExpr::UInt(n) if literal(n) == Some(w)) {
-                    phase = true;
-                }
                 // These are induction goals. A mismatched mirror must fail
                 // either the reset or the preservation proof.
                 if let Some(net) = r.name.name.strip_prefix("shadow_") {
@@ -86,8 +61,8 @@ pub(super) fn verify(
     let Some(inst) = instance else {
         bail!("expected one direct pipeline instance")
     };
-    if !phase || !m.params.is_empty() {
-        bail!("expected a concrete controller with phase: UInt<{w}>")
+    if !m.params.is_empty() {
+        bail!("expected a concrete controller")
     }
     let mut needed = vec![
         "clk",
@@ -149,18 +124,10 @@ write_smt2 -wires {top}.smt2
     Ok(
         include_str!("../../../proofs/lean_yosys/Prove/Controller.lean.in")
             .replace("@PIPE@", &projection(dir, &stem, inst)?)
-            .replace(
-                "@PHASE@",
-                if w == 1 {
-                    "BitVec.ofBool (n_phase s)"
-                } else {
-                    "n_phase s"
-                },
-            )
+            .replace("@MEMORY@", &reference.project(m)?)
             .replace("@BINDER@", if shadows.len() == 1 { "_s" } else { "s" })
             .replace("@SHADOW@", &shadows.join(" ∧ "))
             .replace("@TAIL@", &tail.join(" ∧ "))
-            .replace("@WIDTH@", &w.to_string())
             .replace("@DRIVE@", &drive(flush))
             .replace("@LAST@", &(flush.len() - 1).to_string())
             .replace("@NS@", ns)
@@ -216,15 +183,21 @@ fn drive(flush: &[bool]) -> String {
         }
     }
     format!(
-        r#"theorem implementsPolicy (r : Run z) : @NS@.controller (trace z) policy := by
+        r#"theorem implementsPolicy (r : Run z) : @NS@.controller (trace z) (decisions (@NS@.arrivals (trace z))) := by
   let x := trace z
-  let select := fun i => policy (rank (@NS@.arrivals x) i)
+  let a := @NS@.arrivals x
+  let select := fun i => decisions a (rank a i)
   have run := connected r
   have first : ∀ k, @NS@.kill0 (x (k+1)) = ((@NS@.enter0 (x (k+1))).valid && select k) := by
     intro k
     have h := (pins _ (invariant r k).1).1
     rw [(invariant r k).2] at h
-    exact h
+    change @NS@.kill0 _ = ((a k).valid && dropAt (fold (Equiv.stream a k)) (a k).data) at h
+    change @NS@.kill0 (pipe (z (k+1))) = ((a k).valid && decisions a (rank a k))
+    rw [h]
+    cases v : (a k).valid
+    · simp
+    · rw [decision_at a k v]
   have rest : ∀ k, inactive (z (k+1)) := fun k => (pins _ (invariant r k).1).2.1
   obtain ⟨{},_⟩ := @NS@.clear (run.step 0) run.start
 {}  exact ⟨{},trivial⟩

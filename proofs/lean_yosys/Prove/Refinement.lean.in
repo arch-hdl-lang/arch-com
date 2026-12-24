@@ -1,0 +1,34 @@
+
+namespace @NS@Top
+-- Project physical cycles onto logical reference cycles. Clock is immaterial
+-- in the imported transition relation. A stalled input consumes no word.
+def specState (s : State) := Reference.pack (memory s) (n_data_in s) (n_rst s)
+
+theorem refinesRTL {z : Nat → State} (r : Run z) :
+    Reference.s_t (specState (z 0)) (specState (z 1)) = true ∧
+    ∀ k, let s := z (k+1)
+         let t := z (k+2)
+         (if (incoming s).valid then Reference.s_t (specState s) (specState t) = true
+          else Reference.readMem (specState t) = Reference.readMem (specState s)) ∧
+         @NS@.kill0 (pipe s) = ((incoming s).valid && Reference.n_discard (specState s)) := by
+  have enc (s : State) := Reference.encode (memory s) (n_data_in s) (n_rst s)
+  have mem (s : State) : Reference.readMem (specState s) = memory s := (enc s).1
+  have data (s : State) : Reference.n_data_in (specState s) = (incoming s).data := (enc s).2.1
+  have reset (s : State) : Reference.n_rst (specState s) = n_rst s := (enc s).2.2
+  constructor
+  · rewrite [(Reference.faithful _ _).1, reset, r.start, ite_eq_left rfl, mem]
+    exact (init _ _ (r.step 0) r.start).2
+  intro k
+  have inv := (invariant r k).1
+  have h := (advance _ _ (r.step (k+1)) (r.active k) inv).2
+  obtain ⟨a,_,_,v,b,_,_⟩ := pins _ inv
+  rw [v,b] at h a
+  have off := (reset _).trans (r.active k)
+  have f := Reference.faithful (specState (z (k+1))) (specState (z (k+2)))
+  dsimp only
+  rw [f.1, off, ite_eq_right (show ¬ (false = true) by decide), f.2 off]
+  simp only [mem, data] at h ⊢
+  exact ⟨h,a⟩
+
+#print axioms refinesRTL
+end @NS@Top
