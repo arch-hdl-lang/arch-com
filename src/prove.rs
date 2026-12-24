@@ -277,7 +277,7 @@ pub fn run(args: Args) -> Result<()> {
                 proof,
                 false,
                 if banked {
-                    format!("{summary}, sustained paired transfers on one nonempty queue after warm-up with at least four free slots")
+                    format!("{summary}, sustained paired transfers on one nonempty queue even at full capacity")
                 } else {
                     summary.to_owned()
                 },

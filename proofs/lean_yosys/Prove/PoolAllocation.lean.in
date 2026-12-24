@@ -1,0 +1,8 @@
+-- A simultaneous handoff moves ownership directly from the old head
+-- to the new tail. Only draw and giveBack change the free ring.
+def reuse (s : State) := push s && pop s && bypass s
+def draw (s : State) := push s && !reuse s
+def giveBack (s : State) := pop s && !reuse s
+def avail (s : State) := n_free_count_out s - bit (draw s)
+def chosen (s : State) :=
+  bif reuse s then hd s (n_dequeue_queue_number s) else free s 0

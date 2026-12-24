@@ -19,7 +19,6 @@ def pop (s : State) := n_dequeue_valid s && n_dequeue_ready s
 def put (s : State) (q : Q) := push s && n_enqueue_queue_number s == q
 def get (s : State) (q : Q) := pop s && n_dequeue_queue_number s == q
 def left (s : State) (q : Q) := count s q - bit (get s q)
-def avail (s : State) := n_free_count_out s - bit (push s)
 def free (s : State) (i : I) : A :=
   let a := n_free_rd_ptr s + i.setWidth 4
   @flist@
@@ -36,6 +35,8 @@ def hd (s : State) (q : Q) : A :=
 def tl (s : State) (q : Q) : A :=
   bif n_eq1_valid s && n_eq1_qn s == q then n_free_slot_rd_data s else field (n_tail_arr s) q
 def reply (s : State) := bif n_dq1_data_hit s then n_dq1_data s else n_data_rd_data s
+def bypass (_ : State) := false
+@allocation@
 def clean (s : State) :=
   (n_eq1_valid s && n_eq1_first s && n_dq1_follow s && n_eq1_qn s == n_dq1_qn s) = false
 def total (s : State) : BitVec 8 :=
@@ -70,24 +71,24 @@ theorem setup (h : s_t s t) (r : n_rst s = false) (c : cold s)
 
 theorem controls (h : s_t s t) (r : n_rst s = false) (v : live s) (q : Q) :
     live t ∧ (count s q).ule 16 ∧ (n_free_count_out s).ule 16 ∧
-    (push s → n_free_count_out s ≠ 0) ∧
+    (draw s → n_free_count_out s ≠ 0) ∧
     n_dequeue_ready s = (count s (n_dequeue_queue_number s) != 0) ∧
-    count t q = left s q + bit (put s q) ∧ n_free_count_out t = avail s + bit (pop s) ∧
+    count t q = left s q + bit (put s q) ∧ n_free_count_out t = avail s + bit (giveBack s) ∧
     (get s q → count s q ≠ 0) ∧ (put s q → n_free_count_out s ≠ 0) ∧
     n_dq1_valid t = pop s ∧ n_dequeue_resp_valid t = n_dq1_valid s ∧ n_dequeue_data t = reply s ∧
     «n_dmem.clk» s = n_clk s ∧ «n_nptr.clk» s = n_clk s ∧ «n_flist.clk» s = n_clk s := by
   cases s; cases t; unfold_pool; bv_decide (config := {timeout := 90})
 
 theorem memory (h : s_t s t) (r : n_rst s = false) (v : live s) (i : I) (a : A) (q : Q) :
-    (i.ult (avail s) → free t i = free s (i + bit (push s))) ∧
-    (pop s → free t (avail s) = hd s (n_dequeue_queue_number s)) ∧
-    data t a = (bif push s && a == free s 0 then n_enqueue_data s else data s a) ∧
+    (i.ult (avail s) → free t i = free s (i + bit (draw s))) ∧
+    (giveBack s → free t (avail s) = hd s (n_dequeue_queue_number s)) ∧
+    data t a = (bif push s && a == chosen s then n_enqueue_data s else data s a) ∧
     link t a = (bif push s && left s (n_enqueue_queue_number s) != 0 &&
-      a == tl s (n_enqueue_queue_number s) then free s 0 else link s a) ∧
+      a == tl s (n_enqueue_queue_number s) then chosen s else link s a) ∧
     (get s q → reply t = data s (hd s q)) ∧
     (left s q ≠ 0 → hd t q = (bif get s q then link s (hd s q) else hd s q)) ∧
-    (left s q = 0 → put s q → hd t q = free s 0) ∧
-    tl t q = (bif put s q then free s 0 else tl s q) := by
+    (left s q = 0 → put s q → hd t q = chosen s) ∧
+    tl t q = (bif put s q then chosen s else tl s q) := by
   cases s; cases t; unfold_pool; bv_decide (config := {timeout := 90})
 end Pool
 @sizes@

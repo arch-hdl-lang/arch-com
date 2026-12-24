@@ -491,6 +491,25 @@ impl<'a> SimCodegen<'a> {
                         cpp.push_str(&format!("  _r2_{out_name} = _r_{out_name};\n"));
                     }
                 }
+                // For explicit read_first, sample the old word and validity
+                // before committing a same-address write, as in the SV.
+                let read_first = r.write_mode == Some(crate::ast::RamWriteMode::ReadFirst);
+                let mut read = String::new();
+                if matches!(r.latency, 1 | 2) {
+                    read.push_str(&format!("  if ({rpfx}_en) {{\n"));
+                    read.push_str(&read_check(&rd_addr, "    "));
+                    if is_wide {
+                        read.push_str(&format!(
+                            "    memcpy(&_r_{out_name}, &_mem[{rpfx}_addr], sizeof({elem_ty}));\n"
+                        ));
+                    } else {
+                        read.push_str(&format!("    _r_{out_name} = _mem[{rpfx}_addr];\n"));
+                    }
+                    read.push_str("  }\n");
+                }
+                if read_first {
+                    cpp.push_str(&read);
+                }
                 // Write path
                 cpp.push_str(&format!("  if ({wpfx}_en) {{\n"));
                 if is_wide {
@@ -502,19 +521,8 @@ impl<'a> SimCodegen<'a> {
                 }
                 cpp.push_str(&write_mark(&wr_addr));
                 cpp.push_str("  }\n");
-                // Read path
-                match r.latency {
-                    1 | 2 => {
-                        cpp.push_str(&format!("  if ({rpfx}_en) {{\n"));
-                        cpp.push_str(&read_check(&rd_addr, "    "));
-                        if is_wide {
-                            cpp.push_str(&format!("    memcpy(&_r_{out_name}, &_mem[{rpfx}_addr], sizeof({elem_ty}));\n"));
-                        } else {
-                            cpp.push_str(&format!("    _r_{out_name} = _mem[{rpfx}_addr];\n"));
-                        }
-                        cpp.push_str("  }\n");
-                    }
-                    0 | _ => {}
+                if !read_first {
+                    cpp.push_str(&read);
                 }
             }
             RamKind::TrueDual => {

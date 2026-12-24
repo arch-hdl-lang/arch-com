@@ -5,7 +5,7 @@ set_option maxRecDepth 8192
 variable {s t : State}
 def pool (s : State) (i : Nat) := free s (BitVec.ofNat @count@ i)
 def advance (s : State) (p : Slots) : Slots := fun q i =>
-  if i < keep s q then p q (i + num (get s q)) else pool s 0
+  if i < keep s q then p q (i + num (get s q)) else chosen s
 
 -- All live positions (including the free-list suffix) own distinct cells.
 structure Layout (s : State) (p : Slots) : Prop where
@@ -31,7 +31,7 @@ theorem sizes (e : Edge s t) (q : Q) :
   exact lengths _ _ _ bd ne
 
 theorem stocks (e : Edge s t) :
-    stock s = remain s + num (push s) ∧ stock t = remain s + num (pop s) := by
+    stock s = remain s + num (draw s) ∧ stock t = remain s + num (giveBack s) := by
   obtain ⟨_,_,bd,ready,_,_,ct,_⟩ := controls e.step e.off e.active 0
   unfold stock remain avail
   rw [ct]
@@ -42,41 +42,40 @@ theorem kept (e : Edge s t) {q : Q} {i : Nat} (h : i < keep s q) :
     i + num (get s q) < size s q := by rw [(sizes e q).1]; omega
 
 theorem appended (e : Edge s t) {q : Q} {i : Nat} (h : i < size t q) (l : ¬i < keep s q) :
-    i = keep s q ∧ put s q ∧ q = n_enqueue_queue_number s ∧ 0 < stock s := by
+    i = keep s q ∧ put s q ∧ q = n_enqueue_queue_number s ∧ push s := by
   rw [(sizes e q).2] at h
-  have a := (stocks e).1
   cases b : put s q with
   | false => simp [b,num] at h; omega
   | true =>
     have info := b
     simp [put] at info
     simp [b,num] at h
-    simp [num,info.1] at a
-    exact ⟨by omega,rfl,info.2.symm,by omega⟩
+    exact ⟨by omega,rfl,info.2.symm,info.1⟩
 
 theorem recycled (e : Edge s t) {j : Nat} (h : j < stock t) (l : ¬j < remain s) :
     j = remain s ∧ 0 < size s (n_dequeue_queue_number s) ∧
     num (get s (n_dequeue_queue_number s)) = 1 ∧ pool t j = hd s (n_dequeue_queue_number s) := by
   rw [(stocks e).2] at h
-  cases b : pop s with
+  cases b : giveBack s with
   | false => simp [b,num] at h; omega
   | true =>
     simp [b,num] at h
+    have g : pop s := (Bool.and_eq_true_iff.mp b).1
     have v := (sizes e (n_dequeue_queue_number s)).1
-    simp [get,b,num] at v
-    refine ⟨by omega,by omega,by simp [get,b,num],?_⟩
+    simp [get,g,num] at v
+    refine ⟨by omega,by omega,by simp [get,g,num],?_⟩
     rw [show j = remain s by omega]
     simpa [pool,remain] using (memory e.step e.off e.active 0 0 0).2.1 b
 
 theorem retained (e : Edge s t) {j : Nat} (l : j < remain s) :
-    j + num (push s) < stock s ∧ pool t j = pool s (j + num (push s)) := by
+    j + num (draw s) < stock s ∧ pool t j = pool s (j + num (draw s)) := by
   refine ⟨by rw [(stocks e).1]; omega,?_⟩
   have a := (memory e.step e.off e.active (BitVec.ofNat @count@ j) 0 0).1
   have b : (BitVec.ofNat @count@ j).ult (avail s) := by
     unfold remain at l
     simp [BitVec.ult]; omega
   specialize a b
-  cases v : push s <;> simpa [pool,bit,num,v,BitVec.ofNat_add] using a
+  cases v : draw s <;> simpa [pool,bit,num,v,BitVec.ofNat_add] using a
 
 theorem separate (e : Edge s t) (L : Layout s p) {q : Q} {i : Nat}
     (h : i < keep s q) (pop1 : num (get s (n_dequeue_queue_number s)) = 1)
@@ -88,6 +87,28 @@ theorem separate (e : Edge s t) (L : Layout s p) {q : Q} {i : Nat}
   rw [a,pop1] at b
   omega
 
+-- The chosen slot is either removed from the free prefix or is exactly
+-- the just-popped slot. In the latter case it cannot also be recycled.
+theorem allocation (e : Edge s t) (h : push s) :
+    (chosen s = pool s 0 ∧ 0 < stock s ∧ draw s) ∨
+    (chosen s = hd s (n_dequeue_queue_number s) ∧
+      0 < size s (n_dequeue_queue_number s) ∧
+      num (get s (n_dequeue_queue_number s)) = 1 ∧ giveBack s = false) := by
+  cases u : reuse s
+  · have d : draw s := by simp [draw,u,h]
+    left
+    exact ⟨by simp [chosen,u,pool],by rw [(stocks e).1,d]; simp [num],d⟩
+  · have g : pop s := (Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp u).1).2
+    right
+    refine ⟨by simp [chosen,u],?_,by simp [get,g,num],by simp [giveBack,u]⟩
+    rw [(sizes e _).1]; simp [get,g,num]
+
+theorem apartChosen (e : Edge s t) (L : Layout s p) {q : Q} {i : Nat}
+    (hi : i < keep s q) (h : push s) : p q (i + num (get s q)) ≠ chosen s := by
+  rcases allocation e h with ⟨a,nz,_⟩|⟨a,nz,g,_⟩
+  · rw [a]; exact L.apart _ _ _ (kept e hi) nz
+  · rw [a]; exact separate e L hi g nz
+
 theorem distinct (e : Edge s t) (L : Layout s p) (q : Q) (i : Nat) (u : Q) (j : Nat)
     (hi : i < size t q) (hj : j < size t u)
     (eq : advance s p q i = advance s p u j) : q = u ∧ i = j := by
@@ -95,8 +116,8 @@ theorem distinct (e : Edge s t) (L : Layout s p) (q : Q) (i : Nat) (u : Q) (j : 
   split at eq <;> rename_i a <;> split at eq <;> rename_i b
   · obtain ⟨rfl,idx⟩ := L.unique _ _ _ _ (kept e a) (kept e b) eq
     exact ⟨rfl,by omega⟩
-  · exact absurd eq (L.apart _ _ _ (kept e a) (appended e hj b).2.2.2)
-  · exact absurd eq.symm (L.apart _ _ _ (kept e b) (appended e hi a).2.2.2)
+  · exact absurd eq (apartChosen e L a (appended e hj b).2.2.2)
+  · exact absurd eq.symm (apartChosen e L b (appended e hi a).2.2.2)
   · obtain ⟨rfl,_,rfl,_⟩ := appended e hi a
     obtain ⟨rfl,_,r,_⟩ := appended e hj b
     rw [← r]; exact ⟨rfl,rfl⟩
@@ -109,17 +130,23 @@ theorem disjoint (e : Edge s t) (L : Layout s p) (q : Q) (i j : Nat)
     rw [eq]
     split <;> rename_i a
     · exact L.apart _ _ _ (kept e a) bound
-    · obtain ⟨_,putq,_,nz⟩ := appended e hi a
-      intro same
-      have eq0 := L.fresh _ _ nz bound same
-      have v := (Bool.and_eq_true _ _).mp putq
-      simp [num,v.1] at eq0
+    · rcases allocation e (appended e hi a).2.2.2 with ⟨ch,nz,d⟩|⟨ch,nz,_⟩
+      · rw [ch]
+        intro same
+        have eq0 := L.fresh _ _ nz bound same
+        simp [num,d] at eq0
+      · rw [ch,L.first _ nz]
+        exact L.apart _ _ _ nz bound
   · obtain ⟨_,nz,g,eq⟩ := recycled e hj b
     rw [eq]
     split <;> rename_i a
     · exact separate e L a g nz
-    · rw [L.first _ nz]
-      exact Ne.symm (L.apart _ _ _ nz (appended e hi a).2.2.2)
+    · rcases allocation e (appended e hi a).2.2.2 with ⟨ch,pos,_⟩|⟨_,_,_,skip⟩
+      · rw [ch,L.first _ nz]
+        exact Ne.symm (L.apart _ _ _ nz pos)
+      · rw [(stocks e).2,skip] at hj
+        simp [num] at hj
+        contradiction
 
 theorem freeUnique (e : Edge s t) (L : Layout s p) (i j : Nat)
     (hi : i < stock t) (hj : j < stock t) (eq : pool t i = pool t j) : i = j := by
@@ -193,7 +220,7 @@ theorem links (e : Edge s t) (L : Layout s p) (q : Q) (i : Nat) (hi : i+1 < size
     have b := (Bool.and_eq_true _ _).mp hp
     have ne : left s q ≠ 0 := fun h => by simp [keep,h] at lt
     rw [← hq,L.last _ (by omega)]
-    simp [b.1,show i + num (get s q) = size s q - 1 by omega,pool]
+    simp [b.1,show i + num (get s q) = size s q - 1 by omega]
     exact fun h => (ne h).elim
 
 theorem preserve (e : Edge s t) (L : Layout s p) : Layout t (advance s p) :=
@@ -362,15 +389,14 @@ theorem move (r : Run x) (q : Q) (k : Nat) :
       cases h : push s with
       | false => rfl
       | true =>
-        have nz : 0 < stock s := by rw [(stocks e).1,h]; simp [num]
-        have ne : p q (i + num (get s q)) ≠ free s 0 := l.apart _ _ _ (kept e lt) nz
+        have ne := apartChosen e l lt h
         rw [beq_eq_false_iff_ne.mpr ne]; rfl
     · obtain ⟨idx,putq,_,_⟩ := appended e hi lt
       rw [List.getElem_append_right (by simp [rest]; omega)]
       have h := (Bool.and_eq_true _ _).mp putq
-      obtain ⟨_,_,word,_⟩ := memory e.step e.off e.active 0 (free s 0) q
-      have result : data t (pool s 0) = n_enqueue_data s := by
-        rw [show pool s 0 = free s 0 from rfl,word,h.1]; simp [s]
+      obtain ⟨_,_,word,_⟩ := memory e.step e.off e.active 0 (chosen s) q
+      have result : data t (chosen s) = n_enqueue_data s := by
+        rw [word,h.1]; simp [s]
       simp only [pending,List.getElem_ofFn,slots,advance]
       simp [accepted,event,putq,rest,idx,s]; exact result
   rw [rear,← List.append_assoc,front]

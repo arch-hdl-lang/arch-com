@@ -24,7 +24,10 @@ bool scoreboard(D& d, In& in, Out& out) {
         d.dequeue_queue_number = dst;
         d.clk = 0;
         d.eval();
-        if (d.free_count_out != free || (!free && d.enqueue_ready)) return false;
+        if (d.free_count_out != free) return false;
+        const bool releasing = pop && !queues[dst].empty();
+        if (releasing && !d.enqueue_ready) return false;
+        if (!free && !releasing && d.enqueue_ready) return false;
         if (bool(d.dequeue_ready) != !queues[dst].empty()) return false;
         // wait_init has already primed the allocator. Check readiness before
         // masking valid, so a throughput regression cannot hide as backpressure.
@@ -47,15 +50,24 @@ bool scoreboard(D& d, In& in, Out& out) {
         }
         return true;
     };
-    // Last-word replacement, then repeated link forwarding at depth two,
-    // then two complete ring revolutions at the minimum guaranteed headroom.
+    // Exercise singleton replacement and every low-stock case through full.
+    // A fill timeout makes a stuck independent enqueue a test failure.
     constexpr unsigned qn = 255;
-    for (unsigned depth : {1u, 2u, 16380u}) {
-        while (queues[qn].size() < depth)
+    for (unsigned depth : {1u, 2u, 16380u, 16381u, 16382u, 16383u, 16384u}) {
+        for (unsigned i = 0; queues[qn].size() < depth && i < 20000; ++i)
             if (!cycle(true, qn, false, qn)) return false;
+        if (queues[qn].size() != depth) return false;
         for (unsigned i = 0; i < 32768; ++i)
             if (!cycle(true, qn, true, qn) || queues[qn].size() != depth) return false;
     }
+    // Full with no pop or an empty source must reject the push. Move one
+    // word to queue zero, then replace that singleton at the same address
+    // every cycle. This distinguishes old and new payloads on RAM collisions.
+    if (free || !cycle(true, 0, false, qn) || !cycle(true, 0, true, 0)) return false;
+    if (!cycle(true, 0, true, qn) || queues[0].size() != 1) return false;
+    for (unsigned i = 0; i < 4096; ++i)
+        if (!cycle(true, 0, true, 0) || free || queues[0].size() != 1) return false;
+    if (!cycle(true, qn, true, 0) || free || !queues[0].empty()) return false;
     while (!queues[qn].empty()) if (!cycle(false, 0, true, qn)) return false;
     for (unsigned i = 0; i < 20000 && free; ++i)
         if (!cycle(true, i % 256, false, 0)) return false;

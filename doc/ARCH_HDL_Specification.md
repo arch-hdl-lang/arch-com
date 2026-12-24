@@ -3433,6 +3433,13 @@ ROM requires an `init` clause. No write-enable or write-data signals are permitt
 
 **11.4 Simple Dual-Port RAM**
 
+For a synchronous `simple_dual` RAM (latency 1 or 2), `write: read_first;`
+requires a simultaneous same-address read and write to sample the pre-write
+word. The new word is visible to subsequent reads. Both native simulation
+and the nonblocking SystemVerilog implementation support this mode. Use
+a memory primitive that guarantees old data on mixed-port collisions.
+Without an explicit policy, avoid relying on collision behavior.
+
 +-----------------------------------------------------------------------------------+
 | *ram_simple_dual.arch*                                                            |
 |                                                                                   |

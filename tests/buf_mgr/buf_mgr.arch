@@ -118,15 +118,22 @@ module BufMgr
   wire tail: UInt<14>;
   let same_queue: Bool = enqueue_queue_number == dequeue_queue_number;
   let can_pop: Bool = setup_done and (dq_count != 0);
-  let can_push: Bool = setup_done and (fl_buf_count != 0);
   let pop: Bool = can_pop and dequeue_valid;
+  // An accepted pop supplies a slot even if the prefetch FIFO is empty.
+  // The data RAM samples the old word before overwriting that address.
+  let can_push: Bool = setup_done and ((fl_buf_count != 0) or pop);
   let push: Bool = can_push and enqueue_valid;
   let first: Bool = (eq_count == 0) or (same_queue and pop and (eq_count == 1));
   let head: UInt<14> = dq1_follow and (dq1_qn == dequeue_queue_number)
     ? next_ptr_rd_data : saved_head;
 
+  let reuse: Bool = push and pop and (fl_buf_count == 0);
+  let allocated: UInt<14> = reuse ? head : fl_buf0;
+  let draw: Bool = push and (not reuse);
+  let release_slot: Bool = pop and (not reuse);
+
   // Forward the registered successor on a consecutive pop while committing
-  // it to the head file. A simultaneous last-pop and push installs fl_buf0
+  // it to the head file. A simultaneous last-pop and push installs allocated
   // through write[1] instead of following an invalid link.
   inst heads: QueueHeads
     clk <- clk;
@@ -137,7 +144,7 @@ module BufMgr
     write[0].data <- next_ptr_rd_data;
     write[1].en <- push and first;
     write[1].addr <- enqueue_queue_number;
-    write[1].data <- fl_buf0;
+    write[1].data <- allocated;
   end inst heads
   inst tails: QueueTails
     clk <- clk;
@@ -145,7 +152,7 @@ module BufMgr
     read.data -> tail;
     write.en <- push;
     write.addr <- enqueue_queue_number;
-    write.data <- fl_buf0;
+    write.data <- allocated;
   end inst tails
   let setup_queue: UInt<8> = setup_ctr_val.trunc<8>();
   let eq_after: UInt<15> = eq_count +% 15'd1;
@@ -166,7 +173,7 @@ module BufMgr
   inst dmem: DataMem
     clk <- clk;
     wr_port.en <- push;
-    wr_port.addr <- fl_buf0;
+    wr_port.addr <- allocated;
     wr_port.data <- enqueue_data;
     rd_port.en <- pop;
     rd_port.addr <- head;
@@ -176,7 +183,7 @@ module BufMgr
     clk <- clk;
     wr_port.en <- push and not first;
     wr_port.addr <- tail;
-    wr_port.data <- fl_buf0;
+    wr_port.data <- allocated;
     rd_port.en <- pop;
     rd_port.addr <- head;
     rd_port.data -> next_ptr_rd_data;
@@ -187,10 +194,10 @@ module BufMgr
   let fetch: Bool = setup_done and (pending < 4) and (pending.zext<15>() < free_count);
   let rd: UInt<14> = free_rd_ptr +% pending.zext<14>();
   let wr: UInt<14> = setup_done ? (free_rd_ptr +% free_count.trunc<14>()) : setup_ctr_val;
-  let recycling: Bool = pop or (not setup_done);
+  let recycling: Bool = release_slot or (not setup_done);
   let recycled: UInt<14> = setup_done ? head : setup_ctr_val;
   let arriving: UInt<14> = bank_d2 ? fbank1_rd_data : fbank0_rd_data;
-  let after_pop: UInt<3> = fl_buf_count -% push.zext<3>();
+  let after_pop: UInt<3> = fl_buf_count -% draw.zext<3>();
 
   inst fbank0: FreeListBank
     clk <- clk;
@@ -222,15 +229,15 @@ module BufMgr
     bank_d1 <= rd.trunc<1>();
     bank_d2 <= bank_d1;
     fl_buf_count <= after_pop +% fl_pipe_d2.zext<3>();
-    if push
+    if draw
       fl_buf0 <= fl_buf1;
       fl_buf1 <= fl_buf2;
       fl_buf2 <= fl_buf3;
       free_rd_ptr <= free_rd_ptr +% 1;
-      if not pop
+      if not release_slot
         free_count <= free_count -% 1;
       end if
-    elsif pop
+    elsif release_slot
       free_count <= free_count +% 1;
     end if
     if fl_pipe_d2
