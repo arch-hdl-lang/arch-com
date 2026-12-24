@@ -109,7 +109,7 @@ Five paths:
 arch prove tests/pipeline_wait_control.arch        # waits, stalls and flushes
 arch prove tests/pipeline_wait_chain.arch          # independently waiting stages
 arch prove tests/pipeline_multi_wait.arch          # three independently timed waits
-arch prove tests/pipeline_wait_stage.arch          # variable-latency memory response
+arch prove tests/pipeline_wait_stage.arch          # request ID, sampled reply and writeback
 arch prove examples/cpu_pipeline.arch               # stalls, branch flushes and writeback
 arch prove examples/nic400/Nic400ArbiterPolicy.arch  # highest QoS, rotate among ties
 arch prove examples/nic400/Nic400ArCdcFifo.arch     # independent read and write clocks

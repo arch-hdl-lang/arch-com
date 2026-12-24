@@ -1,0 +1,230 @@
+
+-- i is the acceptance cycle, j the internal dispatch, k the sample edge.
+-- A second request can enter Fetch on j, so its current address cannot
+-- identify the owner of a delayed response.
+def Dispatched (x : Nat → State) (i j : Nat) : Prop :=
+  (issue (cycle x j)).valid = true ∧ (fetchPath x).tag j = i
+
+def Owner (x : Nat → State) (i k : Nat) : Prop :=
+  ∃ j, j ≤ k ∧ Dispatched x i j ∧
+    ∀ t, j < t → t ≤ k → busy (cycle x t) = true
+
+def Sampled (x : Nat → State) (i k : Nat) : Prop :=
+  (sample (cycle x k)).valid = true ∧ (servicePath x).tag (k+1) = i
+
+def Delivered (x : Nat → State) (i n : Nat) : Prop :=
+  (last (cycle x n)).valid = true ∧ (ghost x).tag n = i
+
+private theorem edge (r : Run x) (k : Nat) :
+    Link (front (cycle x k)) (incoming (cycle x k)) (front (cycle x (k+1)))
+      (busy (cycle x k)) false ∧
+    busy (cycle x (k+1)) = ((busy (cycle x k) || (issue (cycle x k)).valid) && !ready (cycle x k)) ∧
+    Link (result (cycle x k)) (sample (cycle x k)) (result (cycle x (k+1))) false false ∧
+    Link (last (cycle x k)) (send (result (cycle x k)) false) (last (cycle x (k+1))) false false := by
+  obtain ⟨_,a,b,c,d,_⟩ := transition (r.step (k+1)) (r.active k) (r.active (k+1)) (invariant r k)
+  exact ⟨a,b,c,d⟩
+
+private theorem fetch_tag (x : Nat → State) (j : Nat) :
+    (fetchPath x).tag (j+1) = if busy (cycle x j) then (fetchPath x).tag j else j := by
+  cases h : busy (cycle x j) <;> simp [fetchPath,Ghost.stage,Ghost.slot,paused,h]
+
+private theorem fetched (r : Run x) (j : Nat) (v : (front (cycle x j)).valid = true) :
+    let i := (fetchPath x).tag j
+    i < j ∧ (incoming (cycle x i)).valid = true ∧
+    (front (cycle x j)).data = (incoming (cycle x i)).data ∧
+    ∀ t, i < t → t < j → busy (cycle x t) = true := by
+  induction j with
+  | zero =>
+    have h : (front (cycle x 0)).valid = false := (clear (r.step 0) r.start).2.1
+    simp [h] at v
+  | succ j ih =>
+    obtain ⟨_,valid,data⟩ := (edge r j).1
+    have d := data v
+    dsimp only
+    rw [fetch_tag,d]
+    cases h : busy (cycle x j) with
+    | false => simp [incoming,h]; omega
+    | true =>
+      simp [h] at valid ⊢
+      obtain ⟨lt,a,b,c⟩ := ih (valid ▸ v)
+      refine ⟨by omega,a,b,?_⟩
+      intro t lo hi
+      by_cases eq : t = j
+      · exact eq.symm ▸ h
+      · exact c t lo (by omega)
+
+theorem request_provenance (r : Run x) {i j : Nat} (d : Dispatched x i j) :
+    i < j ∧ (incoming (cycle x i)).valid = true ∧
+    (issue (cycle x j)).data = (incoming (cycle x i)).data ∧
+    ∀ t, i < t → t < j → busy (cycle x t) = true := by
+  obtain ⟨v,rfl⟩ := d
+  exact fetched r j (Bool.and_eq_true_iff.mp v).1
+
+private theorem service_tag (x : Nat → State) (k : Nat) :
+    (servicePath x).tag (k+1) =
+      if busy (cycle x k) then (servicePath x).tag k else (fetchPath x).tag k := by
+  cases h : busy (cycle x k) <;> simp [servicePath,Ghost.join,Ghost.stage,Ghost.slot,paused,h]
+
+private theorem owner_step (r : Run x) (k : Nat)
+    (active : (busy (cycle x k) || (issue (cycle x k)).valid) = true) :
+    Owner x ((servicePath x).tag (k+1)) k := by
+  induction k with
+  | zero =>
+    obtain ⟨_,a,b,_⟩ := clear (r.step 0) r.start
+    simp [cycle,issue,send,a,b] at active
+  | succ k ih =>
+    rw [service_tag]
+    cases h : busy (cycle x (k+1)) with
+    | false =>
+      simp [h] at active ⊢
+      exact ⟨k+1,by omega,⟨active,rfl⟩,by intros; omega⟩
+    | true =>
+      simp only [ite_true]
+      have prev := (Bool.and_eq_true_iff.mp ((edge r k).2.1.symm.trans h)).1
+      obtain ⟨j,le,d,held⟩ := ih prev
+      refine ⟨j,by omega,d,?_⟩
+      intro t lo hi
+      by_cases eq : t = k+1
+      · exact eq.symm ▸ h
+      · exact held t lo (by omega)
+
+theorem sample_owner (r : Run x) {i k : Nat} (s : Sampled x i k) : Owner x i k := by
+  obtain ⟨v,rfl⟩ := s
+  exact owner_step r k (Bool.and_eq_true_iff.mp v).1
+
+-- A sample reaches the result register and then the output register.
+theorem response_provenance (r : Run x) (i k : Nat) :
+    (Delivered x i (k+2) ↔ Sampled x i k) ∧
+    (Sampled x i k → (last (cycle x (k+2))).data = (sample (cycle x k)).data) := by
+  obtain ⟨_,a,b⟩ := (edge r k).2.2.1
+  obtain ⟨_,c,d⟩ := (edge r (k+1)).2.2.2
+  simp [send] at a b c d
+  have tag : (ghost x).tag (k+2) = (servicePath x).tag (k+1) := by
+    simp [ghost,Ghost.join,Ghost.stage,Ghost.slot]
+  exact ⟨by simp only [Delivered,Sampled,c,a,tag],
+    fun h => (d (c.trans (a.trans h.1))).trans (b (a.trans h.1))⟩
+
+theorem payload_provenance (r : Run x) {i n : Nat} (delivered : Delivered x i n) :
+    (incoming (cycle x i)).valid = true ∧
+    ∃ j k, i < j ∧ j ≤ k ∧ n = k+2 ∧ Dispatched x i j ∧
+      (issue (cycle x j)).data = (incoming (cycle x i)).data ∧
+      (∀ t, j < t → t ≤ k → busy (cycle x t) = true) ∧
+      Sampled x i k ∧ (last (cycle x n)).data = (sample (cycle x k)).data := by
+  obtain ⟨_,_,_,a,b⟩ := clear (r.step 0) r.start
+  have v := delivered.1
+  match n with
+  | 0 => simp [cycle,b] at v
+  | 1 =>
+    have g := (edge r 0).2.2.2.2.1
+    simp [send,cycle,a] at g
+    exact False.elim (Bool.false_ne_true (g.symm.trans v))
+  | k+2 =>
+    obtain ⟨iff',data⟩ := response_provenance r i k
+    have sample_ok := iff'.mp delivered
+    obtain ⟨j,le,dispatch,held⟩ := sample_owner r sample_ok
+    obtain ⟨lt,accepted,addr,_⟩ := request_provenance r dispatch
+    exact ⟨accepted,j,k,lt,le,rfl,dispatch,addr,held,sample_ok,data sample_ok⟩
+
+private theorem sent_iff (x : Nat → State) (i n : Nat) :
+    i ∈ (ghost x).sent n ↔ Delivered x i n := by
+  cases v : (last (cycle x n)).valid <;>
+    simp [Ghost.Path.sent,Ghost.ids,words,Ghost.mark,ghost_erasure,Delivered,v] <;> grind
+
+private theorem before_delivery (r : Run x) {i n : Nat} (d : Delivered x i n) :
+    (history (ghost x).sent n).count i = 0 := by
+  have h := ghost_conservation r i (n+1)
+  rw [history,List.count_append] at h
+  have p := List.count_pos_iff.mpr ((sent_iff x i n).mpr d)
+  split at h <;> omega
+
+theorem unique_delivery (r : Run x) {i m n : Nat}
+    (a : Delivered x i m) (b : Delivered x i n) : m = n := by
+  have ordered {u v : Nat} (hu : Delivered x i u) (hv : Delivered x i v) : ¬u < v := by
+    intro lt
+    have seen : i ∈ history (ghost x).sent v := by
+      apply (YosysLean.Fifo.grows (ghost x).sent (show u+1 ≤ v from lt)).subset
+      rw [history]
+      exact List.mem_append_right _ ((sent_iff x i u).mpr hu)
+    have pos := List.count_pos_iff.mpr seen
+    rw [before_delivery r hv] at pos
+    omega
+  exact Nat.le_antisymm (Nat.le_of_not_gt (ordered b a)) (Nat.le_of_not_gt (ordered a b))
+
+theorem unique_dispatch (r : Run x) {i j k : Nat}
+    (a : Dispatched x i j) (b : Dispatched x i k) : j = k := by
+  have first {u v : Nat} (hu : Dispatched x i u) (hv : Dispatched x i v) : ¬u < v := by
+    intro lt
+    have active := (request_provenance r hv).2.2.2 u (request_provenance r hu).1 lt
+    have issued := hu.1
+    simp [issue,send,active] at issued
+  exact Nat.le_antisymm (Nat.le_of_not_gt (first b a)) (Nat.le_of_not_gt (first a b))
+
+-- A delayed sample belongs to the previous request even if the address
+-- and data bits cannot distinguish it from the younger word in Fetch.
+theorem delayed_reply (r : Run x) {i j k : Nat} (d : Dispatched x i j)
+    (s : Sampled x i k) (delay : j < k) :
+    (fetchPath x).tag k = j ∧ (fetchPath x).tag k ≠ i ∧
+      (front (cycle x k)).data = (incoming (cycle x j)).data := by
+  obtain ⟨u,_,du,held⟩ := sample_owner r s
+  have same := unique_dispatch r d du
+  subst u
+  have free : busy (cycle x j) = false := by
+    have v := d.1
+    simp [issue,send] at v
+    exact v.2
+  have hold (t : Nat) (lo : j < t) (hi : t ≤ k) :
+      (fetchPath x).tag t = j ∧ (front (cycle x t)).valid = true := by
+    induction lo with
+    | refl =>
+      rw [fetch_tag,(edge r j).1.2.1]
+      simp [free,incoming]
+    | @step t lt ih =>
+      rw [fetch_tag,(edge r t).1.2.1]
+      simpa [held t lt (by omega)] using ih (by omega)
+  obtain ⟨tag,v⟩ := hold k delay (Nat.le_refl _)
+  have data := (fetched r k v).2.2.1
+  rw [tag] at data
+  exact ⟨tag,by rw [tag]; exact Nat.ne_of_gt (request_provenance r d).1,data⟩
+
+theorem unique_sample (r : Run x) {i k l : Nat} (a : Sampled x i k) (b : Sampled x i l) :
+    k = l := by
+  have h := unique_delivery r ((response_provenance r i k).1.mpr a)
+    ((response_provenance r i l).1.mpr b)
+  omega
+
+-- Fairness supplies existence only. The tag and payload checks above
+-- still hold if a later transaction waits forever.
+theorem end_to_end (r : Run x) (fair : FairRun x) (i : Nat)
+    (accepted : (incoming (cycle x i)).valid = true) :
+    ∃ j k, i < j ∧ j ≤ k ∧ Dispatched x i j ∧ Sampled x i k ∧ Delivered x i (k+2) ∧
+      (issue (cycle x j)).data = (incoming (cycle x i)).data ∧
+      (last (cycle x (k+2))).data = (sample (cycle x k)).data ∧
+      (∀ t, Dispatched x i t → t = j) ∧ (∀ t, Sampled x i t → t = k) ∧
+      (∀ t, Delivered x i t → t = k+2) := by
+  have start : (arrivals x i).valid = true := accepted
+  obtain ⟨n,_,out | lost⟩ := (tracks r).live fair i i
+    (by simp [Ghost.ids,words,Ghost.mark,start])
+  · have done := (sent_iff x i n).mp out
+    obtain ⟨_,j,k,lt,le,rfl,d,addr,_,s,data⟩ := payload_provenance r done
+    exact ⟨j,k,lt,le,d,s,done,addr,data,fun _ h => unique_dispatch r h d,
+      fun _ h => unique_sample r h s,fun _ h => unique_delivery r h done⟩
+  · simp [no_loss] at lost
+
+-- Lift a contract on internal dispatch and the sampled reply to a
+-- contract between the original input and the observable output.
+theorem response_contract (r : Run x)
+    (spec : BitVec @AW@ → BitVec @DW@ → Prop)
+    (env : ∀ j k, j ≤ k → (issue (cycle x j)).valid = true →
+      (∀ t, j < t → t ≤ k → busy (cycle x t) = true) →
+      (sample (cycle x k)).valid = true →
+      spec (issue (cycle x j)).data (sample (cycle x k)).data)
+    {i n : Nat} (d : Delivered x i n) :
+    spec (incoming (cycle x i)).data (last (cycle x n)).data := by
+  obtain ⟨_,j,k,_,le,_,dispatch,addr,held,s,data⟩ := payload_provenance r d
+  rw [← addr,data]
+  exact env j k le dispatch.1 held s.1
+
+#print axioms delayed_reply
+#print axioms payload_provenance
+#print axioms end_to_end
+#print axioms response_contract

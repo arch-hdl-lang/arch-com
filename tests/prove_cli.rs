@@ -419,6 +419,10 @@ fn pipeline_wait_delivery_and_mutations() {
         let log = report(out);
         assert!(
             ok && log.contains(&format!("PROVED {name} "))
+                && log.contains("Pipe.payload_provenance")
+                && log.contains("Pipe.delayed_reply")
+                && log.contains("Pipe.end_to_end")
+                && log.contains("Pipe.response_contract")
                 && log.contains("Pipe.dispatch_order")
                 && log.contains("Pipe.conservation")
                 && log.contains("Pipe.ordered_payloads")
@@ -439,6 +443,12 @@ fn pipeline_wait_delivery_and_mutations() {
         "assign done = !publish_valid_r;",
     );
     let dir = tmp.path().join("WaitPipe");
+    // A live reply at writeback can belong to a younger request.
+    reject_mutation(
+        &dir,
+        "writeback_result <= dataaccess_data;",
+        "writeback_result <= mem_data;",
+    );
     // A stuck FSM must fail the RTL step proof even under a fair environment.
     reject_mutation(
         &dir,
@@ -497,7 +507,12 @@ fn pipeline_multi_wait_and_mutations() {
         );
         if name == "MultiWait" {
             assert!(
-                log.contains("Pipe.dispatch_order") && log.contains("Pipe.ordered_payloads"),
+                log.contains("Pipe.dispatch_order")
+                    && log.contains("Pipe.ordered_payloads")
+                    && log.contains("Pipe.payload_provenance")
+                    && log.contains("Pipe.delayed_reply")
+                    && log.contains("Pipe.end_to_end")
+                    && log.contains("Pipe.response_contract"),
                 "{log}"
             );
         }
@@ -527,6 +542,12 @@ fn pipeline_multi_wait_and_mutations() {
         &multi,
         "dataaccess_fsm_state <= 2'd3;",
         "dataaccess_fsm_state <= 2'd2;",
+    );
+    // Fetch can already hold B when the final guard for A succeeds.
+    reject_mutation(
+        &multi,
+        "dataaccess_data <= mem_data;",
+        "dataaccess_data <= fetch_addr;",
     );
     // The first do body also runs on a failed idle dispatch.
     reject_mutation(
