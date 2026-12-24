@@ -5,7 +5,7 @@ use super::{
 };
 use crate::prove::{export_model, pipeline};
 use miette::{bail, IntoDiagnostic, Result, WrapErr};
-use std::{fs, path::PathBuf};
+use std::{fmt::Write, fs, path::PathBuf};
 
 struct Design {
     name: String,
@@ -13,6 +13,7 @@ struct Design {
     sv: String,
     proof: String,
     waits: bool,
+    flush: Vec<bool>,
 }
 
 fn compile(file: &PathBuf, top: Option<&str>) -> Result<Design> {
@@ -24,23 +25,33 @@ fn compile(file: &PathBuf, top: Option<&str>) -> Result<Design> {
     if !p.params.is_empty() || top.is_some_and(|t| t != p.name.name) {
         bail!("expected a concrete transport pipeline matching --top")
     }
-    let width = pipeline::input_width(p, "data_in")?;
-    let mut outputs = 0;
+    // Infer the transport interface by type and use, not cross-design names.
+    let mut input = None;
+    let mut output = None;
+    let mut valid = None;
     for port in &p.ports {
-        match (&port.direction, port.name.name.as_str(), &port.ty) {
-            (Direction::In, "data_in", TypeExpr::UInt(_))
-            | (Direction::In, _, TypeExpr::Bool | TypeExpr::Clock(_) | TypeExpr::Reset(..)) => (),
-            (Direction::Out, "data_out", TypeExpr::UInt(w)) if literal(w) == Some(width) => {
-                outputs += 1
+        match (&port.direction, &port.ty) {
+            (Direction::In, TypeExpr::UInt(_)) if input.is_none() => {
+                input = Some(port.name.name.as_str())
             }
-            (Direction::Out, "out_valid", TypeExpr::Bool) => outputs += 1,
-            _ => bail!("expected data_in, Bool controls, data_out and out_valid"),
+            (Direction::In, TypeExpr::Bool | TypeExpr::Clock(_) | TypeExpr::Reset(..)) => (),
+            (Direction::Out, TypeExpr::UInt(w)) if output.is_none() => output = Some(w),
+            (Direction::Out, TypeExpr::Bool) if valid.is_none() => {
+                valid = Some(port.name.name.as_str())
+            }
+            _ => {
+                bail!("expected one UInt input, Bool controls, one UInt output and one Bool output")
+            }
         }
     }
-    if outputs != 2 {
-        bail!("expected data_out and out_valid")
+    let (Some(input), Some(output), Some(valid)) = (input, output, valid) else {
+        bail!("expected a UInt transport with a valid output")
+    };
+    let width = pipeline::input_width(p, input)?;
+    if literal(output) != Some(width) {
+        bail!("transport word widths must match")
     }
-    let (proof, waits) = pipeline::prepare_transport(p)?;
+    let (proof, waits) = pipeline::prepare_transport(p, input, valid)?;
     let sv = Codegen::new(&symbols, &ast, overloads)
         .with_suppress_auto_sva(true)
         .generate_items(&ast.items);
@@ -50,6 +61,15 @@ fn compile(file: &PathBuf, top: Option<&str>) -> Result<Design> {
         sv,
         proof,
         waits,
+        flush: p
+            .stages
+            .iter()
+            .map(|stage| {
+                p.flush_directives
+                    .iter()
+                    .any(|f| f.target_stage.name == stage.name.name)
+            })
+            .collect(),
     })
 }
 
@@ -63,6 +83,15 @@ pub(super) fn run(args: Args) -> Result<()> {
     let mut lean = String::new();
     let mut relation =
         include_str!("../../../proofs/lean_yosys/Prove/Transaction.lean.in").to_owned();
+    relation.push_str(include_str!(
+        "../../../proofs/lean_yosys/Prove/SharedFlush.lean.in"
+    ));
+    relation.push_str(&controller("Gold", &gold.flush));
+    relation.push_str(&controller("Gate", &gate.flush));
+    relation.push_str(include_str!(
+        "../../../proofs/lean_yosys/Prove/FlushEquiv.lean.in"
+    ));
+    let can_flush = gold.flush.contains(&true) && gate.flush.contains(&true);
     for (ns, stem, design) in [("Gold", "gold", gold), ("Gate", "gate", gate)] {
         // Preserve the stage signals used to check the transfer equations.
         let commands = format!(
@@ -100,6 +129,99 @@ pub(super) fn run(args: Args) -> Result<()> {
     let file = dir.join("Equiv.lean");
     fs::write(&file, lean).into_diagnostic()?;
     check_lean(&args.lean_project, &file, false, true)?;
-    println!("PROVED transaction equivalence via Lean after reset: matching accepted words and canceled IDs imply equal retired prefixes and equal outputs after drain (finite batches, fair progress)");
+    let policy = if can_flush {
+        "shared flush policy"
+    } else {
+        "empty flush policy (a pipeline has no flush directives)"
+    };
+    println!("PROVED transaction equivalence via Lean after reset under the {policy}");
+    println!("  Matching accepted words give consistent retired prefixes without fairness.");
+    println!("  With fair progress, cancellation agrees per ID and finite batches drain to equal outputs.");
     Ok(())
+}
+
+// Use the same source-derived kill predicates as the RTL Link proofs. A
+// pipeline can cancel early, with its last flushable stage as the deadline.
+// Stages without directives require no assumptions, even after the deadline.
+fn controller(ns: &str, flush: &[bool]) -> String {
+    let deadline = flush.iter().rposition(|&can| can);
+    let mut conditions = Vec::new();
+    let mut bindings = Vec::new();
+    let mut steps = String::new();
+    let mut clear = Vec::new();
+    if deadline.is_none() {
+        conditions.push("policy = (fun _ => false)".into());
+        bindings.push("none".into());
+    }
+    for (i, &can) in flush.iter().enumerate() {
+        let input = if i == 0 {
+            "id".to_string()
+        } else {
+            format!("(path{} x).tag", i - 1)
+        };
+        let done = deadline.is_none_or(|d| i >= d);
+        let drive = format!(
+            "Drives (fun k => cell{i} (x (k+1))) (fun k => enter{i} (x (k+1)))
+      (fun k => stop{i} (x (k+1))) (fun k => kill{i} (x (k+1))) {input} select {done}"
+        );
+        let join = if i == 0 {
+            String::new()
+        } else {
+            format!("r{}.join ", i - 1)
+        };
+        let proj = ".2".repeat(i);
+        let link = format!("(fun k => (linksAt r k){proj}.1)");
+        if can {
+            conditions.push(drive);
+            bindings.push(format!("drive{i}"));
+        } else {
+            let incoming = if !done {
+                "by simp".to_string()
+            } else if i == 0 {
+                "by simp [select,none]".to_string()
+            } else {
+                format!("fun _ => r{}.safe", i - 1)
+            };
+            writeln!(
+                steps,
+                "  have drive{i} : {drive} :=
+    passDrive ({incoming}) h{i} {link}"
+            )
+            .unwrap();
+        }
+        clear.push(format!("h{i}"));
+        writeln!(
+            steps,
+            "  have r{i} : Routes (path{i} x) select {done} :=
+    {join}(routeStage drive{i} h{i} {link})"
+        )
+        .unwrap();
+    }
+    format!(
+        r#"
+namespace {ns}
+open Equiv
+def controller ({trace} : Nat → State) (policy : Nat → Bool) : Prop :=
+  {select}
+  {conditions} ∧ True
+
+theorem routes {{x : Nat → State}} {{policy : Nat → Bool}} (r : Run x) (c : controller x policy) :
+    Routes (ghost x) (fun i => policy (rank (arrivals x) i)) true := by
+  let select := fun i => policy (rank (arrivals x) i)
+  obtain ⟨{clear},_⟩ := clear (r.step 0) r.start
+  obtain ⟨{bindings},_⟩ := c
+{steps}  exact r{last}
+end {ns}
+"#,
+        trace = if deadline.is_some() { "x" } else { "_x" },
+        select = if deadline.is_some() {
+            "let select := fun i => policy (rank (arrivals x) i)"
+        } else {
+            ""
+        },
+        conditions = conditions.join(" ∧\n  "),
+        clear = clear.join(","),
+        bindings = bindings.join(","),
+        last = flush.len() - 1
+    )
 }

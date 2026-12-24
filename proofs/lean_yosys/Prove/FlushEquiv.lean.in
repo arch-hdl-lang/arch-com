@@ -1,0 +1,170 @@
+
+namespace Equiv
+open YosysLean.Pipeline
+open YosysLean.Fifo (history)
+variable {α : Type} {a : Nat → Packet α} {p : Ghost.Path α}
+  {fair : Prop} {policy : Nat → Bool}
+
+theorem history_all {e : Nat → List Nat} {P : Nat → Prop}
+    (h : ∀ k i, i ∈ e k → P i) (n i : Nat) (mem : i ∈ history e n) : P i := by
+  induction n with
+  | zero => simp [history] at mem
+  | succ k ih => exact (List.mem_append.mp mem).elim ih (h k i)
+
+def requested (policy : Nat → Bool) (xs : List α) :=
+  (List.range xs.length).filter policy
+
+def outstanding (policy : Nat → Bool) (a : Nat → Packet α) (p : Ghost.Path α) (n : Nat) :=
+  ((p.held n).map (rank a)).filter policy
+
+-- Even before drain, every requested ID is either pending or already
+-- canceled. Each appears once, regardless of cancellation order.
+theorem flush_account (t : Ghost.Tracks (fun i => (a i).data) a id p fair)
+    (r : Routes p (fun i => policy (rank a i)) true) (n : Nat) :
+    (requested policy (stream a n)).Perm (outstanding policy a p n ++ kills a p n) := by
+  have h := partition_ids t n
+  rw [List.zipIdx_map_snd,← List.range_eq_range'] at h
+  rw [live,List.map_map] at h
+  change (List.range (stream a n).length).Perm
+    ((history p.sent n ++ p.held n).map (rank a) ++ kills a p n) at h
+  have gone : ((history p.sent n).map (rank a)).filter policy = [] := by
+    apply List.filter_eq_nil_iff.mpr
+    intro i mem
+    obtain ⟨j,hj,rfl⟩ := List.mem_map.mp mem
+    simp [history_all (r.sent rfl) n j hj]
+  have lost : (kills a p n).filter policy = kills a p n := by
+    apply List.filter_eq_self.mpr
+    intro i mem
+    obtain ⟨j,hj,rfl⟩ := List.mem_map.mp mem
+    exact history_all r.lost n j hj
+  rw [List.map_append] at h
+  simpa only [requested,outstanding,List.filter_append,gone,lost,List.nil_append] using h.filter policy
+
+-- Remove selected words still waiting for their local flush. This gives
+-- the same observation at all schedules, without a progress assumption.
+def expected (policy : Nat → Bool) (xs : List α) :=
+  (xs.zipIdx.filter (fun z => !policy z.2)).map Prod.fst
+
+theorem output_prefix (t : Ghost.Tracks (fun i => (a i).data) a id p fair)
+    (r : Routes p (fun i => policy (rank a i)) true)
+    (out : Nat → List α) (eraseOut : ∀ k, (p.sent k).map (fun i => (a i).data) = out k)
+    (n : Nat) : history out n <+: expected policy (stream a n) := by
+  have same : (live a p n).filter (fun z => !policy z.2) =
+      (stream a n).zipIdx.filter (fun z => !policy z.2) := by
+    rw [survivors t,List.filter_filter]
+    apply List.filter_congr
+    intro z _
+    by_cases mem : z.2 ∈ kills a p n
+    · obtain ⟨i,hi,e⟩ := List.mem_map.mp mem
+      have yes : policy z.2 = true := e ▸ history_all r.lost n i hi
+      simp [yes]
+    · simp [mem]
+  have keep : ((history p.sent n).map (tag a)).filter (fun z => !policy z.2) =
+      (history p.sent n).map (tag a) := by
+    apply List.filter_eq_self.mpr
+    intro z hz
+    obtain ⟨j,hj,rfl⟩ := List.mem_map.mp hz
+    simp [tag,history_all (r.sent rfl) n j hj]
+  have sent : ((history p.sent n).map (tag a)).map Prod.fst = history out n := by
+    simp only [List.map_map,Function.comp_def,tag]
+    clear same keep
+    induction n with
+    | zero => rfl
+    | succ k ih => rw [history,history,List.map_append,ih,eraseOut]
+  unfold expected
+  rw [← same,live,List.map_append,List.filter_append,keep,List.map_append,sent]
+  exact List.prefix_append _ _
+
+variable {x : Nat → Gold.State} {y : Nat → Gate.State}
+
+theorem shared_prefix (g : Gold.Run x) (d : Gate.Run y)
+    (cg : Gold.controller x policy) (cd : Gate.controller y policy)
+    (m n : Nat) (inputs : Gold.inputs x m = Gate.inputs y n) :
+    Gold.outputs x m <+: expected policy (Gold.inputs x m) ∧
+    Gate.outputs y n <+: expected policy (Gold.inputs x m) := by
+  constructor
+  · exact output_prefix (Gold.tracks g) (Gold.routes g cg)
+      (fun k => Gold.retired (x (k+1))) (fun k => (Gold.ghost_erasure g k).1) m
+  · rw [inputs]
+    exact output_prefix (Gate.tracks d) (Gate.routes d cd)
+      (fun k => Gate.retired (y (k+1))) (fun k => (Gate.ghost_erasure d k).1) n
+
+theorem shared_cancellations (g : Gold.Run x) (d : Gate.Run y)
+    (cg : Gold.controller x policy) (cd : Gate.controller y policy)
+    (m n : Nat) (inputs : Gold.inputs x m = Gate.inputs y n)
+    (left : outstanding policy (Gold.arrivals x) (Gold.ghost x) m = [])
+    (right : outstanding policy (Gate.arrivals y) (Gate.ghost y) n = []) :
+    (kills (Gold.arrivals x) (Gold.ghost x) m).Perm
+      (kills (Gate.arrivals y) (Gate.ghost y) n) := by
+  have a := flush_account (Gold.tracks g) (Gold.routes g cg) m
+  have b := flush_account (Gate.tracks d) (Gate.routes d cd) n
+  change stream (Gold.arrivals x) m = stream (Gate.arrivals y) n at inputs
+  rw [left,List.nil_append,inputs] at a
+  rw [right,List.nil_append] at b
+  exact a.symm.trans b
+
+-- Infinite traffic need not drain. Identify each acceptance by its local
+-- edge and prove its final outcome against the common ordinal policy.
+theorem resolution (r : Routes p (fun i => policy (rank a i)) true) (i : Nat)
+    (resolved : ∃ b, i < b ∧ ∀ n, b ≤ n →
+      (history p.sent n).count i + (history p.lost n).count i = 1 ∧ (p.held n).count i = 0) :
+    ∃ b, ∀ n, b ≤ n → (history p.lost n).count i = (policy (rank a i)).toNat := by
+  obtain ⟨b,_,done⟩ := resolved
+  refine ⟨b,?_⟩
+  intro n hn
+  have sum := (done n hn).1
+  cases h : policy (rank a i)
+  · have absent : i ∉ history p.lost n := fun m => by
+      have yes := history_all r.lost n i m
+      simp [h] at yes
+    exact List.count_eq_zero.mpr absent
+  · have absent : i ∉ history p.sent n := fun m => by
+      have no := history_all (r.sent rfl) n i m
+      simp [h] at no
+    rw [List.count_eq_zero.mpr absent,Nat.zero_add] at sum
+    exact sum
+
+theorem shared_outcome (g : Gold.Run x) (d : Gate.Run y)
+    (cg : Gold.controller x policy) (cd : Gate.controller y policy)
+    (fg : Gold.@GoldFair@ x) (fd : Gate.@GateFair@ y)
+    (i j : Nat) (gi : (Gold.arrivals x i).valid = true) (dj : (Gate.arrivals y j).valid = true)
+    (same : rank (Gold.arrivals x) i = rank (Gate.arrivals y) j) :
+    ∃ b, ∀ m n, b ≤ m → b ≤ n →
+      (history (Gold.ghost x).lost m).count i = (policy (rank (Gold.arrivals x) i)).toNat ∧
+      (history (Gate.ghost y).lost n).count j = (policy (rank (Gold.arrivals x) i)).toNat := by
+  obtain ⟨l,left⟩ := resolution (Gold.routes g cg) i (Gold.exactly_once g fg i gi)
+  obtain ⟨r,right⟩ := resolution (Gate.routes d cd) j (Gate.exactly_once d fd j dj)
+  refine ⟨max l r,?_⟩
+  intro m n hm hn
+  exact ⟨left m (by omega),by rw [same]; exact right n (by omega)⟩
+
+theorem shared_equivalence (g : Gold.Run x) (d : Gate.Run y)
+    (cg : Gold.controller x policy) (cd : Gate.controller y policy)
+    (fg : Gold.@GoldFair@ x) (fd : Gate.@GateFair@ y)
+    (u v : Nat) (inputs : Gold.inputs x u = Gate.inputs y v)
+    (stopG : ∀ i, u ≤ i → (Gold.arrivals x i).valid = false)
+    (stopD : ∀ i, v ≤ i → (Gate.arrivals y i).valid = false) :
+    ∃ b, ∀ m n, b ≤ m → b ≤ n →
+      (kills (Gold.arrivals x) (Gold.ghost x) m).Perm
+        (kills (Gate.arrivals y) (Gate.ghost y) n) ∧
+      Gold.outputs x m = Gate.outputs y n := by
+  obtain ⟨i,l⟩ := drain (Gold.tracks g) (Gold.exactly_once g fg) u stopG
+  obtain ⟨j,r⟩ := drain (Gate.tracks d) (Gate.exactly_once d fd) v stopD
+  refine ⟨max i j,?_⟩
+  intro m n hm hn
+  obtain ⟨a,b⟩ := l m (by omega)
+  obtain ⟨c,e⟩ := r n (by omega)
+  have same : Gold.inputs x m = Gate.inputs y n := b.trans (inputs.trans e.symm)
+  have left := List.map_eq_nil_iff.mp (((Gold.tracks g).held m).trans a)
+  have right := List.map_eq_nil_iff.mp (((Gate.tracks d).held n).trans c)
+  have ids := shared_cancellations g d cg cd m n same
+    (by simp [outstanding,left]) (by simp [outstanding,right])
+  change Gold.pending (x (m+1)) = [] at a
+  change Gate.pending (y (n+1)) = [] at c
+  exact ⟨ids,by simpa only [a,c,List.append_nil] using transaction_equivalence g d m n same ids⟩
+
+#print axioms shared_prefix
+#print axioms shared_cancellations
+#print axioms shared_outcome
+#print axioms shared_equivalence
+end Equiv

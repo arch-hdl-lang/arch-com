@@ -1,0 +1,76 @@
+
+namespace Equiv
+open YosysLean.Pipeline
+open YosysLean.Fifo (history)
+variable {α : Type}
+
+-- Decide from the pre-edge register or incoming packet, independently of
+-- the DUT's flush equation. Invalid candidates impose no pin constraint.
+def Drives (cell enter : Nat → Packet α) (stop kill : Nat → Bool)
+    (input : Nat → Nat) (select : Nat → Bool) (final : Bool) : Prop :=
+  ∀ k, (candidate (cell k) (enter k) (stop k)).valid = true →
+    let chosen := select (if stop k then Ghost.slot input stop k else input k)
+    (kill k = true → chosen = true) ∧ (final = true → chosen = true → kill k = true)
+
+structure Routes (p : Ghost.Path α) (select : Nat → Bool) (final : Bool) : Prop where
+  lost : ∀ k i, i ∈ p.lost k → select i = true
+  sent : final = true → ∀ k i, i ∈ p.sent k → select i = false
+
+theorem Routes.join {p q : Ghost.Path α} {select : Nat → Bool} {prev last : Bool}
+    (a : Routes p select prev) (b : Routes q select last) :
+    Routes (Ghost.join p q) select last := by
+  refine ⟨?_,b.sent⟩
+  intro k i mem
+  exact (List.mem_append.mp mem).elim (a.lost k i) (b.lost k i)
+
+theorem routeStage {cell enter : Nat → Packet α} {stop kill : Nat → Bool}
+    {input : Nat → Nat} {select : Nat → Bool} {last : Bool}
+    (drive : Drives cell enter stop kill input select last)
+    (empty : (cell 0).valid = false)
+    (step : ∀ k, Link (cell k) (enter k) (cell (k+1)) (stop k) (kill k)) :
+    Routes (Ghost.stage cell enter stop kill input) select last := by
+  constructor
+  · intro k i mem
+    have yes := drive k
+    cases s : stop k <;> simp [Ghost.stage,cancel,candidate,Ghost.mark,words,s] at mem yes <;>
+      obtain ⟨on,v,rfl⟩ := mem <;> exact (yes v).1 on
+  · intro final k i mem
+    simp [Ghost.Path.sent,Ghost.ids,Ghost.stage,words,Ghost.mark,send] at mem
+    obtain ⟨⟨v,_⟩,rfl⟩ := mem
+    cases k with
+    | zero => simp [empty] at v
+    | succ k =>
+      have yes := drive k
+      rw [(step k).2.1] at v
+      cases s : stop k <;> simp [candidate,s,Ghost.slot] at v yes ⊢ <;>
+        cases h : select _ <;> simp_all
+
+-- A stage without a flush input inherits the upstream exclusion invariant.
+-- It imposes no additional condition on the environment.
+theorem passDrive {cell enter : Nat → Packet α} {stop : Nat → Bool}
+    {input : Nat → Nat} {select : Nat → Bool} {last : Bool}
+    (incoming : last = true → ∀ k, (enter k).valid = true → select (input k) = false)
+    (empty : (cell 0).valid = false)
+    (step : ∀ k, Link (cell k) (enter k) (cell (k+1)) (stop k) false) :
+    Drives cell enter stop (fun _ => false) input select last := by
+  intro k v
+  refine ⟨by simp,?_⟩
+  intro done
+  have safe (j : Nat) : (cell j).valid = true → select (Ghost.slot input stop j) = false := by
+    induction j with
+    | zero => simp [empty]
+    | succ j ih =>
+      rw [(step j).2.1]
+      cases s : stop j <;> simp [s,Ghost.slot]
+      · exact incoming done j
+      · exact ih
+  cases s : stop k <;> simp [candidate,s] at v ⊢
+  · simp [incoming done k v]
+  · simp [safe k v]
+
+theorem Routes.safe {p : Ghost.Path α} {select : Nat → Bool}
+    (r : Routes p select true) (k : Nat) (v : (p.out k).valid = true) :
+    select (p.tag k) = false :=
+  r.sent rfl k _ (by simp [Ghost.Path.sent,Ghost.ids,Ghost.mark,words,v])
+
+end Equiv

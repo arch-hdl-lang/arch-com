@@ -16,6 +16,12 @@ theorem transition (step : s_t s t) (off : reset s = false) (active : reset t = 
   unfold_pipe
   bv_decide (config := {timeout := 90})
 
+theorem linksAt (r : Run x) (k : Nat) :
+    let s := x (k+1)
+    let t := x (k+2)
+    @LINKS@ :=
+  transition (r.step (k+1)) (r.active k) (r.active (k+1))@AT@
+
 theorem movement (step : s_t s t) (off : reset s = false) (active : reset t = false)@ASSUME@ :
     Account (pending s ++ accepted s) (retired s ++ pending t) (canceled s) := by
   obtain ⟨@FACTS@,_⟩ := transition step off active@USE@
