@@ -1,0 +1,42 @@
+//! Count accepted words, including canceled ones. Cancel ID 1 modulo 4.
+/// Direct backpressure through the register-only pipeline.
+module StalledController
+  port clk: in Clock<SysDomain>;
+  port rst: in Reset<Sync>;
+  port data_in: in UInt<16>;
+  port in_valid: in Bool;
+  port in_ready: out Bool;
+  port hold_input: in Bool;
+  port pause: in Bool;
+  port out_ready: in Bool;
+  port data_out: out UInt<16>;
+  port out_valid: out Bool;
+
+  reg phase: UInt<2> reset rst => 0;
+  let ready_now: Bool = not (hold_input or pause or not out_ready);
+  let accept: Bool = in_valid and ready_now;
+  let discard: Bool = accept and (phase == 1);
+  seq on clk rising
+    if accept
+      phase <= phase +% 1;
+    end if
+  end seq
+  comb
+    in_ready = ready_now;
+  end comb
+
+  inst transport: StalledPipe
+    clk <- clk;
+    rst <- rst;
+    data_in <- data_in;
+    in_valid <- in_valid;
+    hold_input <- hold_input;
+    pause <- pause;
+    out_ready <- out_ready;
+    kill_a <- discard;
+    kill_b <- false;
+    kill_c <- false;
+    data_out -> data_out;
+    out_valid -> out_valid;
+  end inst transport
+end module StalledController

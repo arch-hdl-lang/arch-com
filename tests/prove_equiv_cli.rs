@@ -462,3 +462,139 @@ fn transaction_shared_flush_infers_sparse_controls_and_renamed_ports() {
         "{report}"
     );
 }
+
+const GOLD_TOP: &str = "tests/prove_equiv/StalledController.arch";
+const GATE_TOP: &str = "tests/prove_equiv/WaitController.arch";
+
+fn controlled(gate: &Path, pattern: &str) -> Command {
+    let mut cmd = transactions(STALLED, CONTROL.as_ref());
+    cmd.args(["--gold-top", GOLD_TOP, "--gate-top"])
+        .arg(gate)
+        .args(["--flush-pattern", pattern]);
+    cmd
+}
+
+#[test]
+fn transaction_controller_requires_an_independent_spec_and_both_tops() {
+    let out = transactions(STALLED, CONTROL.as_ref())
+        .args(["--gold-top", GOLD_TOP])
+        .output()
+        .unwrap();
+    assert!(
+        !out.status.success()
+            && log(&out).contains("--gate-top")
+            && log(&out).contains("--flush-pattern"),
+        "{}",
+        log(&out)
+    );
+    for pattern in ["01x0", "011", "1"] {
+        let out = controlled(GATE_TOP.as_ref(), pattern).output().unwrap();
+        assert!(
+            !out.status.success() && log(&out).contains("power-of-two"),
+            "{}",
+            log(&out)
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires Yosys and the pinned Lean toolchain"]
+fn transaction_controller_proof_and_mutations() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("proof");
+    let out = controlled(GATE_TOP.as_ref(), "0100")
+        .arg("--out-dir")
+        .arg(&dir)
+        .output()
+        .unwrap();
+    let report = log(&out);
+    assert!(
+        out.status.success()
+            && report.contains("PROVED controller implementation")
+            && !report.contains("sorryAx"),
+        "{report}"
+    );
+    for theorem in [
+        "GoldTop.implementsPolicy",
+        "GateTop.implementsPolicy",
+        "Controlled.prefix_equivalence",
+        "Controlled.outcome",
+        "Controlled.equivalence",
+    ] {
+        assert!(report.contains(theorem), "{report}");
+    }
+    for stem in ["gold", "gate", "gold_top", "gate_top"] {
+        assert!(dir.join(format!("{stem}.smt2")).is_file());
+    }
+    // Exercise the same emitted tops through multiple counter wraps.
+    if Command::new("iverilog").arg("-V").output().is_ok() {
+        fs::write(
+            dir.join("trace.sv"),
+            include_str!("prove_equiv/controller_trace.sv"),
+        )
+        .unwrap();
+        let out = Command::new("iverilog")
+            .current_dir(&dir)
+            .args([
+                "-g2012",
+                "-s",
+                "controller_trace",
+                "-o",
+                "trace.vvp",
+                "gold.sv",
+                "gate.sv",
+                "gold_top.sv",
+                "gate_top.sv",
+                "trace.sv",
+            ])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", log(&out));
+        let out = Command::new("vvp")
+            .current_dir(&dir)
+            .arg("trace.vvp")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", log(&out));
+    }
+    // Compare against a different policy even though both implementations
+    // still agree with each other.
+    let out = controlled(GATE_TOP.as_ref(), "0010").output().unwrap();
+    assert!(
+        !out.status.success() && log(&out).contains("The prover found a counterexample"),
+        "{}",
+        log(&out)
+    );
+
+    let source = fs::read_to_string(GATE_TOP).unwrap();
+    let gate = tmp.path().join("mutant.arch");
+    for (from, to) in [
+        (
+            "phase: UInt<2> reset rst => 0",
+            "phase: UInt<2> reset rst => 1",
+        ),
+        ("if accept", "if in_valid"),
+        ("(phase == 1)", "(phase == 2)"),
+        ("kill_b <- false;", "kill_b <- discard;"),
+        (
+            "shadow_buffer_fsm_state <= launch and not permit;",
+            "shadow_buffer_fsm_state <= launch and permit;",
+        ),
+        ("in_ready = ready_now;", "in_ready = not hold_input;"),
+        (
+            "out_valid = result_valid and not shadow_commit_fsm_state;",
+            "out_valid = result_valid and permit;",
+        ),
+    ] {
+        assert_eq!(source.matches(from).count(), 1);
+        fs::write(&gate, source.replace(from, to)).unwrap();
+        let out = controlled(&gate, "0100").output().unwrap();
+        let report = log(&out);
+        assert!(
+            !out.status.success()
+                && !report.contains("PROVED")
+                && report.contains("The prover found a counterexample"),
+            "{to}: {report}"
+        );
+    }
+}

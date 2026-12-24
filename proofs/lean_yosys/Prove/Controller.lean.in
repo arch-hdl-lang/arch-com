@@ -1,0 +1,104 @@
+
+namespace @NS@Top
+open YosysLean.Pipeline Equiv Ingress
+open YosysLean.Fifo (history)
+set_option maxHeartbeats 90000000
+set_option maxRecDepth 65536
+#yosys_import "@STEM@_top.smt2"
+
+def pipe (s : State) : @NS@.State := {
+@PIPE@
+}
+
+def phase (s : State) : Phase := @PHASE@
+def shadow (@BINDER@ : State) : Prop := @SHADOW@
+def inactive (s : State) : Prop := @TAIL@
+def incoming (s : State) : Packet @NS@.Word := ⟨n_in_valid s && n_in_ready s,n_data_in s⟩
+def outgoing (s : State) : Packet @NS@.Word := ⟨n_out_valid s && n_out_ready s,n_data_out s⟩
+
+open Lean Elab Tactic in
+elab "unfold_@STEM@_top" : tactic => do
+  let env ← getEnv
+  let names : List Ident := env.constants.map₂.toList.filterMap fun (n, info) =>
+    let parent := n.getPrefix
+    let machine := parent.getPrefix == `@NS@ && parent.getString!.startsWith "Gate"
+    if ([`@NS@Top, `@NS@].contains parent || machine) && !n.getString!.startsWith "_" && info.isDefinition
+      then some (mkIdent n) else none
+  let ids := names.toArray
+  evalTactic (← `(tactic| simp only [$[$ids:ident],*, send, Ingress.dropAt,
+    YosysLean.equalBits, YosysLean.equalBool] at *))
+
+-- Re-establish the standalone transition for every step of the physical top.
+theorem wiring (s t : State) (step : s_t s t) :
+    @NS@.s_t (pipe s) (pipe t) ∧ @NS@.reset (pipe s) = n_rst s ∧
+    @NS@.n_clk (pipe s) = n_clk s := by
+  cases s
+  cases t
+  unfold_@STEM@_top
+  bv_decide
+
+theorem init (s t : State) (step : s_t s t) (on : n_rst s = true) :
+    shadow t ∧ phase t = 0 := by
+  cases s
+  cases t
+  unfold_@STEM@_top
+  bv_decide
+
+theorem advance (s t : State) (step : s_t s t) (off : n_rst s = false) (inv : shadow s) :
+    shadow t ∧ phase t = (if (@NS@.enter0 (pipe s)).valid then phase s + 1 else phase s) := by
+  cases s
+  cases t
+  unfold_@STEM@_top
+  bv_decide
+
+theorem pins (s : State) (inv : shadow s) :
+    @NS@.kill0 (pipe s) = ((@NS@.enter0 (pipe s)).valid && dropAt (phase s)) ∧
+    inactive s ∧ n_in_ready s = (!@NS@.stop0 (pipe s)) ∧
+    (@NS@.enter0 (pipe s)).valid = (incoming s).valid ∧
+    (@NS@.enter0 (pipe s)).data = (incoming s).data ∧
+    (send (@NS@.cell@LAST@ (pipe s)) (@NS@.stop@LAST@ (pipe s))).valid = (outgoing s).valid ∧
+    @NS@.data@LAST@ (pipe s) = (outgoing s).data := by
+  cases s
+  unfold_@STEM@_top
+  bv_decide
+
+structure Run (z : Nat → State) : Prop where
+  start : n_rst (z 0) = true
+  active : ∀ k, n_rst (z (k+1)) = false
+  step : ∀ k, s_t (z k) (z (k+1))
+
+variable {z : Nat → State}
+def trace (z : Nat → State) (i : Nat) := pipe (z i)
+def inputs (z : Nat → State) := history (fun k => words (incoming (z (k+1))))
+def outputs (z : Nat → State) := history (fun k => words (outgoing (z (k+1))))
+
+theorem connected (r : Run z) : @NS@.Run (trace z) :=
+  ⟨(wiring _ _ (r.step 0)).2.1.trans r.start,
+    fun k => (wiring _ _ (r.step (k+1))).2.1.trans (r.active k),
+    fun k => (wiring _ _ (r.step k)).1⟩
+
+theorem invariant (r : Run z) (k : Nat) :
+    shadow (z (k+1)) ∧ phase (z (k+1)) = BitVec.ofNat @WIDTH@ (rank (@NS@.arrivals (trace z)) k) := by
+  induction k with
+  | zero => exact init _ _ (r.step 0) r.start
+  | succ k ih =>
+    obtain ⟨sh,h⟩ := advance _ _ (r.step (k+1)) (r.active k) ih.1
+    refine ⟨sh,?_⟩
+    change phase _ = (if (@NS@.arrivals (trace z) k).valid then _ else _) at h
+    rw [h,ih.2]
+    cases v : (@NS@.arrivals (trace z) k).valid <;>
+      simp [rank,stream,history,words,v,BitVec.ofNat_add]
+
+theorem histories (r : Run z) (n : Nat) :
+    @NS@.inputs (trace z) n = inputs z n ∧ @NS@.outputs (trace z) n = outputs z n := by
+  induction n with
+  | zero => exact ⟨rfl,rfl⟩
+  | succ k ih =>
+    obtain ⟨_,_,_,a,b,c,d⟩ := pins _ (invariant r k).1
+    unfold @NS@.inputs @NS@.outputs inputs outputs at *
+    rw [history,history,history,history,ih.1,ih.2]
+    simp only [@NS@.accepted,@NS@.retired,trace,words,a,b,c]
+    simp only [send,@NS@.cell@LAST@,d,and_self]
+
+@DRIVE@
+end @NS@Top

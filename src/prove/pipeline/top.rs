@@ -83,7 +83,7 @@ pub(in crate::prove) fn select<'a>(
 // write_smt2 numbers state fields independently per module. Match the
 // original RTL register/input names to kept hierarchical nets. Lean proves
 // that this projection commutes with both transitions, including reset.
-fn projection(dir: &Path, stem: &str, instance: &str) -> Result<String> {
+pub(in crate::prove) fn projection(dir: &Path, stem: &str, instance: &str) -> Result<String> {
     let smt = fs::read_to_string(dir.join(format!("{stem}.smt2"))).into_diagnostic()?;
     let mut fields = "  s_is := s.s_is\n".to_owned();
     for line in smt.lines().filter(|l| l.starts_with("(declare-fun ")) {

@@ -79,6 +79,13 @@ pub(super) fn run(args: Args) -> Result<()> {
     if gold.width != gate.width {
         bail!("transport word widths must match")
     }
+    let mut tops = String::new();
+    if let Some(pattern) = args.flush_pattern.as_deref() {
+        tops.push_str(&super::upstream::policy(pattern)?);
+        tops.push_str(include_str!(
+            "../../../proofs/lean_yosys/Prove/Ingress.lean.in"
+        ));
+    }
     let (_tmp, dir) = output(&args.lean_project, args.out_dir)?;
     let mut lean = String::new();
     let mut relation =
@@ -91,6 +98,8 @@ pub(super) fn run(args: Args) -> Result<()> {
     relation.push_str(include_str!(
         "../../../proofs/lean_yosys/Prove/FlushEquiv.lean.in"
     ));
+    let fair = |waits| if waits { "FairGuards" } else { "FairRun" };
+    let (gf, df) = (fair(gold.waits), fair(gate.waits));
     let can_flush = gold.flush.contains(&true) && gate.flush.contains(&true);
     for (ns, stem, design) in [("Gold", "gold", gold), ("Gate", "gate", gate)] {
         // Preserve the stage signals used to check the transfer equations.
@@ -99,6 +108,25 @@ pub(super) fn run(args: Args) -> Result<()> {
             design.name
         );
         export_model(&dir, stem, &design.sv, &commands)?;
+        if let Some(pattern) = args.flush_pattern.as_deref() {
+            let (file, parent) = if ns == "Gold" {
+                (&args.gold, &args.gold_top)
+            } else {
+                (&args.gate, &args.gate_top)
+            };
+            let parent = parent
+                .as_ref()
+                .ok_or_else(|| miette::miette!("both controller tops are required"))?;
+            tops.push_str(&super::upstream::verify(
+                &dir,
+                file,
+                parent,
+                ns,
+                pattern,
+                design.width,
+                &design.flush,
+            )?);
+        }
         // Each tactic searches its own namespace for imported definitions.
         let (header, body) = design
             .proof
@@ -116,19 +144,23 @@ pub(super) fn run(args: Args) -> Result<()> {
                 .replace("unfold_pipe", &format!("unfold_{stem}")),
         );
         lean.push('\n');
-        relation = relation.replace(
-            &format!("@{ns}Fair@"),
-            if design.waits {
-                "FairGuards"
-            } else {
-                "FairRun"
-            },
-        );
     }
+    if !tops.is_empty() {
+        relation.push_str(&tops);
+        relation.push_str(include_str!(
+            "../../../proofs/lean_yosys/Prove/ControlledEquiv.lean.in"
+        ));
+    }
+    relation = relation.replace("@GoldFair@", gf).replace("@GateFair@", df);
     lean.push_str(&relation);
     let file = dir.join("Equiv.lean");
     fs::write(&file, lean).into_diagnostic()?;
     check_lean(&args.lean_project, &file, false, true)?;
+    if let Some(pattern) = args.flush_pattern {
+        println!("PROVED controller implementation and transaction equivalence via Lean for ingress pattern {pattern}");
+        println!("  Both tops implement the policy after reset. Equal accepted words imply equal canceled IDs and outputs after fair drain.");
+        return Ok(());
+    }
     let policy = if can_flush {
         "shared flush policy"
     } else {

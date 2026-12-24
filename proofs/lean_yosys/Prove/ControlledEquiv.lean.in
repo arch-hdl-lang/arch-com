@@ -1,0 +1,57 @@
+
+namespace Controlled
+open Equiv Ingress
+variable {x : Nat → GoldTop.State} {y : Nat → GateTop.State}
+
+-- Compare only externally accepted and retired words. No controller,
+-- cancellation, phase or wiring assumptions occur in the top contract.
+theorem prefix_equivalence (g : GoldTop.Run x) (d : GateTop.Run y)
+    (m n : Nat) (same : GoldTop.inputs x m = GateTop.inputs y n) :
+    GoldTop.outputs x m <+: expected policy (GoldTop.inputs x m) ∧
+    GateTop.outputs y n <+: expected policy (GoldTop.inputs x m) := by
+  obtain ⟨a,b⟩ := GoldTop.histories g m
+  obtain ⟨c,e⟩ := GateTop.histories d n
+  rw [← b,← e,← a]
+  exact shared_prefix (GoldTop.connected g) (GateTop.connected d)
+    (GoldTop.implementsPolicy g) (GateTop.implementsPolicy d) m n (a.trans (same.trans c.symm))
+
+theorem outcome (g : GoldTop.Run x) (d : GateTop.Run y)
+    (fg : Gold.@GoldFair@ (GoldTop.trace x)) (fd : Gate.@GateFair@ (GateTop.trace y))
+    (i j : Nat) (gi : (GoldTop.incoming (x (i+1))).valid = true)
+    (dj : (GateTop.incoming (y (j+1))).valid = true)
+    (same : (GoldTop.inputs x i).length = (GateTop.inputs y j).length) :
+    ∃ b, ∀ m n, b ≤ m → b ≤ n →
+      (YosysLean.Fifo.history (Gold.ghost (GoldTop.trace x)).lost m).count i =
+        (policy (GoldTop.inputs x i).length).toNat ∧
+      (YosysLean.Fifo.history (Gate.ghost (GateTop.trace y)).lost n).count j =
+        (policy (GoldTop.inputs x i).length).toNat := by
+  have a := (GoldTop.pins _ (GoldTop.invariant g i).1).2.2.2.1.trans gi
+  have c := (GateTop.pins _ (GateTop.invariant d j).1).2.2.2.1.trans dj
+  rw [← (GoldTop.histories g i).1,← (GateTop.histories d j).1] at same
+  rw [← (GoldTop.histories g i).1]
+  exact shared_outcome (GoldTop.connected g) (GateTop.connected d)
+    (GoldTop.implementsPolicy g) (GateTop.implementsPolicy d) fg fd i j a c same
+
+theorem equivalence (g : GoldTop.Run x) (d : GateTop.Run y)
+    (fg : Gold.@GoldFair@ (GoldTop.trace x)) (fd : Gate.@GateFair@ (GateTop.trace y))
+    (u v : Nat) (same : GoldTop.inputs x u = GateTop.inputs y v)
+    (stopG : ∀ i, u ≤ i → (GoldTop.incoming (x (i+1))).valid = false)
+    (stopD : ∀ i, v ≤ i → (GateTop.incoming (y (i+1))).valid = false) :
+    ∃ b, ∀ m n, b ≤ m → b ≤ n →
+      (kills (Gold.arrivals (GoldTop.trace x)) (Gold.ghost (GoldTop.trace x)) m).Perm
+        (kills (Gate.arrivals (GateTop.trace y)) (Gate.ghost (GateTop.trace y)) n) ∧
+      GoldTop.outputs x m = GateTop.outputs y n := by
+  rw [← (GoldTop.histories g u).1,← (GateTop.histories d v).1] at same
+  obtain ⟨b,h⟩ := shared_equivalence (GoldTop.connected g) (GateTop.connected d)
+    (GoldTop.implementsPolicy g) (GateTop.implementsPolicy d) fg fd u v same
+    (fun i hi => (GoldTop.pins _ (GoldTop.invariant g i).1).2.2.2.1.trans (stopG i hi))
+    (fun i hi => (GateTop.pins _ (GateTop.invariant d i).1).2.2.2.1.trans (stopD i hi))
+  refine ⟨b,?_⟩
+  intro m n hm hn
+  rw [← (GoldTop.histories g m).2,← (GateTop.histories d n).2]
+  exact h m n hm hn
+
+#print axioms prefix_equivalence
+#print axioms outcome
+#print axioms equivalence
+end Controlled

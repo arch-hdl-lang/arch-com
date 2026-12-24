@@ -1,6 +1,7 @@
 //! Relate independent transition systems by transaction history or fixed latency.
 mod fixed;
 mod transaction;
+mod upstream;
 use super::{
     check_lean, export_banked, literal, output, ram, run_check_multi, Codegen, MultiSource,
 };
@@ -28,6 +29,15 @@ pub struct Args {
     /// Compare UInt transports under a shared flush policy using each pipeline’s flush directives.
     #[arg(long, conflicts_with = "gate_staged_ops")]
     transactions: bool,
+    /// ARCH controller module instantiating the gold pipeline.
+    #[arg(long, requires_all = ["transactions", "gate_top", "flush_pattern"])]
+    gold_top: Option<PathBuf>,
+    /// ARCH controller module instantiating the gate pipeline.
+    #[arg(long, requires = "gold_top")]
+    gate_top: Option<PathBuf>,
+    /// Periodic ingress cancellation bits, starting at accepted ID zero.
+    #[arg(long, requires = "gold_top")]
+    flush_pattern: Option<String>,
     /// Sequential equivalence backend.
     #[arg(long, default_value="lean", value_parser=["lean"])]
     backend: String,

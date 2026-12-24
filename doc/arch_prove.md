@@ -95,7 +95,7 @@ that agreement as a premise.
   each pipeline's `FairRun` (fair advances) or `FairGuards` (phase completion
   or flush and fair stall release). There is no fixed latency bound.
 
-These are conditional results for runs satisfying the contract. They do
+The standalone results are conditional on runs satisfying the contract. They do
 not prove that an upstream controller implements it or that every policy
 is realizable with coupled control signals. Acceptance under identical pin
 drives and cycle-by-cycle ready timing are outside the comparison.
@@ -108,6 +108,74 @@ for every mutant. To replay after editing `gate.sv`, run from the repo root
 ```sh
 (cd transaction-proof && yosys -qs gate.ys)
 (cd proofs/lean_yosys && lake env lean -s131072 ../../transaction-proof/Equiv.lean)
+```
+
+### Proving the upstream controllers
+
+To discharge the controller premises, pass the two ARCH parents and an
+independent periodic cancellation specification. These example parents
+instantiate the existing pipelines directly.
+
+```sh
+cargo build --bin arch
+target/debug/arch prove-equiv --transactions \
+  --gold tests/pipeline_stalled.arch --gate tests/pipeline_wait_control.arch \
+  --gold-top tests/prove_equiv/StalledController.arch \
+  --gate-top tests/prove_equiv/WaitController.arch \
+  --flush-pattern 0100 --out-dir controller-proof
+cargo test --test prove_equiv_cli transaction_controller -- --include-ignored
+```
+
+Read the pattern left to right, starting at acceptance ID 0. A one
+cancels the word on its acceptance edge. `0100` cancels IDs 1, 5, 9 and
+so on. An accepted cancellation advances the counter. A bubble or a cycle
+with `in_ready` low leaves it alone. The specification is independent of
+both RTL implementations, so using `0010` with these same tops fails.
+
+[StalledController](../tests/prove_equiv/StalledController.arch) computes
+readiness from the stall inputs. [WaitController](../tests/prove_equiv/WaitController.arch)
+also tracks Capture validity and Buffer and Commit wait state. Both
+parents allow concurrent words. The proof checks the state tracking at
+reset and at every transition against the actual instance registers.
+
+For each parent, Yosys flattens the emitted module and pipeline together.
+Lean projects the instance pins and registers into the standalone pipeline
+state. It checks the transition, clock and reset wiring, input and output
+handshakes, payloads, phase update and flush equations using `bv_decide`.
+Induction relates the phase to the count of accepted transactions and
+proves `implementsPolicy` for each top. No controller, wiring or matching
+cancellation premise is needed in the combined theorems.
+
+- `Controlled.prefix_equivalence` compares external retirement histories
+  with the expected survivors of equal accepted input histories. It needs
+  the top transitions and reset convention, with no fairness premise.
+- `Controlled.outcome` proves the cancellation count for each matched
+  acceptance ID under fair progress, including continuous traffic.
+- `Controlled.equivalence` proves identical canceled IDs and equal external
+  output sequences after fair drain of equal finite input batches.
+
+**Supported controller interface.** Each parent file defines one concrete
+module with one direct pipeline instance, rising-edge `clk`, active-high
+synchronous `rst`, matching UInt `data_in` and `data_out`, Bool
+`in_valid`, `in_ready`, `out_valid`, `out_ready` and optional Bool control
+inputs. The pipeline clock is named `clk`. The pattern length is a power
+of two of at least two. The parent's `phase` register is a UInt with
+log₂(length) bits. Optional registers named `shadow_<net>` declare
+induction goals equating their values to pipeline nets. Only the first
+stage may receive a flush, and the proof checks that the remaining flush
+conditions stay inactive. For later cancellation points or nonperiodic
+policies use the conditional standalone comparison above.
+
+The regression mutates reset, counting during stalls, phase selection,
+extra flushes, wait tracking, readiness and output validity. With Icarus
+Verilog installed it also exercises 128 accepted words per side, including
+repeated payloads, and checks 96 retirements under varying stalls and waits.
+Replay the saved models after changing the RTL from the repository root
+
+```sh
+(cd controller-proof && yosys -qs gold.ys && yosys -qs gate.ys && \
+  yosys -qs gold_top.ys && yosys -qs gate_top.ys)
+(cd proofs/lean_yosys && lake env lean -s131072 ../../controller-proof/Equiv.lean)
 ```
 
 ## Latency-aligned FP32 pipelines
