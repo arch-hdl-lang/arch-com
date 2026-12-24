@@ -291,3 +291,131 @@ fn staged_fma_matches_five_cycle_reference_and_detects_corruption() {
         log(&out)
     );
 }
+
+const STALLED: &str = "tests/pipeline_stalled.arch";
+const CONTROL: &str = "tests/pipeline_wait_control.arch";
+const CHAIN: &str = "tests/pipeline_wait_chain.arch";
+
+fn transactions(gold: &str, gate: &Path) -> Command {
+    let mut cmd = pipelines(gold, gate);
+    cmd.arg("--transactions");
+    cmd
+}
+
+#[test]
+fn transaction_interface_is_checked_before_proving() {
+    let tmp = tempfile::tempdir().unwrap();
+    let gate = tmp.path().join("gate.arch");
+    let source = fs::read_to_string(CONTROL).unwrap();
+    for (from, to, reason) in [
+        ("UInt<16>", "UInt<8>", "transport word widths must match"),
+        (
+            "valid_r <= in_valid;",
+            "valid_r <= permit;",
+            "must capture data_in and in_valid",
+        ),
+        (
+            "out_valid = valid_r;",
+            "out_valid = not valid_r;",
+            "must drive out_valid",
+        ),
+        (
+            "word <= Buffer.word;",
+            "word <= Capture.word;",
+            "bypassing the intermediate stages",
+        ),
+    ] {
+        fs::write(&gate, source.replace(from, to)).unwrap();
+        let out = transactions(STALLED, &gate).output().unwrap();
+        assert!(
+            !out.status.success() && log(&out).contains(reason),
+            "{}",
+            log(&out)
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires Yosys and the pinned Lean toolchain"]
+fn transaction_wait_depth_and_fairness() {
+    let tmp = tempfile::tempdir().unwrap();
+    let one = tmp.path().join("one.arch");
+    fs::write(
+        &one,
+        fs::read_to_string(CONTROL)
+            .unwrap()
+            .replace("wait until ack;", ""),
+    )
+    .unwrap();
+    for (gold, gate) in [
+        (CHAIN, Path::new(CONTROL)),
+        (STALLED, Path::new(CHAIN)),
+        (CONTROL, one.as_path()),
+    ] {
+        let out = transactions(gold, gate).output().unwrap();
+        let report = log(&out);
+        assert!(
+            out.status.success()
+                && report.contains("PROVED transaction equivalence")
+                && report.contains("Equiv.transaction_ids")
+                && report.contains("Equiv.eventual_equivalence")
+                && !report.contains("sorryAx"),
+            "{gold}: {report}"
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires Yosys and the pinned Lean toolchain"]
+fn transaction_stalls_flushes_and_mutations() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("proof");
+    let out = transactions(STALLED, CONTROL.as_ref())
+        .arg("--out-dir")
+        .arg(&dir)
+        .output()
+        .unwrap();
+    let report = log(&out);
+    assert!(
+        out.status.success()
+            && report.contains("Equiv.transaction_equivalence")
+            && !report.contains("sorryAx"),
+        "{report}"
+    );
+    // Keep the ARCH-derived controls and the combined theorem unchanged.
+    let gate = dir.join("gate.sv");
+    let rtl = fs::read_to_string(&gate).unwrap();
+    for (from, to) in [
+        (
+            "commit_word <= buffer_word;",
+            "commit_word <= capture_word;",
+        ),
+        ("pause || buffer_fsm_busy", "buffer_fsm_busy"),
+        ("if (kill_c) begin", "if (kill_a) begin"),
+        ("if (ack) begin", "if (permit) begin"),
+        (
+            "assign out_valid = commit_valid_r;",
+            "assign out_valid = buffer_valid_r;",
+        ),
+    ] {
+        assert!(rtl.contains(from));
+        fs::write(&gate, rtl.replace(from, to)).unwrap();
+        assert!(Command::new("yosys")
+            .current_dir(&dir)
+            .args(["-qs", "gate.ys"])
+            .status()
+            .unwrap()
+            .success());
+        let out = Command::new("lake")
+            .current_dir("proofs/lean_yosys")
+            .args(["env", "lean", "-s131072"])
+            .arg(dir.join("Equiv.lean"))
+            .output()
+            .unwrap();
+        let report = log(&out);
+        assert!(
+            !out.status.success() && report.contains("The prover found a counterexample"),
+            "{to}: {report}"
+        );
+    }
+}

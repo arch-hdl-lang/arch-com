@@ -14,6 +14,82 @@ By default the proof covers the selected construct in isolation. Use
 The trusted path includes ARCH code generation, Yosys, the SMT import and
 Lean's native bit-vector proof evaluation. Replay prints theorem dependencies.
 
+## Transaction equivalence across stalls, waits and flushes
+
+Use `--transactions` for registered UInt transport pipelines. Each side gets
+its own ARCH elaboration, Yosys transition system, clock schedule and input
+trace. A side may stall or wait while its peer continues. For example,
+[StalledPipe](../tests/pipeline_stalled.arch) and
+[WaitControl](../tests/pipeline_wait_control.arch) both copy 16-bit words.
+WaitControl also waits for a permit in Buffer and an acknowledgement in
+Commit. [WaitChain](../tests/pipeline_wait_chain.arch) uses four stages,
+including a `do ... until` loop.
+
+```sh
+cargo build --bin arch
+target/debug/arch prove-equiv --transactions \
+  --gold tests/pipeline_stalled.arch --gate tests/pipeline_wait_control.arch \
+  --out-dir transaction-proof
+target/debug/arch prove-equiv --transactions \
+  --gold tests/pipeline_wait_chain.arch --gate tests/pipeline_wait_control.arch
+cargo test --test prove_equiv_cli transaction -- --include-ignored
+```
+
+Supply one concrete pipeline per file with one clock, one reset,
+`data_in` and `data_out` of the same UInt width (2–1024 bits), Bool
+`in_valid` and `out_valid`, and any additional Bool control inputs.
+The first stage directly captures the word and valid bit. Subsequent stages
+copy the previous register and can use the [wait and stall
+controls](#stalls-flushes-and-fairness) supported by the transport proof.
+The final stage directly exposes its register and valid bit. Arithmetic,
+request/response transformations, forwarding and extra outputs are outside
+this mode. Omit `--top` for different pipeline names.
+
+### What the comparison proves
+
+Both runs start with a reset edge and keep reset inactive afterwards.
+An input is accepted when valid and the first stage can advance. Retirement
+requires a valid, advancing final stage. A flush cancels the next occupant
+of its target, including a held word when stalled. The existing `arch prove`
+transition proofs check these rules against each imported model using
+`bv_decide`. The relational proof in `Equiv.lean` then uses induction on
+histories of arbitrary length.
+
+- Compare any two prefixes with the same list of **accepted** words.
+  Lean numbers each acceptance from zero in its own trace. For example,
+  two copies of 42 accepted on edges 1 and 4 match copies accepted on
+  edges 3 and 9. The IDs are 0 and 1 in both runs.
+- `cancellation_iff` proves that the surviving (word, ID) lists, in
+  retirement order followed by pending order, agree exactly when the same
+  IDs have been canceled. Cancellation order and timing may differ.
+  Canceling ID 0 on one side and ID 1 on the other fails this condition
+  even though both remaining payloads equal 42.
+- With matching cancellations, `transaction_equivalence` proves equality
+  of retired plus pending payloads. `retired_prefix` proves agreement up
+  to the number already retired by both sides. These safety results need
+  no fairness. When both are empty their entire output histories agree.
+- `eventual_equivalence` proves that finite batches eventually drain
+  after acceptance stops. From then on outputs agree for matching canceled
+  IDs. Each side requires its own `FairRun` (fair advances) or `FairGuards`
+  (eventual phase completion or flush and fair stall release). There is
+  no fixed bound on latency.
+
+The environment must align accepted inputs and logical cancellation
+decisions. Equal wall-clock flush pulses can hit different transactions.
+This comparison does not establish identical ready timing, acceptance
+under identical pin drives, or equality of the flush policies themselves.
+With no cancellations the cancellation condition holds automatically.
+
+The mutation test keeps the ARCH contracts fixed and changes the emitted
+candidate RTL for payload routing, stall propagation, flush targeting,
+wait completion and valid signaling. It requires a Lean counterexample
+for every mutant. To replay after editing `gate.sv`, run from the repo root
+
+```sh
+(cd transaction-proof && yosys -qs gate.ys)
+(cd proofs/lean_yosys && lake env lean -s131072 ../../transaction-proof/Equiv.lean)
+```
+
 ## Latency-aligned FP32 pipelines
 
 Give `arch prove-equiv` two ARCH files to compare fixed-rate data streams.
