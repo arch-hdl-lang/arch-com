@@ -104,6 +104,7 @@ fn output_contract(p: &PipelineDecl, stage: &StageDecl, reg: &str) -> Result<(St
 }
 
 mod chain;
+pub(super) mod top;
 mod wait;
 
 // Infer an identity transport contract from a chain of registered copies.

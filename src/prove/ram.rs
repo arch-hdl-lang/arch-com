@@ -5,6 +5,12 @@ use miette::{bail, miette, Result};
 
 pub(super) struct Memory {
     pub name: String,
+    pub clock: String,
+    pub rd: String,
+    pub wr: String,
+    pub din: String,
+    pub dout: String,
+    pub single: bool,
     pub proof: String,
     pub addr_width: u32,
     pub data_width: u32,
@@ -89,7 +95,7 @@ pub(super) fn prepare(r: &RamDecl, p: &PipelineDecl) -> Result<Memory> {
             _ => None,
         }
         .ok_or_else(|| miette!("expected UInt RAM data"))?;
-        Ok::<_, miette::Report>((format!("n_{}_{}", g.name.name, sig.name.name), width))
+        Ok::<_, miette::Report>((format!("{}_{}", g.name.name, sig.name.name), width))
     };
     let (out, dw) = data(rd, Direction::Out)?;
     let (input, width) = data(wr, Direction::In)?;
@@ -135,13 +141,19 @@ pub(super) fn prepare(r: &RamDecl, p: &PipelineDecl) -> Result<Memory> {
         .replace("@WRITE@", &write)
         .replace("@RD@", rd)
         .replace("@WR@", wr)
-        .replace("@DIN@", &input)
-        .replace("@DOUT@", &out)
+        .replace("@DIN@", &format!("n_{input}"))
+        .replace("@DOUT@", &format!("n_{out}"))
         .replace("@LOOKUP@", &lookup(0, depth));
     Ok(Memory {
         name,
         proof,
         addr_width: aw,
         data_width: dw,
+        clock: r.ports[0].name.name.clone(),
+        rd: rd.clone(),
+        wr: wr.clone(),
+        din: input,
+        dout: out,
+        single,
     })
 }

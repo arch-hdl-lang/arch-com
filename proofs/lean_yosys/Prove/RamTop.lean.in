@@ -1,0 +1,158 @@
+
+namespace Top
+open YosysLean.Pipeline
+set_option maxHeartbeats 90000000
+set_option maxRecDepth 65536
+#yosys_import "top.smt2"
+
+-- Restrict the flattened state to each imported module's pins and registers.
+def pipe (s : State) : Pipe.State := {
+@PIPE@
+}
+noncomputable def ram (s : State) : Memory.State := {
+@RAM@
+}
+
+open Lean Elab Tactic in
+elab "unfold_top" : tactic => do
+  let env ← getEnv
+  let names : List Ident := env.constants.map₂.toList.filterMap fun (n, info) =>
+    if [`Top, `Pipe, `Memory].contains n.getPrefix && !n.getString!.startsWith "_" && info.isDefinition
+      then some (mkIdent n) else none
+  let ids := names.toArray
+  evalTactic (← `(tactic| simp only [$[$ids:ident],*, send,
+    YosysLean.equalBits, YosysLean.equalBool] at *))
+
+theorem components (s t : State) (step : s_t s t) :
+    Pipe.s_t (pipe s) (pipe t) ∧ Memory.s_t (ram s) (ram t) := by
+  cases s
+  cases t
+  unfold_top
+  bv_decide (config := {timeout := 90})
+
+-- All checks here are unconditional, including on unreachable states.
+theorem pins (s : State) :
+    Pipe.reset (pipe s) = n_rst s ∧
+    (Pipe.incoming (pipe s)).valid = n_accept s ∧
+    (Pipe.incoming (pipe s)).data = (n_addr_in s).setWidth @AW@ ∧
+    (Pipe.last (pipe s)).valid = n_valid s ∧
+    (Pipe.last (pipe s)).data = n_data_out s ∧
+    Memory.readEn (ram s) = (Pipe.issue (pipe s)).valid ∧
+    ((Pipe.issue (pipe s)).valid = true →
+      Memory.readAddr (ram s) = (Pipe.issue (pipe s)).data.setWidth @RA@) ∧
+    (Pipe.sample (pipe s)).data = (Memory.reply (ram s)).setWidth @DW@ ∧
+    ((Pipe.issue (pipe s)).valid = true → Pipe.ready (pipe s) = false) ∧
+    (Memory.readEn (ram s) = true → Memory.writeEn (ram s) = true →
+      Memory.readAddr (ram s) ≠ Memory.writeAddr (ram s)) ∧
+    n_wr_ready s = @READY@ ∧
+    Memory.writeEn (ram s) = (n_wr_en s && n_wr_ready s) ∧
+    (Memory.writeEn (ram s) = true →
+      Memory.writeAddr (ram s) = n_wr_addr s ∧ Memory.writeData (ram s) = n_wr_data s) ∧
+    «n_pipe.@PCLOCK@» s = n_clk s ∧ «n_ram.@RCLOCK@» s = n_clk s ∧
+    @GUARDS@True := by
+  cases s
+  unfold_top
+  bv_decide (config := {timeout := 90})
+
+-- Only the actual top transition and the reset convention are premises.
+structure Run (z : Nat → State) : Prop where
+  start : n_rst (z 0) = true
+  active : ∀ k, n_rst (z (k+1)) = false
+  step : ∀ k, s_t (z k) (z (k+1))
+
+def pipeline (z : Nat → State) (i : Nat) := pipe (z i)
+noncomputable def memory (z : Nat → State) (k : Nat) := ram (z (k+1))
+variable {z : Nat → State}
+
+theorem connected (r : Run z) : Pipe.RamRun (pipeline z) (memory z) := by
+  have run : Pipe.Run (pipeline z) :=
+    ⟨(pins _).1.trans r.start, fun k => (pins _).1.trans (r.active k),
+     fun k => (components _ _ (r.step k)).1⟩
+  refine ⟨run,fun k => (components _ _ (r.step (k+1))).2,
+    fun k => (pins (z (k+1))).2.2.2.2.2.1, ?_,
+    fun k => (pins (z (k+1))).2.2.2.2.2.2.2.1,
+    fun k => (pins (z (k+1))).2.2.2.2.2.2.2.2.1,
+    fun k => (pins (z (k+1))).2.2.2.2.2.2.2.2.2.1⟩
+  intro k issue
+  -- Reachable request addresses have zero upper bits because the top
+  -- accepts a RAM-width address. No range assumption on the trace.
+  let i := (Pipe.fetchPath (pipeline z)).tag k
+  have sent : Pipe.Dispatched (pipeline z) i k := ⟨issue,rfl⟩
+  have addr := (Pipe.request_provenance run sent).2.2.1
+  have src : (Pipe.incoming (Pipe.cycle (pipeline z) i)).data =
+      (n_addr_in (z (i+1))).setWidth @AW@ := (pins _).2.2.1
+  have low : Memory.readAddr (memory z k) =
+      (Pipe.issue (Pipe.cycle (pipeline z) k)).data.setWidth @RA@ :=
+    (pins (z (k+1))).2.2.2.2.2.2.1 issue
+  rw [low,addr,src]
+  simp
+
+-- External writes alone update the reference snapshot after reset.
+noncomputable def snapshot (z : Nat → State) (a : Memory.Addr) : Nat → Memory.Data
+  | 0 => Memory.word (memory z 0) a
+  | k+1 =>
+    let s := z (k+1)
+    bif n_wr_en s && n_wr_ready s && n_wr_addr s == a then n_wr_data s
+    else snapshot z a k
+
+theorem writes (z : Nat → State) (a : Memory.Addr) (k : Nat) :
+    Memory.image (memory z) a k = snapshot z a k := by
+  induction k with
+  | zero => rfl
+  | succ k ih =>
+    have h := (pins (z (k+1))).2.2.2.2.2.2.2.2.2.2.2
+    have en : Memory.writeEn (memory z k) =
+        (n_wr_en (z (k+1)) && n_wr_ready (z (k+1))) := h.1
+    rw [Memory.image,ih,snapshot]
+    unfold Memory.store
+    cases v : Memory.writeEn (memory z k) with
+    | false => simp [← en,v]
+    | true =>
+      have w := h.2.1 v
+      simp only [← en,v]
+      unfold memory
+      rw [w.1,w.2]
+
+def Retires (z : Nat → State) (i n : Nat) :=
+  n_valid (z (n+1)) = true ∧ (Pipe.ghost (pipeline z)).tag n = i
+
+theorem retirement (z : Nat → State) (i n : Nat) :
+    Retires z i n ↔ Pipe.Delivered (pipeline z) i n := by
+  unfold Retires Pipe.Delivered Pipe.cycle pipeline
+  rw [(pins (z (n+1))).2.2.2.1]
+
+noncomputable def readValue (z : Nat → State) (i j : Nat) :=
+  (snapshot z (n_addr_in (z (i+1))) j).setWidth @DW@
+
+theorem read_correct (r : Run z) {i n : Nat} (d : Retires z i n) :
+    ∃ j, Pipe.Dispatched (pipeline z) i j ∧ n_data_out (z (n+1)) = readValue z i j := by
+  obtain ⟨j,dispatch,data⟩ := Pipe.memory_read (connected r) ((retirement z i n).mp d)
+  refine ⟨j,dispatch,?_⟩
+  have src : (Pipe.incoming (Pipe.cycle (pipeline z) i)).data =
+      (n_addr_in (z (i+1))).setWidth @AW@ := (pins _).2.2.1
+  have out : (Pipe.last (Pipe.cycle (pipeline z) n)).data = n_data_out (z (n+1)) :=
+    (pins _).2.2.2.2.1
+  rw [← out,data,src]
+  simp [Pipe.expectedRead,writes,readValue]
+
+theorem exactly_once (r : Run z) (fair : Pipe.FairRun (pipeline z))
+    (i : Nat) (accepted : n_accept (z (i+1)) = true) :
+    ∃ j k, i < j ∧ j < k ∧ Pipe.Dispatched (pipeline z) i j ∧
+      Pipe.Sampled (pipeline z) i k ∧ Retires z i (k+2) ∧
+      n_data_out (z (k+2+1)) = readValue z i j ∧
+      (∀ t, Pipe.Dispatched (pipeline z) i t → t = j) ∧
+      (∀ t, Pipe.Sampled (pipeline z) i t → t = k) ∧
+      (∀ t, Retires z i t → t = k+2) := by
+  have a : (Pipe.incoming (Pipe.cycle (pipeline z) i)).valid = true :=
+    (pins _).2.1.trans accepted
+  obtain ⟨j,k,lt,le,d,s,out,_,dj,sk,ret⟩ :=
+    Pipe.memory_exactly_once (connected r) fair i a
+  have done := (retirement z i (k+2)).mpr out
+  obtain ⟨t,dt,data⟩ := read_correct r done
+  rw [dj t dt] at data
+  exact ⟨j,k,lt,le,d,s,done,data,dj,sk,fun t ht => ret t ((retirement z i t).mp ht)⟩
+
+#print axioms connected
+#print axioms read_correct
+#print axioms exactly_once
+end Top

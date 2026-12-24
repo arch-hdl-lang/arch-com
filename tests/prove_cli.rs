@@ -145,7 +145,10 @@ fn reject_rtl_mutation(
     std::fs::write(file, rtl).unwrap();
     assert!(!out.status.success());
     let log = report(out);
-    assert!(log.contains("The prover found a counterexample"), "{log}");
+    assert!(
+        log.contains("The prover found a counterexample"),
+        "{replacement}: {log}"
+    );
 }
 
 #[test]
@@ -805,7 +808,10 @@ fn pipeline_ram_read_and_mutations() {
                     "Pipe.ram_response_contract",
                     "Pipe.read_only",
                     "Pipe.memory_read",
-                    "Pipe.memory_exactly_once"
+                    "Pipe.memory_exactly_once",
+                    "Top.connected",
+                    "Top.read_correct",
+                    "Top.exactly_once"
                 ]
                 .iter()
                 .all(|name| log.contains(name))
@@ -813,9 +819,11 @@ fn pipeline_ram_read_and_mutations() {
             "{log}"
         );
         assert!(dir.join("ram.smt2").is_file());
+        assert!(dir.join("top.smt2").is_file());
+        assert!(dir.join("linked.v").is_file());
     }
     let dir = tmp.path().join("DataMemSm");
-    // Replay the coupling on real RTL with a write during the wait.
+    // Simulate the proof top with a collision and a write during the wait.
     if Command::new("iverilog").arg("-V").output().is_ok() {
         std::fs::write(dir.join("read.sv"), include_str!("pipeline_ram_read.sv")).unwrap();
         let out = Command::new("iverilog")
@@ -826,8 +834,7 @@ fn pipeline_ram_read_and_mutations() {
                 "ReadThrough",
                 "-o",
                 "read.vvp",
-                "pipeline.sv",
-                "ram.sv",
+                "linked.v",
                 "read.sv",
             ])
             .output()
@@ -847,4 +854,70 @@ fn pipeline_ram_read_and_mutations() {
     ] {
         reject_rtl_mutation(&dir, "ram", "Pipeline.lean", good, bad);
     }
+}
+
+#[test]
+#[ignore = "requires Yosys and the Lean toolchain pinned in proofs/lean_yosys"]
+fn pipeline_custom_ram_top_and_wiring_mutations() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("linked");
+    let out = arch()
+        .args([
+            "tests/pipeline_multi_wait.arch",
+            "tests/buf_mgr_sm/data_mem_sm.arch",
+            "--ram",
+            "DataMemSm",
+            "--ram-top",
+            "tests/pipeline_ram_top.sv",
+            "--out-dir",
+        ])
+        .arg(&dir)
+        .output()
+        .unwrap();
+    let ok = out.status.success();
+    let log = report(out);
+    assert!(
+        ok && log.contains("Top.connected")
+            && log.contains("Top.exactly_once")
+            && !log.contains("sorryAx"),
+        "{log}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("top.sv")).unwrap(),
+        include_str!("pipeline_ram_top.sv")
+    );
+    // Keep both stand-alone models unchanged. Each altered top must
+    // produce a Lean counterexample, not merely a synthesis failure.
+    for (good, bad) in [
+        (".rd_port_addr(request[3:0])", ".rd_port_addr(addr_in)"),
+        (".rd_port_en(read)", ".rd_port_en(occupied)"),
+        (
+            ".wr_port_data(wr_data)",
+            ".wr_port_data(wr_data ^ response)",
+        ),
+        (".mem_data(response)", ".mem_data(response ^ wr_data)"),
+        (".wr_port_en(wr_en && !conflict)", ".wr_port_en(wr_en)"),
+        (
+            "assign accept = !waiting;",
+            "assign accept = !waiting && !wr_en;",
+        ),
+        (".clk(clk), .rd_port_en", ".clk(clk && !wr_en), .rd_port_en"),
+        (".rst(rst)", ".rst(rst || wr_en)"),
+        (".mem_valid(waiting && ctrl_mem_valid)", ".mem_valid(1'b0)"),
+    ] {
+        reject_rtl_mutation(&dir, "top", "Pipeline.lean", good, bad);
+    }
+
+    // Reject additional state even if its effect would optimize away.
+    let sequential = include_str!("pipeline_ram_top.sv").replace(
+        "endmodule",
+        "reg extra; always @(posedge clk) extra <= wr_en; endmodule",
+    );
+    std::fs::write(dir.join("top.sv"), sequential).unwrap();
+    let out = Command::new("yosys")
+        .current_dir(&dir)
+        .args(["-qs", "top.ys"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success() && report(out).contains("RamTop/t:$*ff*"));
 }
