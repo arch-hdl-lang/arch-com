@@ -1,0 +1,136 @@
+import YosysLean
+set_option maxHeartbeats 10000000
+set_option maxRecDepth 65536
+namespace Gold
+#yosys_import "gold.smt2"
+end Gold
+namespace Gate
+#yosys_import "gate.smt2"
+end Gate
+
+namespace Equiv
+open Lean Meta Elab Tactic
+
+-- The rules come from the actual imported transitions and the matched
+-- input stream. Each substitution carries its Lean equality proof.
+abbrev Rules := Std.HashMap Expr (Expr × Expr)
+
+partial def collect (m : Rules) (type pf : Expr) : MetaM Rules := do
+  if let some (a,b) := type.and? then
+    let m ← collect m a (mkApp3 (mkConst ``And.left) a b pf)
+    return ← collect m b (mkApp3 (mkConst ``And.right) a b pf)
+  if let some (_,a,b) := type.eq? then
+    return m.insert a (b,pf)
+  return m
+
+theorem selectData {α : Type} (b : Bool) (x y : α) (h : b = false) :
+    (bif b then x else y) = y := by rw [h]; rfl
+
+-- The staged operator gates its output with a delayed valid bit.
+theorem passValid {α : Type} (b : BitVec 1) (x y : α) (h : b = 1) :
+    (bif YosysLean.equalBits (b.extractLsb' 0 1) 1 then x else y) = x := by rw [h]; rfl
+
+-- SMT Boolean expressions cross register boundaries as one-bit words.
+theorem decodeFlag (b : BitVec 1) (p : Bool) (h : b = (bif p then 1 else 0)) :
+    YosysLean.equalBits (b.extractLsb' 0 1) 1 = p := by rw [h]; cases p <;> rfl
+
+-- Match Yosys testing bit zero of a registered one-bit flag.
+private def flag? (rules : Rules) (test : Expr) : Option Expr := do
+  guard (test.isAppOfArity ``YosysLean.equalBits 3)
+  let bits := test.getAppArgs[1]!
+  guard (bits.isAppOfArity ``BitVec.extractLsb' 4 && rules.contains bits.appArg!)
+  return bits.appArg!
+
+-- Follow one output cone through register equations and reset muxes.
+partial def chase (rules : Rules) (t : Expr) : MetaM (Expr × Expr) := do
+  let e := t.consumeMData
+  if let some (rhs,pf) := rules[e]? then
+    let (v,h) ← chase rules rhs
+    return (v, ← mkEqTrans pf h)
+  if let .app (.const n _) arg := e then
+    if n.getPrefix == `Gold || n.getPrefix == `Gate then
+      if let .defnInfo d ← getConstInfo n then
+        let (v,h) ← chase rules (d.value.beta #[arg])
+        return (v, ← mkExpectedTypeHint h (← mkEq e v))
+  if let some flag := flag? rules e then
+    let (v,hv) ← chase rules flag
+    if v.isAppOfArity ``cond 4 && v.appArg!.isAppOf ``BitVec.ofNat &&
+        v.getAppArgs[2]!.isAppOf ``BitVec.ofNat then
+      let p := v.getAppArgs[1]!
+      let h ← mkAppM ``decodeFlag #[flag,p,hv]
+      if ← isDefEq (← inferType h) (← mkEq e p) then
+        let (w,hw) ← chase rules p
+        return (w, ← mkEqTrans h hw)
+  if e.isAppOfArity ``cond 4 then
+    let args := e.getAppArgs
+    if let some (b,hb) := rules[args[1]!]? then
+      if b.isConstOf ``Bool.false then
+        let h ← mkAppM ``selectData #[args[1]!,args[2]!,args[3]!,hb]
+        let (v,h') ← chase rules args[3]!
+        return (v, ← mkEqTrans h h')
+    if let some flag := flag? rules args[1]! then
+      let (v,hv) ← chase rules flag
+      let one := mkApp2 (mkConst ``BitVec.ofNat) (mkNatLit 1) (mkNatLit 1)
+      if v.isAppOf ``BitVec.ofNat && (← isDefEq v one) then
+        let h ← mkAppM ``passValid #[flag,args[2]!,args[3]!,hv]
+        if ← isDefEq (← inferType h) (← mkEq e args[2]!) then
+          let (w,hw) ← chase rules args[2]!
+          return (w, ← mkEqTrans h hw)
+  return (e, ← mkEqRefl e)
+
+-- Compare normalized terms structurally. Cache congruence proofs by pair
+-- of original nodes so reconvergent FP arithmetic stays a DAG.
+abbrev PairCache := Std.HashMap (Expr × Expr) Expr
+partial def pair (rules : Rules) (a b : Expr) : StateT PairCache MetaM Expr := do
+  if a == b then return ← mkEqRefl a
+  if let some pf := (← get)[(a,b)]? then return pf
+  let (x,h) ← chase rules a
+  let (y,g) ← chase rules b
+  let mid ← if x == y then mkEqRefl x else do
+    let .app f i := x | throwError "cannot align pipeline expressions {x} and {y}"
+    let .app l j := y | throwError "cannot align pipeline expressions {x} and {y}"
+    mkCongr (← pair rules f l) (← pair rules i j)
+  let pf ← mkEqTrans h (← mkEqTrans mid (← mkEqSymm g))
+  modify fun m => m.insert (a,b) pf
+  return pf
+
+-- Instantiate the trace hypotheses only at the edges needed by this result.
+elab "align_pipeline " start:ident " for " depth:num : tactic => withMainContext do
+  let mut rules : Rules := {}
+  let mut i ← instantiateMVars (← elabTerm start (some (mkConst ``Nat)))
+  let step ← instantiateMVars (← elabTerm (← `(fun (j : Nat) => j + 1)) none)
+  for _ in [:depth.getNat] do
+    for d in ← getLCtx do
+      unless d.isImplementationDetail do
+        if let .forallE _ dom body _ := (← instantiateMVars d.type) then
+          if dom.isConstOf ``Nat then
+            rules ← collect rules (body.instantiate1 i) (mkApp d.toExpr i)
+    i := step.beta #[i]
+  let goal ← getMainGoal
+  let some (_,x,y) := (← instantiateMVars (← goal.getType)).consumeMData.eq? | throwError "expected equality"
+  let (pf,_) ← (pair rules x y).run {}
+  goal.assign pf
+  replaceMainGoal []
+
+theorem revBits {n : Nat} (a b : BitVec n) : YosysLean.equalBits a b = true ↔ b = a := by
+  rw [YosysLean.equalBits,beq_iff_eq,eq_comm]
+theorem revBool (a b : Bool) : YosysLean.equalBool a b = true ↔ b = a := by
+  rw [YosysLean.equalBool,beq_iff_eq,eq_comm]
+
+-- The streams start at any active edge, with arbitrary pipeline contents.
+-- After fill, compare every output at its own declared sample offset.
+set_option linter.unusedSimpArgs false in
+theorem latency (x : Nat → Gold.State) (y : Nat → Gate.State)
+    (gold : ∀ i, Gold.s_t (x i) (x (i+1))) (gate : ∀ i, Gate.s_t (y i) (y (i+1)))
+    (rg : ∀ i, Gold.n_rst (x i) = false) (rt : ∀ i, Gate.n_rst (y i) = false)
+@inputs@
+    (k : Nat) :
+    @outputs@ := by
+  unfold Gold.n_rst at rg
+  unfold Gate.n_rst at rt
+@unfold@
+  simp only [Gold.s_t, Gate.s_t, Bool.and_eq_true, revBits, revBool] at gold gate
+@proof@
+
+#print axioms latency
+end Equiv
