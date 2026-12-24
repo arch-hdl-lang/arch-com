@@ -77,6 +77,13 @@ fn effects(
     worker: bool,
 ) -> Result<(String, String)> {
     let mut regs = BTreeMap::new();
+    let mut init_values = BTreeMap::new();
+    let clears = p
+        .flush_directives
+        .iter()
+        .filter(|f| f.clear && f.target_stage.name == mid.name.name)
+        .map(|f| control(p, &f.condition))
+        .collect::<Result<Vec<_>>>()?;
     let mut resets = vec![];
     let mut checks = vec![];
     for item in &mid.body {
@@ -90,6 +97,7 @@ fn effects(
                         .to_string(),
                 };
                 resets.push(format!("{signal} t = {init}"));
+                init_values.insert(signal.clone(), init);
             }
             regs.insert(
                 r.name.name.clone(),
@@ -143,7 +151,16 @@ fn effects(
         regs.get_mut(dest).unwrap().next = next;
     }
     for r in regs.values() {
-        checks.push(format!("{} t = {}", r.signal, r.next));
+        if let Some(init) = init_values.get(&r.signal).filter(|_| !clears.is_empty()) {
+            checks.push(format!(
+                "{} t = (bif {} then {init} else {})",
+                r.signal,
+                clears.join(" || "),
+                r.next
+            ));
+        } else {
+            checks.push(format!("{} t = {}", r.signal, r.next));
+        }
     }
     if worker {
         for item in &mid.body {
@@ -173,6 +190,7 @@ pub(super) fn machine(
     worker: bool,
     launch: &str,
     downstream: &str,
+    kill: &str,
 ) -> Result<(String, usize)> {
     let stmts = sequential(mid);
     let guards = stmts
@@ -207,6 +225,7 @@ pub(super) fn machine(
         .replace("@PHASE@", &phase)
         .replace("@LAUNCH@", launch)
         .replace("@DOWN@", downstream)
+        .replace("@KILL@", kill)
         .replace("@RESETS@", &resets)
         .replace("@EFFECTS@", &updates);
     Ok((lean, count))
@@ -273,7 +292,7 @@ pub(super) fn prepare(p: &PipelineDecl, reset: &str) -> Result<(String, String)>
             "iteration conservation, register updates",
         )
     };
-    let (machine, count) = machine(p, mid, worker, &launch, "false")?;
+    let (machine, count) = machine(p, mid, worker, &launch, "false", "false")?;
     let lean = [HEADER, &machine, &tail]
         .concat()
         .replace("@RESET@", reset)

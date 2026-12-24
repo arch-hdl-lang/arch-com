@@ -10,7 +10,7 @@ def current (s : State) : Phase := bif busy s then phase s else 1
 def advance (s : State) := guardAt (current s) s
 def ready (s : State) := current s == @COUNT@ && advance s
 def expected (s : State) : Phase :=
-  bif !(busy s || dispatch s) || ready s then 0
+  bif (@KILL@) || !(busy s || dispatch s) || ready s then 0
   else bif advance s then current s + 1 else current s
 
 variable {s t : State}
@@ -25,8 +25,8 @@ theorem phase_step (step : s_t s t) (off : reset s = false) (active : reset t = 
     (ok : legal s) :
     legal t ∧ phase t = expected s ∧
     (phase s ≠ 0 →
-      (guardAt (phase s) s = false → phase t = phase s) ∧
-      (guardAt (phase s) s = true → phase t = 0 ∨ phase s < phase t)) ∧
+      (((@KILL@) || guardAt (phase s) s) = false → phase t = phase s) ∧
+      (((@KILL@) || guardAt (phase s) s) = true → phase t = 0 ∨ phase s < phase t)) ∧
     (busy s = false → (@DOWN@) = true → busy t = false) ∧
     n_@MID@_stall s = (busy s || (@DOWN@)) ∧ @EFFECTS@ := by
   cases s
@@ -36,7 +36,7 @@ theorem phase_step (step : s_t s t) (off : reset s = false) (active : reset t = 
 
 def cycle (x : Nat → State) (k : Nat) := x (k+1)
 def phases (x : Nat → State) (k : Nat) := phase (cycle x k)
-def guards (x : Nat → State) (p : Phase) (k : Nat) := guardAt p (cycle x k)
+def guards (x : Nat → State) (p : Phase) (k : Nat) := let s := cycle x k; (@KILL@) || guardAt p s
 def FairRun (x : Nat → State) := FairWait (phases x) (guards x)
 
 theorem legalAt (r : Run x) (k : Nat) : legal (cycle x k) := by
@@ -58,12 +58,12 @@ theorem blocked (r : Run x) (i : Nat) (waiting : busy (cycle x i) = true)
   have same := stays (progress r) i (by simpa [busy,phases] using waiting) never j le
   have hold := never j le
   unfold phases at same
-  unfold guards phases at hold
+  simp only [guards, phases, Bool.or_eq_false_iff] at hold
   have now : busy (cycle x j) = true := by
     unfold busy
     rw [same]
     exact waiting
-  exact ⟨now, by simp [ready, advance, current, now, same, hold]⟩
+  exact ⟨now, by simp [ready, advance, current, now, same, hold.2]⟩
 
 #print axioms phase_reset
 #print axioms phase_step

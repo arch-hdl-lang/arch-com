@@ -160,7 +160,9 @@ eventually retires. These workers have no response payload stream.
 
 ```sh
 target/debug/arch prove tests/pipeline_wait_chain.arch --out-dir chain-proof
-cargo test --test integration_test pipeline_wait_chain
+target/debug/arch prove tests/pipeline_wait_control.arch --out-dir control-proof
+cargo test --test integration_test pipeline_wait_
+cargo test --test prove_cli pipeline_wait_control -- --ignored
 ```
 
 The [chain proof](../proofs/lean_yosys/Prove/WaitChain.lean.in) handles
@@ -171,7 +173,9 @@ at entry. A waiting stage must capture that copy as its first sequential
 assignment, before any waits. It may also update counters and flags. A
 plain first stage can assign `valid_r` to insert bubbles. Otherwise each
 unblocked input edge accepts a word. The final output is a direct copy
-with an optional valid pin and no external backpressure.
+with an optional valid pin. Retirement requires a valid final word and an
+unstalled final stage. For example, use `stall when not out_ready` on the
+final stage to model output backpressure.
 
 A busy stage owns its word, even while its output valid bit is clear.
 A completed word remains in the stage if the next stage stalls. For example,
@@ -180,16 +184,43 @@ for acknowledgement of A while Decode finishes B and Capture holds C.
 Decode must hold B until Commit can accept it. Once B moves on, Decode
 can accept C on the same edge.
 
-- `exact_history` proves **accepted words = retired words ++ pending words**
-  after every finite prefix, without fairness. Pending words are listed
-  from output to input. This accounts for every occurrence, including
-  repeated values, and preserves order and all payload bits.
-- `eventual_delivery` proves every finite accepted prefix eventually
-  appears at the output. Its only progress assumption is the per-phase
-  guard fairness above, separately for each waiting stage. Lean proves
-  that the downstream stages eventually unblock, working back from the
-  always-accepting output. Once a stage finishes it stays idle while
-  blocked, so the guards do not need to be true simultaneously.
+#### Stalls, flushes and fairness
+
+[WaitControl](../tests/pipeline_wait_control.arch) adds two waiting stages
+to [StalledPipe](../tests/pipeline_stalled.arch). Both stage-local and
+pipeline-wide stalls block new transfers. A busy wait can still finish
+while blocked. A flush cancels the would-be next occupant of the target.
+If stalled, that is the held word, including a busy wait. If advancing,
+the old word can depart and the incoming word is canceled. A flush of
+an empty slot costs nothing. The `clear` modifier also resets registers
+with declared reset values.
+
+For every post-reset prefix, without any fairness assumption,
+
+- `conservation` counts accepted words as retired plus pending plus canceled.
+- `ordered_payloads` proves retired words followed by pending words form
+  an ordered subsequence of inputs. The permutation in `balance` also
+  accounts for all canceled payloads, including repeated values.
+- `exact_history` gives list equality when the prefix has no cancellations.
+
+`FairGuards` makes two progress assumptions explicit.
+
+1. Each pending phase eventually sees its guard true or its stage flushed.
+2. Whenever the downstream stages are simultaneously free infinitely often,
+   the local explicit stall must be clear on infinitely many such edges.
+   At the output this includes global stalls and output backpressure.
+   Independent pulses can miss each other forever, so just releasing
+   each stall separately is insufficient.
+
+Lean derives recurring advances from the output back to the input.
+Wait guards need never coincide. Under these assumptions,
+`delivery_or_flush` proves that for each accepted value at cycle i,
+the same value appears in a retirement or cancellation at some j ≥ i.
+This statement uses payload membership, without unique transaction tags.
+`eventual_delivery` proves the stronger ordered prefix guarantee for
+every accepted occurrence when no words are canceled. Flush signals may
+still fire on empty slots. Pipelines without flush directives discharge
+the no-cancellation premise automatically.
 
 The simulation regression uses the same three-word sequence on the
 native simulator and Verilator. The Lean regressions also exercise
@@ -200,8 +231,9 @@ All wait contracts support Bool input guards with literals, `not`, `and` and
 `or`. Stage actions support direct register assignments, decimal and
 Boolean literals, copies, wrapping addition and subtraction and explicit
 truncation of sums and differences to the register width. Use literal
-resets and direct worker outputs. Diagnostic logs are ignored. Extra
-stall or flush controls and nested control flow are outside these contracts.
+resets and direct worker outputs. Diagnostic logs are ignored. Nested
+control flow is unsupported. The standalone worker and single waiting
+stage contracts still exclude extra stalls and flushes.
 
 ### Pipeline replay
 

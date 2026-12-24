@@ -1,20 +1,25 @@
 structure FairGuards (x : Nat → State) : Prop where
 @FAIR_GUARDS@
-theorem exact_history (r : Run x) (n : Nat) :
+theorem exact_history (r : Run x) (n : Nat) @NO_KILLS@ :
     inputs x n = outputs x n ++ pending (x (n+1)) := by
   apply lossless r
-  induction n with
-  | zero => rfl
-  | succ k ih =>
-    unfold flushed at *
-    rw [history, ih]
-    simp [canceled, cancel@KILLS@]
+  @EMPTY@
 
-theorem eventual_delivery (r : Run x) (fair : FairGuards x) (n : Nat) :
+theorem fair_advances (r : Run x) (fair : FairGuards x) : FairRun x := by
+@UNBLOCK@  exact ⟨@FAIR_STAGES@True.intro⟩
+
+theorem delivery_or_flush (r : Run x) (fair : FairGuards x) :
+    Resolves (fun i => accepted (x (i+1))) (fun i => retired (x (i+1)))
+      (fun i => canceled (x (i+1))) := by
+  have advances := fair_advances r fair
+  have links := fun k => transition (r.step (k+1)) (r.active k) (r.active (k+1))@AT@
+  @RESOLVE@
+
+#print axioms delivery_or_flush
+
+theorem eventual_delivery (r : Run x) (fair : FairGuards x) @SAFE@ (n : Nat) :
     ∃ j, n ≤ j ∧ inputs x n <+: outputs x j := by
-@UNBLOCK@  apply delivery_of_advances r _ _ n
-  · exact ⟨@FAIR_STAGES@True.intro⟩
-  · intro k
-    simp [canceled, cancel@KILLS@]
+  apply delivery_of_advances r (fair_advances r fair) _ n
+  @SAFE_PROOF@
 
 #print axioms exact_history

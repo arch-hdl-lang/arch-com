@@ -45119,12 +45119,29 @@ end module TGenFor
 
 #[test]
 fn pipeline_wait_chain_holds_blocked_results_and_drains_bubbles() {
+    run_wait_pipeline(
+        "WaitChain",
+        include_str!("pipeline_wait_chain.arch"),
+        include_str!("pipeline_wait_chain_tb.cpp"),
+    );
+}
+
+#[test]
+fn pipeline_wait_control_cancels_busy_stages() {
+    run_wait_pipeline(
+        "WaitControl",
+        include_str!("pipeline_wait_control.arch"),
+        include_str!("pipeline_wait_control_tb.cpp"),
+    );
+}
+
+fn run_wait_pipeline(top: &str, design: &str, bench: &str) {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();
-    let source = dir.join("WaitChain.arch");
+    let source = dir.join(format!("{top}.arch"));
     let tb = dir.join("wait.cpp");
-    std::fs::write(&source, include_str!("pipeline_wait_chain.arch")).unwrap();
-    std::fs::write(&tb, include_str!("pipeline_wait_chain_tb.cpp")).unwrap();
+    std::fs::write(&source, design).unwrap();
+    std::fs::write(&tb, bench).unwrap();
     let arch = env!("CARGO_BIN_EXE_arch");
     let run = |cmd: &mut std::process::Command| {
         let out = cmd.current_dir(dir).output().unwrap();
@@ -45149,19 +45166,19 @@ fn pipeline_wait_chain_holds_blocked_results_and_drains_bubbles() {
         run(std::process::Command::new(arch)
             .arg("build")
             .arg(&source)
-            .args(["-o", "WaitChain.sv"]));
+            .args(["-o", &format!("{top}.sv")]));
         run(std::process::Command::new("verilator")
             .args([
                 "--cc",
                 "--exe",
                 "--build",
                 "--top-module",
-                "WaitChain",
-                "WaitChain.sv",
+                top,
+                &format!("{top}.sv"),
             ])
             .arg(&tb));
         run(&mut std::process::Command::new(
-            dir.join("obj_dir/VWaitChain"),
+            dir.join(format!("obj_dir/V{top}")),
         ));
     }
 }

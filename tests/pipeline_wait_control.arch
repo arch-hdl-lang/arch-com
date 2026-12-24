@@ -1,0 +1,50 @@
+//! Extend pipeline_stalled.arch with waits in both Buffer and Commit.
+/// Exercise backpressure and cancellation while either stage is busy.
+pipeline WaitControl
+  port clk: in Clock<SysDomain>;
+  port rst: in Reset<Sync>;
+  port data_in: in UInt<16>;
+  port in_valid: in Bool;
+  port hold_input: in Bool;
+  port permit: in Bool;
+  port ack: in Bool;
+  port pause: in Bool;
+  port out_ready: in Bool;
+  port kill_a: in Bool;
+  port kill_b: in Bool;
+  port kill_c: in Bool;
+  port data_out: out UInt<16>;
+  port out_valid: out Bool;
+
+  stage Capture stall when hold_input
+    reg word: UInt<16> reset rst => 0;
+    seq on clk rising
+      valid_r <= in_valid;
+      word <= data_in;
+    end seq
+  end stage Capture
+
+  stage Buffer stall when pause
+    reg word: UInt<16> reset rst => 0;
+    seq on clk rising
+      word <= Capture.word;
+      wait until permit;
+    end seq
+  end stage Buffer
+
+  stage Commit stall when not out_ready
+    reg word: UInt<16> reset rst => 0;
+    seq on clk rising
+      word <= Buffer.word;
+      wait until ack;
+    end seq
+    comb
+      data_out = word;
+      out_valid = valid_r;
+    end comb
+  end stage Commit
+
+  flush Capture when kill_a;
+  flush Buffer when kill_b clear;
+  flush Commit when kill_c;
+end pipeline WaitControl

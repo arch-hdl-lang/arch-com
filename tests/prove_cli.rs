@@ -614,3 +614,54 @@ fn pipeline_wait_chain_and_mutations() {
     );
     reject_mutation(&dir, "if (grant) begin", "if (grant && ack) begin");
 }
+
+#[test]
+#[ignore = "requires Yosys and the Lean toolchain pinned in proofs/lean_yosys"]
+fn pipeline_wait_control_and_mutations() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("WaitControl");
+    let out = arch()
+        .args(["tests/pipeline_wait_control.arch", "--out-dir"])
+        .arg(&dir)
+        .output()
+        .unwrap();
+    let ok = out.status.success();
+    let log = report(out);
+    assert!(
+        ok && log.contains("Pipe.delivery_or_flush")
+            && log.contains("Pipe.eventual_delivery")
+            && log.contains("Pipe.conservation")
+            && log.contains("Pipe.ordered_payloads")
+            && !log.contains("sorryAx"),
+        "{log}"
+    );
+    reject_mutation(
+        &dir,
+        "pause || buffer_fsm_busy",
+        "hold_input || buffer_fsm_busy",
+    );
+    reject_mutation(&dir, "if (kill_b) begin", "if (kill_a) begin");
+    reject_mutation(&dir, "if (kill_c) begin", "if (1'b0) begin");
+
+    // The existing chain has a do-until phase and a resettable counter.
+    let global = include_str!("pipeline_wait_chain.arch")
+        .replace(
+            "  port permit:",
+            "  port freeze: in Bool;\n  port abort_decode: in Bool;\n  port permit:",
+        )
+        .replace(
+            "end pipeline WaitChain",
+            "  stall when freeze;\n  flush Decode when abort_decode clear;\nend pipeline WaitChain",
+        );
+    let path = tmp.path().join("chain.arch");
+    std::fs::write(&path, global).unwrap();
+    let out = arch().arg(path).output().unwrap();
+    let ok = out.status.success();
+    let log = report(out);
+    assert!(
+        ok && log.contains("Pipe.delivery_or_flush")
+            && log.contains("fair stall release")
+            && !log.contains("sorryAx"),
+        "{log}"
+    );
+}

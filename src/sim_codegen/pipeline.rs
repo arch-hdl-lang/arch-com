@@ -757,6 +757,25 @@ impl<'a> SimCodegen<'a> {
             }
         }
 
+        // Sample flush predicates before updating any stage.
+        for (index, flush) in p.flush_directives.iter().enumerate() {
+            let cond = self.pipeline_sim_expr(
+                &flush.condition,
+                "",
+                0,
+                &stage_names,
+                &stage_prefixes,
+                &stage_reg_names,
+                &port_names,
+                &reg_names,
+                &let_names,
+                &widths,
+                &_enum_map,
+                &p.common.params,
+            );
+            cpp.push_str(&format!("      const bool _flush_{index} = ({cond});\n"));
+        }
+
         // Process stages in reverse order so later stages read old values
         // (mimics SV non-blocking assignment semantics)
         for si in (0..p.stages.len()).rev() {
@@ -867,23 +886,35 @@ impl<'a> SimCodegen<'a> {
             }
             cpp.push_str(&close_guard);
         }
-        for flush in &p.flush_directives {
-            let target = flush.target_stage.name.to_lowercase();
-            let cond = self.pipeline_sim_expr(
-                &flush.condition,
-                "",
-                0,
-                &stage_names,
-                &stage_prefixes,
-                &stage_reg_names,
-                &port_names,
-                &reg_names,
-                &let_names,
-                &widths,
-                &_enum_map,
-                &p.common.params,
-            );
-            cpp.push_str(&format!("      if ({cond}) {{ _{target}_valid_r = 0; }}\n"));
+        for (index, flush) in p.flush_directives.iter().enumerate() {
+            let Some(si) = stage_names
+                .iter()
+                .position(|name| *name == flush.target_stage.name)
+            else {
+                continue;
+            };
+            let target = &stage_prefixes[si];
+            cpp.push_str(&format!(
+                "      if (_flush_{index}) {{\n        _{target}_valid_r = 0;\n"
+            ));
+            if wait_stage_flags[si] {
+                cpp.push_str(&format!("        _{target}_fsm_state = 0;\n"));
+            }
+            if flush.clear {
+                for item in &p.stages[si].body {
+                    if let ModuleBodyItem::RegDecl(r) = item {
+                        if let Some(value) =
+                            Self::pipeline_reset_value(&r.reset, &p.common.params, &_enum_map)
+                        {
+                            cpp.push_str(&format!(
+                                "        _{target}_{} = {value};\n",
+                                r.name.name
+                            ));
+                        }
+                    }
+                }
+            }
+            cpp.push_str("      }\n");
         }
         // Per-register reset semantics: normal stage updates occur on every
         // rising edge, then each declared reset overrides only its register.
