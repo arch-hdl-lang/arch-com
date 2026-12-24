@@ -1,4 +1,5 @@
-//! Relate two independent transition systems through accepted transaction histories.
+//! Relate independent transition systems by transaction history or fixed latency.
+mod fixed;
 use super::{
     check_lean, export_banked, literal, output, ram, run_check_multi, Codegen, MultiSource,
 };
@@ -11,15 +12,18 @@ use std::{
 
 #[derive(clap::Args)]
 pub struct Args {
-    /// Directory of ARCH sources for the original read-first implementation.
+    /// Reference ARCH pipeline file or read-first BufMgr source directory.
     #[arg(long)]
     gold: PathBuf,
-    /// Directory of ARCH sources for the pending-write implementation.
+    /// Candidate ARCH pipeline file or pending-write BufMgr source directory.
     #[arg(long)]
     gate: PathBuf,
-    /// Supported top-level module.
-    #[arg(long, default_value="BufMgr", value_parser=["BufMgr"])]
-    top: String,
+    /// Common top name. By default each file supplies one top, directories select BufMgr.
+    #[arg(long)]
+    top: Option<String>,
+    /// Emit the gate file with arch build --staged-ops and require a staged operator.
+    #[arg(long)]
+    gate_staged_ops: bool,
     /// Sequential equivalence backend.
     #[arg(long, default_value="lean", value_parser=["lean"])]
     backend: String,
@@ -94,6 +98,18 @@ fn compile(dir: &Path, profile: ram::Profile) -> Result<(String, String)> {
 }
 
 pub fn run(args: Args) -> Result<()> {
+    if args.gold.is_file() && args.gate.is_file() {
+        return fixed::run(args);
+    }
+    if args.gate_staged_ops {
+        bail!("--gate-staged-ops requires ARCH pipeline files")
+    }
+    if !args.gold.is_dir()
+        || !args.gate.is_dir()
+        || args.top.as_deref().is_some_and(|name| name != "BufMgr")
+    {
+        bail!("expected two ARCH pipeline files or two BufMgr source directories")
+    }
     let gold = compile(&args.gold, ram::Profile::Gold).wrap_err("invalid gold design")?;
     let gate = compile(&args.gate, ram::Profile::Gate).wrap_err("invalid gate design")?;
     let (_temp, dir) = output(&args.lean_project, args.out_dir)?;

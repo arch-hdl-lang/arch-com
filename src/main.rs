@@ -393,7 +393,7 @@ enum Command {
     },
     /// Prove FIFO, pipeline or arbiter correctness from generated RTL using Lean.
     Prove(prove::Args),
-    /// Prove sequential equivalence of read-first and bypass BufMgr designs.
+    /// Prove latency-aligned FP32 pipeline or BufMgr equivalence in Lean.
     ProveEquiv(prove::equiv::Args),
     /// Formal verification: emit SMT-LIB2 and invoke a bit-vector SMT solver.
     ///
@@ -3782,7 +3782,7 @@ fn is_graph_directory_skip(path: &std::path::Path) -> bool {
         .unwrap_or(false)
 }
 
-fn parse_graph_source_ast(ms: &MultiSource) -> miette::Result<arch::ast::SourceFile> {
+fn parse_source_ast(ms: &MultiSource) -> miette::Result<arch::ast::SourceFile> {
     let tokens = lexer::tokenize(&ms.combined).map_err(|spans| {
         let offset = spans.first().map(|s| s.start).unwrap_or(0);
         let (filename, file_source, local_offset) = ms.locate(offset);
@@ -3803,6 +3803,11 @@ fn parse_graph_source_ast(ms: &MultiSource) -> miette::Result<arch::ast::SourceF
             item.set_is_interface(true);
         }
     }
+    Ok(parsed_ast)
+}
+
+fn parse_graph_source_ast(ms: &MultiSource) -> miette::Result<arch::ast::SourceFile> {
+    let parsed_ast = parse_source_ast(ms)?;
     // Expand `auto;` so the graph shows the same edges the compiler sees.
     // Best-effort: this AST is *not* elaborated (no generate expansion, no
     // monomorphization), so ports whose shape depends on a param may not

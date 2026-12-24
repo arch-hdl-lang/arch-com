@@ -135,3 +135,159 @@ fn rejects_broken_transitions() {
         );
     }
 }
+
+const FMA6: &str = "tests/formal/pipelined_fma_equiv.arch";
+const FMA5: &str = "tests/formal/pipelined_fma_wrong_latency_refutes.arch";
+const FP2: &str = "tests/fp_v1/FpPipe.arch";
+const FP3: &str = "tests/prove_equiv/FpPipe3.arch";
+
+fn pipelines(gold: &str, gate: &Path) -> Command {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_arch"));
+    cmd.args(["prove-equiv", "--gold", gold, "--gate"])
+        .arg(gate);
+    cmd
+}
+
+#[test]
+fn fixed_rate_requires_matching_ports_and_clock() {
+    let out = pipelines(FMA6, FP2.as_ref()).output().unwrap();
+    assert!(
+        !out.status.success() && log(&out).contains("input and output names must match"),
+        "{}",
+        log(&out)
+    );
+    let tmp = tempfile::tempdir().unwrap();
+    let gate = tmp.path().join("falling.arch");
+    fs::write(
+        &gate,
+        fs::read_to_string(FP3)
+            .unwrap()
+            .replace("clk rising", "clk falling"),
+    )
+    .unwrap();
+    let out = pipelines(FP2, &gate).output().unwrap();
+    assert!(
+        !out.status.success() && log(&out).contains("rising-edge clk"),
+        "{}",
+        log(&out)
+    );
+}
+
+#[test]
+#[ignore = "requires Yosys and the pinned Lean toolchain"]
+fn aligns_each_fp32_output() {
+    for (gold, gate, expected) in [
+        (
+            FMA6,
+            FMA5,
+            &["y: gold k+6 = gate k+6", "z: gold k+6 = gate k+5"][..],
+        ),
+        (FP2, FP3, &["y_out: gold k+2 = gate k+3"][..]),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("proof");
+        let out = pipelines(gold, gate.as_ref())
+            .arg("--out-dir")
+            .arg(&dir)
+            .output()
+            .unwrap();
+        let report = log(&out);
+        assert!(
+            out.status.success()
+                && report.contains("'Equiv.latency' depends on axioms")
+                && !report.contains("sorryAx")
+                && !report.contains("_native")
+                && expected.iter().all(|s| report.contains(s)),
+            "{report}"
+        );
+        let proof = fs::read_to_string(dir.join("Equiv.lean")).unwrap();
+        assert!(
+            proof.contains("#yosys_import \"gold.smt2\"")
+                && proof.contains("#yosys_import \"gate.smt2\"")
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires Yosys and the pinned Lean toolchain"]
+fn rejects_fp32_latency_and_data_mutations() {
+    for (gold, gate, from, to) in [
+        (FP2, FP3, "y_out = result;", "y_out = Acc.y;"),
+        (FP2, FP3, "Mul.p + b_in", "Mul.p + a_in"),
+        (FMA6, FMA5, "z@5 <= fma(a, b, c);", "z@5 <= fma(a, b, a);"),
+        (
+            FMA6,
+            FMA5,
+            "fma<pipelined, 6>(a, b, c);",
+            "fma<pipelined, 6>(a, c, b);",
+        ),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("mutation.arch");
+        let src = fs::read_to_string(gate).unwrap();
+        assert_eq!(src.matches(from).count(), 1);
+        fs::write(&file, src.replace(from, to)).unwrap();
+        let out = pipelines(gold, &file).output().unwrap();
+        let report = log(&out);
+        assert!(
+            !out.status.success()
+                && !report.contains("PROVED")
+                && report.contains("cannot align pipeline expressions"),
+            "{to}: {report}"
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires Yosys and the pinned Lean toolchain"]
+fn staged_fma_matches_five_cycle_reference_and_detects_corruption() {
+    // Explicitly compare a six-cycle staged FMA against a five-cycle
+    // combinational FMA with output registers on both result ports.
+    let tmp = tempfile::tempdir().unwrap();
+    let reference = tmp.path().join("reference.arch");
+    let source = fs::read_to_string(FMA5)
+        .unwrap()
+        .replace("pipe_reg<FP32, 6>", "pipe_reg<FP32, 5>")
+        .replace("y@6 <= fma<pipelined, 6>", "y@5 <= fma");
+    fs::write(&reference, source).unwrap();
+    let dir = tmp.path().join("models");
+    let out = pipelines(reference.to_str().unwrap(), FMA6.as_ref())
+        .args(["--gate-staged-ops", "--out-dir"])
+        .arg(&dir)
+        .output()
+        .unwrap();
+    let report = log(&out);
+    assert!(
+        out.status.success()
+            && report.contains("y: gold k+5 = gate k+6")
+            && report.contains("z: gold k+5 = gate k+6")
+            && !report.contains("sorryAx")
+            && !report.contains("_native"),
+        "{report}"
+    );
+
+    let file = dir.join("gate.sv");
+    let rtl = fs::read_to_string(&file).unwrap();
+    assert!(rtl.contains("module ArchF32FmaStaged6"));
+    // Capture the other operand's exponent in the first register bank.
+    let mutant = rtl.replace("r1__t0 <= s1__t0;", "r1__t0 <= s1__t5;");
+    assert_ne!(rtl, mutant);
+    fs::write(file, mutant).unwrap();
+    assert!(Command::new("yosys")
+        .current_dir(&dir)
+        .args(["-qs", "gate.ys"])
+        .status()
+        .unwrap()
+        .success());
+    let out = Command::new("lake")
+        .current_dir("proofs/lean_yosys")
+        .args(["env", "lean", "-s131072"])
+        .arg(dir.join("Equiv.lean"))
+        .output()
+        .unwrap();
+    assert!(
+        !out.status.success() && log(&out).contains("cannot align pipeline expressions"),
+        "{}",
+        log(&out)
+    );
+}

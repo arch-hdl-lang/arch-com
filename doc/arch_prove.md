@@ -14,6 +14,75 @@ By default the proof covers the selected construct in isolation. Use
 The trusted path includes ARCH code generation, Yosys, the SMT import and
 Lean's native bit-vector proof evaluation. Replay prints theorem dependencies.
 
+## Latency-aligned FP32 pipelines
+
+Give `arch prove-equiv` two ARCH files to compare fixed-rate data streams.
+The directory form below still selects BufMgr. Run from the repository root.
+
+```sh
+cargo build --bin arch
+target/debug/arch prove-equiv \
+  --gold tests/formal/pipelined_fma_equiv.arch \
+  --gate tests/formal/pipelined_fma_wrong_latency_refutes.arch \
+  --gate-staged-ops --out-dir fma-proof
+target/debug/arch prove-equiv \
+  --gold tests/fp_v1/FpPipe.arch --gate tests/prove_equiv/FpPipe3.arch
+cargo test --test prove_equiv_cli -- --include-ignored
+```
+
+Each side has one independent top. Omit `--top` when the names differ.
+The default emission uses the compiler's ordinary combinational operators
+and output registers. `--gate-staged-ops` uses the same lowering as
+`arch build --staged-ops` on the candidate and requires at least one staged
+operator. Both sides use the default RISC-V FP profile.
+
+| Comparison | Output | Reference cycle | Candidate cycle |
+|---|---|---|---|
+| FMA cascade and staged FMA | `y` | k + 6 | k + 6 |
+| FMA output registers | `z` | k + 6 | k + 5 |
+| FpPipe and FpPipe3 | `y_out` | k + 2 | k + 3 |
+
+The second FMA fixture intentionally fails its own **same-cycle** assertion
+between `y` and `z`. This command compares corresponding output ports across
+two designs at the offsets above. It never assumes the fixtures' assertions.
+For `FpPipe`, the multiply samples both operands at k and the add samples
+`b_in` again at k + 1. The third stage delays the completed sum by one cycle.
+
+### Proof contract
+
+[`Equiv.latency`](../proofs/lean_yosys/Prove/Latency.lean.in) proves
+bit-for-bit equality at the aligned cycles for **every** natural number k,
+including NaN encodings and signed zeros. Both traces satisfy their own
+imported transition relation on every edge. Reset stays inactive, initial
+register contents are arbitrary, and corresponding inputs match each cycle
+but may change freely between cycles. The first comparison is after each
+pipeline fills. Reset behavior, pre-fill outputs and IEEE arithmetic
+correctness in isolation are outside this theorem.
+
+Use one unparameterized `pipeline` or registered-output `module` per file,
+with rising-edge `clk`, active-high synchronous `rst` and matching FP32 data
+ports. Every edge carries a sample. Stalls, waits, flushes, forwarding and
+user submodules are unsupported. For pipelines the comparison offset is the
+stage count. For modules each output uses its own declared register latency.
+The command reads these offsets before lowering, then checks the resulting
+RTL independently. Both designs must use the intended latency convention.
+
+The Lean tactic follows register equations backwards from each output,
+proves reset and valid mux selections, and matches arithmetic expressions
+using congruence. It caches proofs for shared subexpressions. Different
+algebraic implementations may require additional lemmas. Failure to align
+does not establish a reachable counterexample. The proof relies on the
+compiler, Yosys and SMT import for correspondence to the source. The
+FP32 regression checks for a kernel proof without native evaluation or
+`sorryAx`.
+
+With a fresh `--out-dir`, both SV files, Yosys scripts, SMT models and
+`Equiv.lean` are retained. Replay the first example's models with
+`(cd proofs/lean_yosys && lake env lean -s131072 ../../fma-proof/Equiv.lean)`.
+Rerun the CLI after any source changes. The tests also compare a five-cycle
+reference to a six-cycle staged FMA, then corrupt a staged exponent register.
+Other mutations skip a stage or change operands in the add and both FMA ports.
+
 ## Sequential equivalence for BufMgr
 
 Compare two ARCH source directories from the repository root.
