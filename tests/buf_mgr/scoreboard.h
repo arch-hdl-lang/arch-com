@@ -14,7 +14,6 @@ bool scoreboard(D& d, In& in, Out& out) {
     unsigned free = 16384;
     bool due = false;
     Word expected{};
-    int blocked = -1;
     auto cycle = [&](bool push, unsigned src, bool pop, unsigned dst) {
         Word w{};
         if (rng() % 4) for (auto& limb : w) limb = rng();
@@ -26,7 +25,10 @@ bool scoreboard(D& d, In& in, Out& out) {
         d.clk = 0;
         d.eval();
         if (d.free_count_out != free || (!free && d.enqueue_ready)) return false;
-        if (bool(d.dequeue_ready) != (!queues[dst].empty() && int(dst) != blocked)) return false;
+        if (bool(d.dequeue_ready) != !queues[dst].empty()) return false;
+        // wait_init has already primed the allocator. Check readiness before
+        // masking valid, so a throughput regression cannot hide as backpressure.
+        if (free >= 4 && !d.enqueue_ready) return false;
         push &= d.enqueue_ready;
         pop &= d.dequeue_ready;
         d.clk = 1;
@@ -34,7 +36,6 @@ bool scoreboard(D& d, In& in, Out& out) {
         if (bool(d.dequeue_resp_valid) != due) return false;
         if (due) for (int i = 0; i < 4; ++i) if (expected[i] != out[i]) return false;
         due = pop;
-        blocked = pop && queues[dst].size() > 1 ? int(dst) : -1;
         if (pop) {
             expected = queues[dst].front();
             queues[dst].pop_front();
@@ -46,6 +47,16 @@ bool scoreboard(D& d, In& in, Out& out) {
         }
         return true;
     };
+    // Last-word replacement, then repeated link forwarding at depth two,
+    // then two complete ring revolutions at the minimum guaranteed headroom.
+    constexpr unsigned qn = 255;
+    for (unsigned depth : {1u, 2u, 16380u}) {
+        while (queues[qn].size() < depth)
+            if (!cycle(true, qn, false, qn)) return false;
+        for (unsigned i = 0; i < 32768; ++i)
+            if (!cycle(true, qn, true, qn) || queues[qn].size() != depth) return false;
+    }
+    while (!queues[qn].empty()) if (!cycle(false, 0, true, qn)) return false;
     for (unsigned i = 0; i < 20000 && free; ++i)
         if (!cycle(true, i % 256, false, 0)) return false;
     if (free || !cycle(true, 0, true, 0)) return false;

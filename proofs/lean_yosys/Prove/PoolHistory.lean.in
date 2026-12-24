@@ -388,36 +388,14 @@ def Fair (x : Nat → State) (q : Q) :=
 
 theorem progress (r : Run x) (q : Q) (f : Fair x q) (k : Nat) :
     ∃ j, k ≤ j ∧ history (accepted x q) k <+: history (delivered x q) j := by
-  -- A blocked request witnesses an accepted pop on the previous edge.
-  apply delivery (fun i => get (cycle x i) q = true ∨
-      (request x q i ∧ n_blocked (cycle x i) = false)) (conservation r q) _ _ k
-  · intro i h
-    by_cases now : get (cycle x i) q
-    · exact ⟨i,Nat.le_refl _,.inl now⟩
-    have nz : size (cycle x i) q ≠ 0 := by intro z; apply h; simp [pending,z]
-    obtain ⟨a,b⟩ := sizes (edge r i) q
-    simp [num,now] at a
-    obtain ⟨j,le,valid,sel⟩ := f (i+1) (by omega)
-    cases j with
-    | zero => omega
-    | succ j =>
-      have prev := edge r j
-      by_cases blocked : n_blocked (cycle x (j+1))
-      · have popPrev := blockedAfter prev.step prev.off blocked
-        rw [sel] at popPrev
-        exact ⟨j,by omega,.inl popPrev⟩
-      exact ⟨j+1,by omega,.inr ⟨⟨valid,sel⟩,by simpa using blocked⟩⟩
+  apply delivery (request x q) (conservation r q) _ _ k
+  · intro i h; apply f i; intro z; apply h; simp [pending,z]
   · intro i h req
-    have g : get (cycle x i) q := by
-      rcases req with g|⟨⟨valid,sel⟩,openPort⟩
-      · exact g
-      have e := edge r i
-      obtain ⟨_,_,_,_,ready,_⟩ := controls e.step e.off e.active q
-      have ne : count (cycle x i) q ≠ 0 := by
-        intro z; apply h; simp [pending,size,z]
-      simp [get,pop,ready,valid,sel,openPort]; exact ne
-    unfold get at g
-    simp [delivered,event,(response r i).1,g]
+    have e := edge r i
+    obtain ⟨_,_,_,_,ready,_⟩ := controls e.step e.off e.active q
+    have ne : count (cycle x i) q ≠ 0 := by
+      intro z; apply h; simp [pending,size,z]
+    simp [delivered,event,(response r i).1,pop,ready,req.1,req.2]; exact ne
 
 -- A ghost ID is (queue, ordinal), independent of the word's bits.
 def rank (events : Nat → List W) (k : Nat) := (history events k).length

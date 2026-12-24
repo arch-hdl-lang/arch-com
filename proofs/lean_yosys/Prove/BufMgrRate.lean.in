@@ -1,0 +1,56 @@
+namespace Pool
+set_option maxHeartbeats 3000000
+set_option maxRecDepth 8192
+variable {x : Nat → State}
+
+-- These facts hold for arbitrary traffic, including draining a full pool.
+theorem primed (r : Run x) (k : Nat) : reserve (cycle x (3+k)) := by
+  let step (i : Nat) :=
+    let e := edge r i
+    let b := e.active.limit (n_dequeue_queue_number (cycle x i))
+    reserveStep e.step e.off e.active.done e.active.bounds b.2.1 b.2.2
+  induction k with
+  | zero =>
+    obtain ⟨c,_,_,last,_⟩ := startup r 16384 (by decide)
+    exact (step 2).2.2.1 ((step 1).2.1 ((step 0).1 c.1 (last rfl).2))
+  | succ k ih => exact (step (3+k)).2.2.2.1 ih
+
+theorem enqueue_ready (r : Run x) (k : Nat) (warm : 3 ≤ k)
+    (room : (4#15).ule (n_free_count_out (cycle x k))) : n_enqueue_ready (cycle x k) := by
+  have e := edge r k
+  have b := e.active.limit (n_dequeue_queue_number (cycle x k))
+  have p := primed r (k-3)
+  rw [show 3 + (k-3) = k by omega] at p
+  exact (reserveStep e.step e.off e.active.done e.active.bounds b.2.1 b.2.2).2.2.2.2 p room
+
+-- Any finite burst, with no condition on traffic before or after the burst.
+-- Only the initial occupancy and headroom are assumed. Both are preserved.
+theorem sustained (r : Run x) (q : Q) (start len : Nat) (warm : 3 ≤ start)
+    (room : (4#15).ule (n_free_count_out (cycle x start)))
+    (nz : count (cycle x start) q ≠ 0)
+    (inputs : ∀ i, i < len → paired (cycle x (start+i)) q) :
+    ∀ i, i < len →
+      put (cycle x (start+i)) q ∧ get (cycle x (start+i)) q ∧
+      n_dequeue_resp_valid (cycle x (start+i+2)) ∧
+      count (cycle x (start+i+1)) q = count (cycle x start) q ∧
+      n_free_count_out (cycle x (start+i+1)) = n_free_count_out (cycle x start) := by
+  intro i
+  induction i with
+  | zero =>
+    intro lt
+    have e := edge r start
+    obtain ⟨a,b,c,f⟩ := pairStep e.step e.off e.active.done q (inputs 0 lt)
+      (enqueue_ready r start warm room) nz
+    exact ⟨a,b,(response r start).1.trans (Bool.and_eq_true_iff.mp b).1,c,f⟩
+  | succ i ih =>
+    intro lt
+    obtain ⟨_,_,_,c,f⟩ := ih (by omega)
+    have e := edge r (start+i+1)
+    have en := enqueue_ready r (start+i+1) (by omega) (by rw [f]; exact room)
+    obtain ⟨a,b,ct,ft⟩ := pairStep e.step e.off e.active.done q (inputs (i+1) lt)
+      en (by rw [c]; exact nz)
+    exact ⟨a,b,(response r _).1.trans (Bool.and_eq_true_iff.mp b).1,ct.trans c,ft.trans f⟩
+
+#print axioms enqueue_ready
+#print axioms sustained
+end Pool

@@ -1164,13 +1164,13 @@ fn buf_mgr_sm_shared_queues_and_mutations() {
     }
 }
 
-fn banked_buffer_manager() -> Command {
+fn banked_buffer_manager_with(links: &str) -> Command {
     let mut cmd = arch();
     cmd.args([
         "tests/buf_mgr/buf_mgr.arch",
         "tests/buf_mgr/data_mem.arch",
         "tests/buf_mgr/free_list_bank.arch",
-        "tests/buf_mgr/next_ptr_mem.arch",
+        links,
         "tests/buf_mgr/setup_counter.arch",
         "tests/buf_mgr/domain.arch",
         "--top",
@@ -1178,6 +1178,28 @@ fn banked_buffer_manager() -> Command {
         "--ram",
     ]);
     cmd
+}
+
+fn banked_buffer_manager() -> Command {
+    banked_buffer_manager_with("tests/buf_mgr/next_ptr_mem.arch")
+}
+
+#[test]
+fn buf_mgr_banked_requires_one_cycle_successor() {
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("slower.arch");
+    let rtl = include_str!("buf_mgr/next_ptr_mem.arch");
+    std::fs::write(&file, rtl.replace("latency 1;", "latency 2;")).unwrap();
+    let out = banked_buffer_manager_with(file.to_str().unwrap())
+        .arg("DataMem")
+        .output()
+        .unwrap();
+    let ok = out.status.success();
+    let log = report(out);
+    assert!(
+        !ok && log.contains("latency-1 simple_dual NextPtrMem"),
+        "{log}"
+    );
 }
 
 #[test]
@@ -1208,6 +1230,8 @@ fn buf_mgr_banked_proof_and_mutations() {
     );
     for theorem in [
         "allocator_ready",
+        "enqueue_ready",
+        "sustained",
         "quiet",
         "capacity",
         "layout",
@@ -1238,7 +1262,10 @@ fn buf_mgr_banked_proof_and_mutations() {
             ".wr_port_data(enqueue_data ^ 128'h80000000000000000000000000000000)",
         ),
         (".wr_port_data(fl_buf0)", ".wr_port_data(fl_buf0 ^ 14'd1)"),
-        ("dq_count != 0 && !blocked", "dq_count != 0"),
+        ("assign can_pop = setup_done && dq_count != 0;",
+         "assign can_pop = setup_done && dq_count != 0 && !(dq1_follow && dq1_qn == dequeue_queue_number);"),
+        ("? next_ptr_rd_data : saved_head", "? saved_head : saved_head"),
+        ("pending < 4 &&", "pending < 3 &&"),
         ("eq_count + 15'd1", "eq_count + 15'd2"),
     ] {
         reject_rtl_mutation(&dir, "buf", "BufMgr.lean", from, to);

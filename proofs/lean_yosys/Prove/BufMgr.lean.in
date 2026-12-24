@@ -17,10 +17,9 @@ def tl (s : State) (q : Q) := «aux_m tails.rf_data» s q
 def data (s : State) (a : A) := «aux_m dmem.mem» s a
 def link (s : State) (a : A) := «aux_m nptr.mem» s a
 def reply (s : State) := «n_dmem.rd_port_data_r» s
--- The logical head includes both stages of the outstanding successor read.
+-- Bypass the synchronous successor until the head file commits.
 def hd (s : State) (q : Q) : A :=
-  bif n_dq1_follow s && n_dq1_qn s == q then «n_nptr.rd_port_data_r» s else
-  bif n_dq2_follow s && n_dq2_qn s == q then n_next_ptr_rd_data s else raw s q
+  bif n_dq1_follow s && n_dq1_qn s == q then n_next_ptr_rd_data s else raw s q
 def bank (s : State) (a : A) :=
   bif a.getLsbD 0 then «aux_m fbank1.mem» s (a.extractLsb' 1 13)
   else «aux_m fbank0.mem» s (a.extractLsb' 1 13)
@@ -33,7 +32,7 @@ def put (s : State) (q : Q) := push s && n_enqueue_queue_number s == q
 def get (s : State) (q : Q) := pop s && n_dequeue_queue_number s == q
 def left (s : State) (q : Q) := count s q - bit (get s q)
 def avail (s : State) := n_free_count_out s - bit (push s)
-def idle (s : State) := n_dq1_follow s = false ∧ n_dq2_follow s = false ∧
+def idle (s : State) := n_dq1_follow s = false ∧
   n_dq1_valid s = false ∧ n_dequeue_resp_valid s = false ∧ n_free_rd_ptr s = 0 ∧
   n_fl_buf_count s = 0 ∧ n_fl_pipe_d1 s = false ∧ n_fl_pipe_d2 s = false
 def sane (s : State) := (n_fl_buf_count s).ule 4 ∧ (n_pending s).ule 4 ∧
@@ -106,7 +105,7 @@ theorem controlStep (h : s_t s t) (r : n_rst s = false) (d : n_init_done s)
     (b : sane s) (bd : (n_free_count_out s).ule 16384) (q : Q) (cap : (count s q).ule 16384) :
     (n_init_done t = true ∧ sane t ∧ clean t q) ∧
     (push s → n_free_count_out s ≠ 0) ∧
-    n_dequeue_ready s = ((count s (n_dequeue_queue_number s) != 0) && !n_blocked s) ∧
+    n_dequeue_ready s = (count s (n_dequeue_queue_number s) != 0) ∧
     count t q = left s q + bit (put s q) ∧ n_free_count_out t = avail s + bit (pop s) ∧
     (get s q → count s q ≠ 0) ∧ (put s q → n_free_count_out s ≠ 0) ∧
     n_dq1_valid t = pop s ∧ n_dequeue_resp_valid t = n_dq1_valid s ∧ n_dequeue_data t = reply s ∧
@@ -115,8 +114,35 @@ theorem controlStep (h : s_t s t) (r : n_rst s = false) (d : n_init_done s)
   have dq : q = n_dequeue_queue_number s → count s q = count s (n_dequeue_queue_number s) := congrArg (count s)
   cases s; cases t; rtl h
 
-theorem blockedAfter (h : s_t s t) (r : n_rst s = false)
-    (b : n_blocked t) : get s (n_dequeue_queue_number t) := by
+-- Up to one newly recycled slot can be too recent to fetch. After priming,
+-- at least min(3, free_count - 1) slots are buffered or in flight.
+def reserve (s : State) :=
+  ((2#15).ule (n_free_count_out s) → (1#3).ule (n_pending s)) ∧
+  ((3#15).ule (n_free_count_out s) → (2#3).ule (n_pending s)) ∧
+  ((4#15).ule (n_free_count_out s) → (3#3).ule (n_pending s))
+
+def priming (s : State) (second : Bool) :=
+  n_fl_buf_count s = 0 ∧ n_fl_pipe_d1 s ∧ n_fl_pipe_d2 s = second ∧
+  n_free_count_out s = 16384
+
+theorem reserveStep (h : s_t s t) (r : n_rst s = false) (d : n_init_done s)
+    (b : sane s) (bd : (n_free_count_out s).ule 16384)
+    (full : n_free_count_out s = 16384 → count s (n_dequeue_queue_number s) = 0) :
+    (idle s → n_free_count_out s = 16384 → priming t false) ∧
+    (priming s false → priming t true) ∧ (priming s true → reserve t) ∧
+    (reserve s → reserve t) ∧
+    (reserve s → (4#15).ule (n_free_count_out s) → n_enqueue_ready s) := by
+  cases s; cases t; rtl h
+
+def paired (s : State) (q : Q) :=
+  n_enqueue_valid s ∧ n_dequeue_valid s ∧
+  n_enqueue_queue_number s = q ∧ n_dequeue_queue_number s = q
+
+theorem pairStep (h : s_t s t) (r : n_rst s = false) (d : n_init_done s)
+    (q : Q) (p : paired s q) (en : n_enqueue_ready s) (nz : count s q ≠ 0) :
+    put s q ∧ get s q ∧ count t q = count s q ∧ n_free_count_out t = n_free_count_out s := by
+  have dq : q = n_dequeue_queue_number s → count s q = count s (n_dequeue_queue_number s) :=
+    congrArg (count s)
   cases s; cases t; rtl h
 
 -- With stock available, each cycle without ready advances the refill.
@@ -168,7 +194,7 @@ theorem setupBank (h : s_t s t) (c : idle s) (ct : idle t)
     (d : n_init_done s = false) (i : I) :
     free t i = (bif i.setWidth 14 == n_setup_ctr s then n_setup_ctr s else free s i) := by
   unfold free
-  rw [c.2.2.2.2.1,ct.2.2.2.2.1,show (0 : A) + i.setWidth 14 = i.setWidth 14 by bv_decide,writeBank h]
+  rw [c.2.2.2.1,ct.2.2.2.1,show (0 : A) + i.setWidth 14 = i.setWidth 14 by bv_decide,writeBank h]
   have cfg : n_recycling s = true ∧ n_wr s = n_setup_ctr s ∧ n_recycled s = n_setup_ctr s := by
     cases s; cases t; rtl h
   simp [cfg.1,cfg.2.1,cfg.2.2]
@@ -286,7 +312,7 @@ theorem balanceStep (h : s_t s t) (r : n_rst s = false) (v : live s) :
 theorem controls (h : s_t s t) (r : n_rst s = false) (v : live s) (q : Q) :
     live t ∧ (count s q).ule 16384 ∧ (n_free_count_out s).ule 16384 ∧
     (push s → n_free_count_out s ≠ 0) ∧
-    n_dequeue_ready s = ((count s (n_dequeue_queue_number s) != 0) && !n_blocked s) ∧
+    n_dequeue_ready s = (count s (n_dequeue_queue_number s) != 0) ∧
     count t q = left s q + bit (put s q) ∧ n_free_count_out t = avail s + bit (pop s) ∧
     (get s q → count s q ≠ 0) ∧ (put s q → n_free_count_out s ≠ 0) ∧
     n_dq1_valid t = pop s ∧ n_dequeue_resp_valid t = n_dq1_valid s ∧ n_dequeue_data t = reply s ∧
@@ -361,7 +387,7 @@ theorem setup (h : s_t s t) (r : n_rst s = false) (c : cold s)
   exact ⟨startLive ct y (f last) (fun q => z q (.inr y)),f last⟩
 
 theorem quietCold (c : cold s) : n_dequeue_resp_valid s = false ∧ n_dq1_valid s = false :=
-  ⟨c.1.2.2.2.1,c.1.2.2.1⟩
+  ⟨c.1.2.2.1,c.1.2.1⟩
 theorem emptyCold (c : cold s) (v : live s) (q : Q) : size s q = 0 := by
   simp [size,c.2 q (.inr v.done)]
 def balanced (s : State) := stock s + mass (size s) 256 = 16384

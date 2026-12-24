@@ -276,7 +276,11 @@ pub fn run(args: Args) -> Result<()> {
                 codegen.generate_items(&ast.items),
                 proof,
                 false,
-                summary.to_owned(),
+                if banked {
+                    format!("{summary}, sustained paired transfers on one nonempty queue after warm-up with at least four free slots")
+                } else {
+                    summary.to_owned()
+                },
             )
         }
         Item::Fifo(f) => {

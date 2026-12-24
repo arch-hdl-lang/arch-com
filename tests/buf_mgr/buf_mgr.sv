@@ -109,7 +109,6 @@ module BufMgr #(
 );
 
   logic same_queue;
-  logic blocked;
   logic can_pop;
   logic can_push;
   logic pop;
@@ -147,21 +146,18 @@ module BufMgr #(
   logic dq1_valid = 0;
   logic dq2_valid = 0;
   logic [7:0] dq1_qn = 0;
-  logic [7:0] dq2_qn = 0;
   logic dq1_follow = 0;
-  logic dq2_follow = 0;
   logic [14:0] eq_count;
   logic [14:0] dq_count;
   logic [13:0] saved_head;
   logic [13:0] tail;
   assign same_queue = enqueue_queue_number == dequeue_queue_number;
-  assign blocked = dq1_follow && dq1_qn == dequeue_queue_number;
-  assign can_pop = setup_done && dq_count != 0 && !blocked;
+  assign can_pop = setup_done && dq_count != 0;
   assign can_push = setup_done && fl_buf_count != 0;
   assign pop = can_pop && dequeue_valid;
   assign push = can_push && enqueue_valid;
   assign first = eq_count == 0 || same_queue && pop && eq_count == 1;
-  assign head = dq2_follow && dq2_qn == dequeue_queue_number ? next_ptr_rd_data : saved_head;
+  assign head = dq1_follow && dq1_qn == dequeue_queue_number ? next_ptr_rd_data : saved_head;
   assign setup_queue = 8'(setup_ctr_val);
   assign eq_after = ($bits(eq_count) > 15 ? $bits(eq_count) : 15)'(eq_count + 15'd1);
   assign pending = 3'((3'(fl_buf_count + 3'($unsigned(fl_pipe_d1)))) + 3'($unsigned(fl_pipe_d2)));
@@ -184,8 +180,8 @@ module BufMgr #(
     .clk(clk),
     .read_addr(dequeue_queue_number),
     .read_data(saved_head),
-    .write0_en(dq2_follow),
-    .write0_addr(dq2_qn),
+    .write0_en(dq1_follow),
+    .write0_addr(dq1_qn),
     .write0_data(next_ptr_rd_data),
     .write1_en(push && first),
     .write1_addr(enqueue_queue_number),
@@ -255,8 +251,6 @@ module BufMgr #(
       dq1_follow <= 0;
       dq1_qn <= 0;
       dq1_valid <= 0;
-      dq2_follow <= 0;
-      dq2_qn <= 0;
       dq2_valid <= 0;
       fl_buf0 <= 0;
       fl_buf1 <= 0;
@@ -303,9 +297,7 @@ module BufMgr #(
       dq1_valid <= pop;
       dq2_valid <= dq1_valid;
       dq1_qn <= dequeue_queue_number;
-      dq2_qn <= dq1_qn;
       dq1_follow <= pop && dq_count > 1;
-      dq2_follow <= dq1_follow;
     end
   end
   assign dequeue_resp_valid = dq2_valid;
