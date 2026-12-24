@@ -62,11 +62,17 @@ bool scoreboard(D& d, In& in, Out& out) {
     }
     // Full with no pop or an empty source must reject the push. Move one
     // word to queue zero, then replace that singleton at the same address
-    // every cycle. This distinguishes old and new payloads on RAM collisions.
+    // every cycle. Each response must forward the previous pending word.
     if (free || !cycle(true, 0, false, qn) || !cycle(true, 0, true, 0)) return false;
     if (!cycle(true, 0, true, qn) || queues[0].size() != 1) return false;
     for (unsigned i = 0; i < 4096; ++i)
         if (!cycle(true, 0, true, 0) || free || queues[0].size() != 1) return false;
+    // Alternate bypass hits and SRAM reads on consecutive responses.
+    // An idle edge then drains the pending write before a singleton pop.
+    for (unsigned i = 0; i < 128; ++i) {
+        if (!cycle(true, qn, true, 0) || !cycle(true, 0, true, qn) || free) return false;
+    }
+    if (!cycle(false, 0, false, 0) || !cycle(true, 0, true, 0) || free) return false;
     if (!cycle(true, qn, true, 0) || free || !queues[0].empty()) return false;
     while (!queues[qn].empty()) if (!cycle(false, 0, true, qn)) return false;
     for (unsigned i = 0; i < 20000 && free; ++i)

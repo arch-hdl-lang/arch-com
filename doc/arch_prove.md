@@ -33,10 +33,10 @@ with 256 queues sharing 16,384 slots. The CLI flattens the parent, setup
 counter, three queue metadata files, 128-bit data RAM, 14-bit link RAM and
 both 8,192-entry free-list banks. The link RAM must have a **one-cycle**
 synchronous read. The payload RAM and both free-list banks retain their
-two-cycle reads. The payload RAM must declare `write: read_first;`.
-On a simultaneous read and write to the same address, the registered read
-samples the **old** word. A physical RAM must guarantee this mixed-port
-behavior. A macro with undefined or write-first collisions is unsuitable.
+two-cycle reads. DataMem needs one read and one write per cycle at
+different addresses. Its mixed-port collision policy can be unspecified.
+`Pool.collision_free` checks the flattened DataMem enables and addresses
+in every state, independently of reset, queue occupancy or traffic.
 The profile relies on these instance names, dimensions and internal signals.
 It emits `buf.sv`, `buf.ys`, `buf.smt2` and `BufMgr.lean`.
 
@@ -78,8 +78,20 @@ count. It needs no assumption about prefetch state or earlier traffic.
 When the prefetch buffer has a slot, the enqueue takes it and the departing
 head returns to the free ring. Otherwise an accepted pop can supply the
 enqueue directly. In that case the old head becomes the destination tail,
-with no free-ring insertion or removal. The outgoing read captures the
-departing payload on the same edge that stores its replacement.
+with no free-ring insertion or removal.
+
+Each accepted enqueue puts the allocated address and payload in a one-entry
+pending-write buffer. On the next edge the buffer commits to DataMem, even
+if no new enqueue arrives. A pop matching the pending address suppresses
+the SRAM read and forwards the pending word through two response stages.
+A simultaneous enqueue replaces the buffer after the pop samples it. Thus
+repeated singleton exchanges return the preceding word on each response.
+A singleton pop also skips the unused successor read.
+
+Lean models the logical word at an address as the pending payload on a hit
+and the SRAM contents otherwise. `Pool.storageStep` proves the update and
+the outgoing read against that model at arbitrary addresses. The history
+and throughput proofs use the same logical memory.
 
 `Pool.full_exchange` also covers different source and destination queues.
 At full occupancy it proves the ready condition, unchanged full occupancy
@@ -115,16 +127,18 @@ The mutation regression requires proof failure for incorrect bank selection,
 a flipped payload MSB, a corrupted successor pointer, a reintroduced
 same-queue stall, a disabled successor bypass, reduced prefetch depth
 and an incorrect count increment. Further mutations disable direct allocation,
-corrupt the reused address, recycle a reused slot twice or return the new
-payload on a read/write collision. Because `bv_decide` treats symbolic memory
+corrupt the reused address, recycle a reused slot twice, drop a pending
+write, forward the wrong word, misalign the bypass or enable a conflicting
+SRAM read even when the response mux masks it. Because `bv_decide` treats symbolic memory
 reads as opaque, a failed proof can report a potentially spurious counterexample.
 The regression tests rejection and does not claim a reachable trace for every
 mutation. The native and Verilator testbenches independently check all four
 payload limbs against the same per-queue reference model. Each simulator
 runs 32,768 consecutive paired transfers at each of depths 1, 2 and
 16,380 through 16,384. With the pool full, it also moves one word to
-another queue and replaces that singleton 4,096 times before draining
-and testing randomized traffic.
+another queue and replaces that singleton 4,096 times. It then alternates
+forwarded and SRAM responses, drains a pending write across an idle cycle,
+empties the pool and tests randomized traffic.
 
 ## BufMgrSm shared queues
 

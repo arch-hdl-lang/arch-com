@@ -120,7 +120,6 @@ module BufMgr
   let can_pop: Bool = setup_done and (dq_count != 0);
   let pop: Bool = can_pop and dequeue_valid;
   // An accepted pop supplies a slot even if the prefetch FIFO is empty.
-  // The data RAM samples the old word before overwriting that address.
   let can_push: Bool = setup_done and ((fl_buf_count != 0) or pop);
   let push: Bool = can_push and enqueue_valid;
   let first: Bool = (eq_count == 0) or (same_queue and pop and (eq_count == 1));
@@ -170,12 +169,24 @@ module BufMgr
     write[1].data <- dq_count -% 1;
   end inst counts
 
+  // Accept a new word every cycle while committing the preceding push.
+  // A pop of that pending slot must see the pending word, even if the
+  // same slot is being allocated again on this edge.
+  reg store_valid: Bool;
+  reg store_addr: UInt<14>;
+  reg store_data: UInt<128>;
+  let bypass: Bool = pop and store_valid and (head == store_addr);
+  reg bypass_d1: Bool;
+  reg bypass_d2: Bool;
+  reg bypass_data_d1: UInt<128>;
+  reg bypass_data_d2: UInt<128>;
+
   inst dmem: DataMem
     clk <- clk;
-    wr_port.en <- push;
-    wr_port.addr <- allocated;
-    wr_port.data <- enqueue_data;
-    rd_port.en <- pop;
+    wr_port.en <- store_valid;
+    wr_port.addr <- store_addr;
+    wr_port.data <- store_data;
+    rd_port.en <- pop and not bypass;
     rd_port.addr <- head;
     rd_port.data -> data_rd_data;
   end inst dmem
@@ -184,7 +195,7 @@ module BufMgr
     wr_port.en <- push and not first;
     wr_port.addr <- tail;
     wr_port.data <- allocated;
-    rd_port.en <- pop;
+    rd_port.en <- pop and (dq_count > 1);
     rd_port.addr <- head;
     rd_port.data -> next_ptr_rd_data;
   end inst nptr
@@ -251,6 +262,16 @@ module BufMgr
         fl_buf3 <= arriving;
       end if
     end if
+    store_valid <= push;
+    if push
+      store_addr <= allocated;
+      store_data <= enqueue_data;
+    end if
+    // Match the two-cycle DataMem response, including bubbles.
+    bypass_d1 <= bypass;
+    bypass_d2 <= bypass_d1;
+    bypass_data_d1 <= store_data;
+    bypass_data_d2 <= bypass_data_d1;
     dq1_valid <= pop;
     dq2_valid <= dq1_valid;
     dq1_qn <= dequeue_queue_number;
@@ -259,7 +280,7 @@ module BufMgr
 
   comb
     dequeue_resp_valid = dq2_valid;
-    dequeue_data = data_rd_data;
+    dequeue_data = bypass_d2 ? bypass_data_d2 : data_rd_data;
     enqueue_ready = can_push;
     dequeue_ready = can_pop;
     free_count_out = free_count;

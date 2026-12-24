@@ -121,6 +121,7 @@ module BufMgr #(
   logic release_slot;
   logic [7:0] setup_queue;
   logic [14:0] eq_after;
+  logic bypass;
   logic [2:0] pending;
   logic fetch;
   logic [13:0] rd;
@@ -158,6 +159,7 @@ module BufMgr #(
   assign same_queue = enqueue_queue_number == dequeue_queue_number;
   assign can_pop = setup_done && dq_count != 0;
   assign pop = can_pop && dequeue_valid;
+  // An accepted pop supplies a slot even if the prefetch FIFO is empty.
   assign can_push = setup_done && (fl_buf_count != 0 || pop);
   assign push = can_push && enqueue_valid;
   assign first = eq_count == 0 || same_queue && pop && eq_count == 1;
@@ -166,8 +168,23 @@ module BufMgr #(
   assign allocated = reuse ? head : fl_buf0;
   assign draw = push && !reuse;
   assign release_slot = pop && !reuse;
+  // Forward the registered successor on a consecutive pop while committing
+  // it to the head file. A simultaneous last-pop and push installs allocated
+  // through write[1] instead of following an invalid link.
   assign setup_queue = 8'(setup_ctr_val);
   assign eq_after = ($bits(eq_count) > 15 ? $bits(eq_count) : 15)'(eq_count + 15'd1);
+  // Accept a new word every cycle while committing the preceding push.
+  // A pop of that pending slot must see the pending word, even if the
+  // same slot is being allocated again on this edge.
+  logic store_valid = 0;
+  logic [13:0] store_addr = 0;
+  logic [127:0] store_data = 0;
+  assign bypass = pop && store_valid && head == store_addr;
+  logic bypass_d1 = 0;
+  logic bypass_d2 = 0;
+  logic [127:0] bypass_data_d1 = 0;
+  logic [127:0] bypass_data_d2 = 0;
+  // Do not fetch recycled slots until their write has committed.
   assign pending = 3'((3'(fl_buf_count + 3'($unsigned(fl_pipe_d1)))) + 3'($unsigned(fl_pipe_d2)));
   assign fetch = setup_done && pending < 4 && 15'($unsigned(pending)) < free_count;
   assign rd = 14'(free_rd_ptr + 14'($unsigned(pending)));
@@ -218,10 +235,10 @@ module BufMgr #(
   );
   DataMem dmem (
     .clk(clk),
-    .wr_port_en(push),
-    .wr_port_addr(allocated),
-    .wr_port_data(enqueue_data),
-    .rd_port_en(pop),
+    .wr_port_en(store_valid),
+    .wr_port_addr(store_addr),
+    .wr_port_data(store_data),
+    .rd_port_en(pop && !bypass),
     .rd_port_addr(head),
     .rd_port_data(data_rd_data)
   );
@@ -230,7 +247,7 @@ module BufMgr #(
     .wr_port_en(push && !first),
     .wr_port_addr(tail),
     .wr_port_data(allocated),
-    .rd_port_en(pop),
+    .rd_port_en(pop && dq_count > 1),
     .rd_port_addr(head),
     .rd_port_data(next_ptr_rd_data)
   );
@@ -256,6 +273,10 @@ module BufMgr #(
     if (rst) begin
       bank_d1 <= 0;
       bank_d2 <= 0;
+      bypass_d1 <= 0;
+      bypass_d2 <= 0;
+      bypass_data_d1 <= 0;
+      bypass_data_d2 <= 0;
       dq1_follow <= 0;
       dq1_qn <= 0;
       dq1_valid <= 0;
@@ -270,6 +291,9 @@ module BufMgr #(
       free_count <= 0;
       free_rd_ptr <= 0;
       setup_done <= 0;
+      store_addr <= 0;
+      store_data <= 0;
+      store_valid <= 0;
     end else begin
       if (setup_at_max && !setup_done) begin
         setup_done <= 1'b1;
@@ -302,6 +326,16 @@ module BufMgr #(
           fl_buf3 <= arriving;
         end
       end
+      store_valid <= push;
+      if (push) begin
+        store_addr <= allocated;
+        store_data <= enqueue_data;
+      end
+      // Match the two-cycle DataMem response, including bubbles.
+      bypass_d1 <= bypass;
+      bypass_d2 <= bypass_d1;
+      bypass_data_d1 <= store_data;
+      bypass_data_d2 <= bypass_data_d1;
       dq1_valid <= pop;
       dq2_valid <= dq1_valid;
       dq1_qn <= dequeue_queue_number;
@@ -309,7 +343,7 @@ module BufMgr #(
     end
   end
   assign dequeue_resp_valid = dq2_valid;
-  assign dequeue_data = data_rd_data;
+  assign dequeue_data = bypass_d2 ? bypass_data_d2 : data_rd_data;
   assign enqueue_ready = can_push;
   assign dequeue_ready = can_pop;
   assign free_count_out = free_count;

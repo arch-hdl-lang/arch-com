@@ -3,8 +3,7 @@
 ram DataMem
   kind simple_dual;
   latency 2;
-  // A full-pool exchange reads the popped word and replaces it on this edge.
-  write: read_first;
+  // BufMgr suppresses same-address reads while a write commits.
   param DEPTH: const = 16384;
   param T: type = UInt<128>;
   port clk: in Clock<SysDomain>;
