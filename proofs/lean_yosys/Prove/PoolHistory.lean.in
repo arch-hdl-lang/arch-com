@@ -1,0 +1,550 @@
+namespace Pool
+open YosysLean.Fifo
+set_option maxHeartbeats 3000000
+set_option maxRecDepth 8192
+variable {s t : State}
+abbrev Slots := Q → Nat → A
+def num (b : Bool) := if b then 1 else 0
+def size (s : State) (q : Q) := (count s q).toNat
+def keep (s : State) (q : Q) := (left s q).toNat
+def stock (s : State) := (n_free_count_out s).toNat
+def remain (s : State) := (avail s).toNat
+def pool (s : State) (i : Nat) := free s (BitVec.ofNat 5 i)
+def advance (s : State) (p : Slots) : Slots := fun q i =>
+  if i < keep s q then p q (i + num (get s q)) else pool s 0
+
+-- All live positions (including the free-list suffix) own distinct cells.
+structure Layout (s : State) (p : Slots) : Prop where
+  unique : ∀ q i u j, i < size s q → j < size s u → p q i = p u j → q = u ∧ i = j
+  apart : ∀ q i j, i < size s q → j < stock s → p q i ≠ pool s j
+  fresh : ∀ i j, i < stock s → j < stock s → pool s i = pool s j → i = j
+  first : ∀ q, 0 < size s q → hd s q = p q 0
+  last : ∀ q, 0 < size s q → tl s q = p q (size s q - 1)
+  chain : ∀ q i, i+1 < size s q → link s (p q i) = p q (i+1)
+
+structure Edge (s t : State) : Prop where
+  step : s_t s t
+  off : n_rst s = false
+  active : live s
+
+variable {p : Slots}
+
+private theorem lengths (d : I) (b c : Bool) (cap : d.ule 16)
+    (pos : b → d ≠ 0) :
+    d.toNat = (d - bit b).toNat + num b ∧
+    (d - bit b + bit c).toNat = (d - bit b).toNat + num c := by
+  have nz : b → d.toNat ≠ 0 := fun hb h => pos hb (BitVec.eq_of_toNat_eq h)
+  cases b <;> cases c <;> simp [bit,num,BitVec.ule,BitVec.toNat_sub,BitVec.toNat_add] at * <;> omega
+
+theorem sizes (e : Edge s t) (q : Q) :
+    size s q = keep s q + num (get s q) ∧ size t q = keep s q + num (put s q) := by
+  obtain ⟨_,bd,_,_,_,ct,_,ne,_⟩ := controls e.step e.off e.active q
+  unfold size keep left
+  rw [ct]
+  exact lengths _ _ _ bd ne
+
+theorem stocks (e : Edge s t) :
+    stock s = remain s + num (push s) ∧ stock t = remain s + num (pop s) := by
+  obtain ⟨_,_,bd,ready,_,_,ct,_⟩ := controls e.step e.off e.active 0
+  unfold stock remain avail
+  rw [ct]
+  apply lengths _ _ _ bd
+  simp [push,ready]
+
+theorem kept (e : Edge s t) {q : Q} {i : Nat} (h : i < keep s q) :
+    i + num (get s q) < size s q := by rw [(sizes e q).1]; omega
+
+theorem appended (e : Edge s t) {q : Q} {i : Nat} (h : i < size t q) (l : ¬i < keep s q) :
+    i = keep s q ∧ put s q ∧ q = n_enqueue_queue_number s ∧ 0 < stock s := by
+  rw [(sizes e q).2] at h
+  have a := (stocks e).1
+  cases b : put s q with
+  | false => simp [b,num] at h; omega
+  | true =>
+    have info := b
+    simp [put] at info
+    simp [b,num] at h
+    simp [num,info.1] at a
+    exact ⟨by omega,rfl,info.2.symm,by omega⟩
+
+theorem recycled (e : Edge s t) {j : Nat} (h : j < stock t) (l : ¬j < remain s) :
+    j = remain s ∧ 0 < size s (n_dequeue_queue_number s) ∧
+    num (get s (n_dequeue_queue_number s)) = 1 ∧ pool t j = hd s (n_dequeue_queue_number s) := by
+  rw [(stocks e).2] at h
+  cases b : pop s with
+  | false => simp [b,num] at h; omega
+  | true =>
+    simp [b,num] at h
+    have v := (sizes e (n_dequeue_queue_number s)).1
+    simp [get,b,num] at v
+    refine ⟨by omega,by omega,by simp [get,b,num],?_⟩
+    rw [show j = remain s by omega]
+    simpa [pool,remain] using (memory e.step e.off e.active 0 0 0).2.1 b
+
+theorem retained (e : Edge s t) {j : Nat} (l : j < remain s) :
+    j + num (push s) < stock s ∧ pool t j = pool s (j + num (push s)) := by
+  refine ⟨by rw [(stocks e).1]; omega,?_⟩
+  have a := (memory e.step e.off e.active (BitVec.ofNat 5 j) 0 0).1
+  have b : (BitVec.ofNat 5 j).ult (avail s) := by
+    unfold remain at l
+    simp [BitVec.ult]; omega
+  specialize a b
+  cases v : push s <;> simpa [pool,bit,num,v,BitVec.ofNat_add] using a
+
+theorem separate (e : Edge s t) (L : Layout s p) {q : Q} {i : Nat}
+    (h : i < keep s q) (pop1 : num (get s (n_dequeue_queue_number s)) = 1)
+    (nz : 0 < size s (n_dequeue_queue_number s)) :
+    p q (i + num (get s q)) ≠ hd s (n_dequeue_queue_number s) := by
+  rw [L.first _ nz]
+  intro eq
+  obtain ⟨a,b⟩ := L.unique _ _ _ _ (kept e h) nz eq
+  rw [a,pop1] at b
+  omega
+
+theorem distinct (e : Edge s t) (L : Layout s p) (q : Q) (i : Nat) (u : Q) (j : Nat)
+    (hi : i < size t q) (hj : j < size t u)
+    (eq : advance s p q i = advance s p u j) : q = u ∧ i = j := by
+  unfold advance at eq
+  split at eq <;> rename_i a <;> split at eq <;> rename_i b
+  · obtain ⟨rfl,idx⟩ := L.unique _ _ _ _ (kept e a) (kept e b) eq
+    exact ⟨rfl,by omega⟩
+  · exact absurd eq (L.apart _ _ _ (kept e a) (appended e hj b).2.2.2)
+  · exact absurd eq.symm (L.apart _ _ _ (kept e b) (appended e hi a).2.2.2)
+  · obtain ⟨rfl,_,rfl,_⟩ := appended e hi a
+    obtain ⟨rfl,_,r,_⟩ := appended e hj b
+    rw [← r]; exact ⟨rfl,rfl⟩
+
+theorem disjoint (e : Edge s t) (L : Layout s p) (q : Q) (i j : Nat)
+    (hi : i < size t q) (hj : j < stock t) : advance s p q i ≠ pool t j := by
+  unfold advance
+  by_cases b : j < remain s
+  · obtain ⟨bound,eq⟩ := retained e b
+    rw [eq]
+    split <;> rename_i a
+    · exact L.apart _ _ _ (kept e a) bound
+    · obtain ⟨_,putq,_,nz⟩ := appended e hi a
+      intro same
+      have eq0 := L.fresh _ _ nz bound same
+      have v := (Bool.and_eq_true _ _).mp putq
+      simp [num,v.1] at eq0
+  · obtain ⟨_,nz,g,eq⟩ := recycled e hj b
+    rw [eq]
+    split <;> rename_i a
+    · exact separate e L a g nz
+    · rw [L.first _ nz]
+      exact Ne.symm (L.apart _ _ _ nz (appended e hi a).2.2.2)
+
+theorem freeUnique (e : Edge s t) (L : Layout s p) (i j : Nat)
+    (hi : i < stock t) (hj : j < stock t) (eq : pool t i = pool t j) : i = j := by
+  by_cases a : i < remain s <;> by_cases b : j < remain s
+  · rw [(retained e a).2,(retained e b).2] at eq
+    have h := L.fresh _ _ (retained e a).1 (retained e b).1 eq
+    omega
+  · obtain ⟨_,nz,_,r⟩ := recycled e hj b
+    rw [r,L.first _ nz,(retained e a).2] at eq
+    exact absurd eq.symm (L.apart _ _ _ nz (retained e a).1)
+  · obtain ⟨_,nz,_,r⟩ := recycled e hi a
+    rw [r,L.first _ nz,(retained e b).2] at eq
+    exact absurd eq (L.apart _ _ _ nz (retained e b).1)
+  · exact (recycled e hi a).1.trans (recycled e hj b).1.symm
+
+theorem ends (e : Edge s t) (L : Layout s p) (q : Q) (nz : 0 < size t q) :
+    hd t q = advance s p q 0 ∧ tl t q = advance s p q (size t q - 1) := by
+  obtain ⟨_,_,_,_,_,stay,start,tail⟩ := memory e.step e.off e.active 0 0 q
+  have ⟨old,new⟩ := sizes e q
+  constructor
+  · unfold advance
+    split <;> rename_i a
+    · have ne : left s q ≠ 0 := fun h => by simp [keep,h] at a
+      rw [stay ne,L.first _ (by omega)]
+      cases g : get s q
+      · simp [num]
+      · simp [g,num] at old
+        simpa [num] using L.chain q 0 (by omega)
+    · apply start _ (appended e nz a).2.1
+      apply BitVec.eq_of_toNat_eq
+      exact Nat.eq_zero_of_not_pos a
+  · rw [tail]
+    unfold advance
+    cases h : put s q <;> simp [h,num] at new
+    · rw [ite_eq_left (by omega), L.last _ (by omega)]
+      simp [show size t q - 1 + num (get s q) = size s q - 1 by omega]
+    · rw [ite_eq_right (by omega)]; rfl
+
+theorem links (e : Edge s t) (L : Layout s p) (q : Q) (i : Nat) (hi : i+1 < size t q) :
+    link t (advance s p q i) = advance s p q (i+1) := by
+  have ⟨old,new⟩ := sizes e q
+  have one : num (put s q) ≤ 1 := by unfold num; split <;> omega
+  have lt : i < keep s q := by omega
+  unfold advance
+  rw [ite_eq_left lt]
+  obtain ⟨_,_,_,law,_⟩ := memory e.step e.off e.active 0 (p q (i + num (get s q))) q
+  rw [law]
+  by_cases a : i+1 < keep s q
+  · rw [ite_eq_left a]
+    have no : (push s && left s (n_enqueue_queue_number s) != 0 &&
+        p q (i + num (get s q)) == tl s (n_enqueue_queue_number s)) = false := by
+      rw [Bool.eq_false_iff]
+      intro bad
+      obtain ⟨x,y⟩ := (Bool.and_eq_true _ _).mp bad
+      have h := bne_iff_ne.mp ((Bool.and_eq_true _ _).mp x).2
+      have same := beq_iff_eq.mp y
+      have pos : 0 < size s (n_enqueue_queue_number s) := by
+        rw [(sizes e _).1]
+        have : (left s (n_enqueue_queue_number s)).toNat ≠ 0 :=
+          fun hz => h (BitVec.eq_of_toNat_eq hz)
+        unfold keep; omega
+      rw [L.last _ pos] at same
+      obtain ⟨eq,idx⟩ := L.unique _ _ _ _ (kept e lt) (by omega) same
+      rw [← eq] at idx
+      omega
+    rw [no]
+    simp only [Bool.cond_false]
+    rw [L.chain _ _ (by omega),show i + num (get s q) + 1 = i + 1 + num (get s q) by omega]
+  · rw [ite_eq_right a]
+    obtain ⟨_,hp,hq,_⟩ := appended e hi a
+    have b := (Bool.and_eq_true _ _).mp hp
+    have ne : left s q ≠ 0 := fun h => by simp [keep,h] at lt
+    rw [← hq,L.last _ (by omega)]
+    simp [b.1,show i + num (get s q) = size s q - 1 by omega,pool]
+    exact fun h => (ne h).elim
+
+theorem preserve (e : Edge s t) (L : Layout s p) : Layout t (advance s p) :=
+  ⟨distinct e L,disjoint e L,freeUnique e L,fun q h => (ends e L q h).1,
+    fun q h => (ends e L q h).2,links e L⟩
+
+structure Run (x : Nat → State) : Prop where
+  reset : n_rst (x 0)
+  active : ∀ i, n_rst (x (i+1)) = false
+  step : ∀ i, s_t (x i) (x (i+1))
+
+variable {x : Nat → State}
+abbrev boot (x : Nat → State) (k : Nat) := x (k+1)
+abbrev cycle (x : Nat → State) (k : Nat) := x (k+17)
+
+-- The free-list contents are established by the actual sixteen setup writes.
+theorem startup (r : Run x) (k : Nat) (le : k ≤ 16) :
+    cold (boot x k) ∧ n_setup_ctr (boot x k) = BitVec.ofNat 4 k ∧
+    (k < 16 → n_init_done (boot x k) = false) ∧
+    (k = 16 → live (boot x k) ∧ n_free_count_out (boot x k) = 16) ∧
+    ∀ i : I, i.toNat < k → free (boot x k) i = i.setWidth 4 := by
+  induction k with
+  | zero =>
+    obtain ⟨c,d,h⟩ := clear (r.step 0) r.reset
+    exact ⟨c,h,fun _ => d,by simp,by simp⟩
+  | succ k ih =>
+    obtain ⟨c,ctr,d,_,slots⟩ := ih (by omega)
+    have a := setup (r.step (k+1)) (r.active k) c (d (by omega))
+    obtain ⟨ct,h,done,last,_⟩ := a 0
+    change n_setup_ctr (boot x (k+1)) = n_setup_ctr (boot x k) + 1 at h
+    change n_init_done (boot x (k+1)) = (n_setup_ctr (boot x k) == 15) at done
+    refine ⟨ct,by rw [h,ctr,BitVec.ofNat_add]; rfl,?_,?_,?_⟩
+    · intro lt
+      rw [done,ctr]
+      have ne : BitVec.ofNat 4 k ≠ 15 := by
+        intro eq; have := congrArg BitVec.toNat eq; simp at this; omega
+      exact beq_eq_false_iff_ne.mpr ne
+    · intro eq; apply last; rw [show n_setup_ctr (x (k+1)) = _ from ctr,show k = 15 by omega]; rfl
+    · intro i hi
+      have write : free (boot x (k+1)) i =
+          (bif i.setWidth 4 == n_setup_ctr (boot x k) then n_setup_ctr (boot x k) else free (boot x k) i) :=
+        (a i).2.2.2.2.1
+      rw [write,ctr]
+      by_cases eq : i.setWidth 4 = BitVec.ofNat 4 k
+      · simp [eq]
+      · have ne : i.toNat ≠ k := by
+          intro same; apply eq; apply BitVec.eq_of_toNat_eq; simp [same]
+        simp only [beq_eq_false_iff_ne.mpr eq,Bool.cond_false]
+        exact slots i (by omega)
+
+theorem quiet (r : Run x) (k : Nat) (lt : k < 16) :
+    n_enqueue_ready (boot x k) = false ∧ n_dequeue_ready (boot x k) = false ∧
+    n_dequeue_resp_valid (boot x k) = false := by
+  obtain ⟨c,_,d,_⟩ := startup r k (by omega)
+  have h := (setup (r.step (k+1)) (r.active k) c (d lt) 0).2.2.2.2.2
+  exact ⟨h.1,h.2,c.2.2.2.1⟩
+
+def slots (x : Nat → State) : Nat → Slots
+  | 0 => fun _ _ => 0
+  | k+1 => advance (cycle x k) (slots x k)
+
+theorem edge (r : Run x) (k : Nat) : Edge (cycle x k) (cycle x (k+1)) := by
+  refine ⟨r.step (k+17),r.active (k+16),?_⟩
+  induction k with
+  | zero => exact ((startup r 16 (by decide)).2.2.2.1 rfl).1
+  | succ k ih => exact (controls (r.step (k+17)) (r.active (k+16)) ih 0).1
+
+theorem empty (r : Run x) (q : Q) : size (cycle x 0) q = 0 := by
+  have z : n_count_arr (cycle x 0) = 0 := (startup r 16 (by decide)).1.2.2.2.2.1
+  simp [size,count,z]
+
+theorem layout (r : Run x) (k : Nat) : Layout (cycle x k) (slots x k) := by
+  induction k with
+  | succ k ih => exact preserve (edge r k) ih
+  | zero =>
+    obtain ⟨_,_,_,last,init⟩ := startup r 16 (by decide)
+    have stock0 : stock (cycle x 0) = 16 := by
+      have z : n_free_count_out (cycle x 0) = 16 := (last rfl).2
+      rw [stock,z]; rfl
+    have addr (i : Nat) (h : i < stock (cycle x 0)) : (pool (cycle x 0) i).toNat = i := by
+      rw [stock0] at h
+      have hz : (BitVec.ofNat 5 i).toNat < 16 := by simp; omega
+      unfold pool cycle
+      rw [show free (x (0+17)) (BitVec.ofNat 5 i) = _ from init _ hz]
+      simp; omega
+    constructor
+    · simp [empty r]
+    · simp [empty r]
+    · intro i j a b h; rw [← addr i a,← addr j b,h]
+    · simp [empty r]
+    · simp [empty r]
+    · simp [empty r]
+
+-- Responses carry the dequeue queue number implicitly by their fixed latency.
+theorem response (r : Run x) (k : Nat) :
+    n_dequeue_resp_valid (cycle x (k+2)) = pop (cycle x k) ∧
+    (∀ q, get (cycle x k) q → n_dequeue_data (cycle x (k+2)) =
+      data (cycle x k) (slots x k q 0)) := by
+  have a := edge r k
+  have b := edge r (k+1)
+  obtain ⟨_,_,_,_,_,_,_,_,_,accept,_⟩ := controls a.step a.off a.active 0
+  obtain ⟨_,_,_,_,_,_,_,_,_,_,valid,out,_⟩ := controls b.step b.off b.active 0
+  refine ⟨valid.trans accept,?_⟩
+  intro q g
+  have nz : 0 < size (cycle x k) q := by rw [(sizes a q).1]; simp [num,g]
+  obtain ⟨_,_,_,_,read,_⟩ := memory a.step a.off a.active 0 0 q
+  rw [out,read g,(layout r k).first _ nz]
+
+theorem noEarlyResponse (r : Run x) :
+    n_dequeue_resp_valid (cycle x 0) = false ∧ n_dequeue_resp_valid (cycle x 1) = false := by
+  have c : cold (cycle x 0) := (startup r 16 (by decide)).1
+  have a := edge r 0
+  obtain ⟨_,_,_,_,_,_,_,_,_,_,valid,_⟩ := controls a.step a.off a.active 0
+  exact ⟨c.2.2.2.1,valid.trans c.2.2.1⟩
+
+def event (b : Bool) (w : W) := if b then [w] else []
+def accepted (x : Nat → State) (q : Q) (k : Nat) :=
+  event (put (cycle x k) q) (n_enqueue_data (cycle x k))
+def delivered (x : Nat → State) (q : Q) (k : Nat) :=
+  event (n_dequeue_resp_valid (cycle x (k+2)) && n_dequeue_queue_number (cycle x k) == q)
+    (n_dequeue_data (cycle x (k+2)))
+def pending (x : Nat → State) (q : Q) (k : Nat) :=
+  List.ofFn fun i : Fin (size (cycle x k) q) => data (cycle x k) (slots x k q i.val)
+
+theorem move (r : Run x) (q : Q) (k : Nat) :
+    delivered x q k ++ pending x q (k+1) = pending x q k ++ accepted x q k := by
+  let s := cycle x k
+  let t := cycle x (k+1)
+  let p := slots x k
+  have e := edge r k
+  have l := layout r k
+  let rest := List.ofFn fun i : Fin (keep s q) => data s (p q (i.val + num (get s q)))
+  obtain ⟨old,new⟩ := sizes e q
+  have front : delivered x q k ++ rest = pending x q k := by
+    unfold delivered
+    rw [(response r k).1]
+    change event (get s q) _ ++ _ = _
+    cases g : get s q with
+    | false =>
+      have len : size s q = keep s q := by rw [old,g]; rfl
+      simp only [event,Bool.false_eq_true,ite_false,List.nil_append]
+      apply List.ext_getElem
+      · simp [rest,pending,len,s]
+      intro i a b
+      simp [rest,pending,p,num,g,s]
+    | true =>
+      have len : size s q = keep s q + 1 := by rw [old,g]; rfl
+      simp only [event,ite_true,List.singleton_append]
+      apply List.ext_getElem
+      · simp [rest,pending,len,s]
+      intro i a b
+      cases i with
+      | zero => simpa [pending] using (response r k).2 q g
+      | succ i => simp [pending,rest,num,p,g,s]
+  have rear : pending x q (k+1) = rest ++ accepted x q k := by
+    apply List.ext_getElem
+    · simp [pending,rest,accepted,event,new,num,s]; split <;> simp
+    intro i a b
+    have hi : i < size t q := by simpa [pending] using a
+    by_cases lt : i < keep s q
+    · rw [List.getElem_append_left (by simpa [rest] using lt)]
+      simp only [pending,rest,List.getElem_ofFn,slots]
+      change data t (advance s p q i) = data s _
+      rw [advance,ite_eq_left lt]
+      obtain ⟨_,_,word,_⟩ := memory e.step e.off e.active 0 (p q (i + num (get s q))) q
+      rw [word]
+      cases h : push s with
+      | false => rfl
+      | true =>
+        have nz : 0 < stock s := by rw [(stocks e).1,h]; simp [num]
+        have ne : p q (i + num (get s q)) ≠ free s 0 := l.apart _ _ _ (kept e lt) nz
+        rw [beq_eq_false_iff_ne.mpr ne]; rfl
+    · obtain ⟨idx,putq,_,_⟩ := appended e hi lt
+      rw [List.getElem_append_right (by simp [rest]; omega)]
+      have h := (Bool.and_eq_true _ _).mp putq
+      obtain ⟨_,_,word,_⟩ := memory e.step e.off e.active 0 (free s 0) q
+      have result : data t (pool s 0) = n_enqueue_data s := by
+        rw [show pool s 0 = free s 0 from rfl,word,h.1]; simp [s]
+      simp only [pending,List.getElem_ofFn,slots,advance]
+      simp [accepted,event,putq,rest,idx,s]; exact result
+  rw [rear,← List.append_assoc,front]
+
+theorem conservation (r : Run x) (q : Q) (k : Nat) :
+    history (accepted x q) k = history (delivered x q) k ++ pending x q k := by
+  apply ordered _ (move r q)
+  simp [pending,empty r]
+
+-- Fairness is an input obligation only while a queue is nonempty.
+def request (x : Nat → State) (q : Q) (k : Nat) :=
+  n_dequeue_valid (cycle x k) = true ∧ n_dequeue_queue_number (cycle x k) = q
+def Fair (x : Nat → State) (q : Q) :=
+  ∀ i, size (cycle x i) q ≠ 0 → ∃ j, i ≤ j ∧ request x q j
+
+theorem progress (r : Run x) (q : Q) (f : Fair x q) (k : Nat) :
+    ∃ j, k ≤ j ∧ history (accepted x q) k <+: history (delivered x q) j := by
+  apply delivery (request x q) (conservation r q) _ _ k
+  · intro i h; apply f i; intro z; apply h; simp [pending,z]
+  · intro i h req
+    have e := edge r i
+    obtain ⟨_,_,_,_,ready,_⟩ := controls e.step e.off e.active q
+    have ne : count (cycle x i) q ≠ 0 := by
+      intro z; apply h; simp [pending,size,z]
+    simp [delivered,event,(response r i).1,pop,ready,req.1,req.2]; exact ne
+
+-- A ghost ID is (queue, ordinal), independent of the word's bits.
+def rank (events : Nat → List W) (k : Nat) := (history events k).length
+def Occurs (events : Nat → List W) (id k : Nat) :=
+  rank events k = id ∧ events k ≠ []
+
+theorem later {a : Nat → List W} {i j : Nat} (h : a i ≠ []) (lt : i < j) :
+    rank a i < rank a j := by
+  have b := (grows a (show i+1 ≤ j from lt)).length_le
+  rw [history,List.length_append] at b
+  have := List.length_pos_iff.mpr h
+  unfold rank; omega
+
+theorem unique {a : Nat → List W} {id i j : Nat} (p : Occurs a id i) (q : Occurs a id j) :
+    i = j := by
+  obtain ⟨pi,hi⟩ := p
+  obtain ⟨pj,hj⟩ := q
+  by_cases l : i < j
+  · have := later hi l; omega
+  by_cases g : j < i
+  · have := later hj g; omega
+  omega
+
+theorem cross {a : Nat → List W} (one : ∀ i, (a i).length ≤ 1)
+    (id n : Nat) (lt : id < rank a n) : ∃ k, Occurs a id k := by
+  induction n with
+  | zero => simp [rank,history] at lt
+  | succ n ih =>
+    by_cases h : id < rank a n
+    · exact ih h
+    have small := one n
+    unfold rank at lt h
+    rw [history,List.length_append] at lt
+    exact ⟨n,by unfold rank; omega,List.length_pos_iff.mp (by omega)⟩
+
+theorem isPrefix (r : Run x) (q : Q) (k : Nat) :
+    history (delivered x q) k <+: history (accepted x q) k :=
+  by rw [conservation r]; exact List.prefix_append _ _
+
+theorem payload (r : Run x) (q : Q) {i j : Nat} (a : put (cycle x i) q)
+    (d : Occurs (delivered x q) (rank (accepted x q) i) j) :
+    i ≤ j ∧ n_dequeue_resp_valid (cycle x (j+2)) ∧ n_dequeue_queue_number (cycle x j) = q ∧
+    n_dequeue_data (cycle x (j+2)) = n_enqueue_data (cycle x i) := by
+  obtain ⟨id,h⟩ := d
+  have v : n_dequeue_resp_valid (cycle x (j+2)) && n_dequeue_queue_number (cycle x j) == q := by
+    apply Classical.byContradiction; intro bad
+    apply h
+    simp only [delivered,event,ite_eq_right bad]
+  have issued := v
+  simp at issued
+  have out : delivered x q j = [n_dequeue_data (cycle x (j+2))] := by
+    unfold delivered event; rw [ite_eq_left v]
+  have input : accepted x q i = [n_enqueue_data (cycle x i)] := by simp [accepted,event,a]
+  have le : i ≤ j := by
+    apply Classical.byContradiction; intro bad
+    have b := ((isPrefix r q (j+1)).trans (grows _ (show j+1 ≤ i by omega))).length_le
+    rw [history,out,List.length_append,List.length_singleton] at b
+    unfold rank at id; omega
+  refine ⟨le,issued.1,issued.2,?_⟩
+  have p := (isPrefix r q (j+1))
+  have g := grows (accepted x q) (Nat.succ_le_succ le)
+  have atD := p.getElem (i := rank (accepted x q) i) (by
+    rw [history,out,List.length_append,List.length_singleton]; unfold rank at *; omega)
+  have atA := g.getElem (i := rank (accepted x q) i) (by
+    rw [history,input,List.length_append,List.length_singleton]; unfold rank; omega)
+  have eq := atD.trans atA.symm
+  simp only [history,input,out] at eq
+  rw [List.getElem_append_right (by exact Nat.le_of_eq id),
+      List.getElem_append_right (by exact Nat.le_refl _)] at eq
+  unfold rank at *
+  simpa [id] using eq
+
+theorem exactly_once (r : Run x) (q : Q) (f : Fair x q) (i : Nat)
+    (a : put (cycle x i) q) :
+    ∃ j, i ≤ j ∧ n_dequeue_resp_valid (cycle x (j+2)) ∧
+      n_dequeue_queue_number (cycle x j) = q ∧
+      n_dequeue_data (cycle x (j+2)) = n_enqueue_data (cycle x i) ∧
+      Occurs (delivered x q) (rank (accepted x q) i) j ∧
+      ∀ k, Occurs (delivered x q) (rank (accepted x q) i) k → k = j := by
+  obtain ⟨n,_,h⟩ := progress r q f (i+1)
+  have lt := later (a := accepted x q) (i := i) (by simp [accepted,event,a]) (Nat.lt_succ_self i)
+  have one (k : Nat) : (delivered x q k).length ≤ 1 := by
+    unfold delivered event; split <;> simp
+  obtain ⟨j,w⟩ := cross one _ n (Nat.lt_of_lt_of_le lt h.length_le)
+  obtain ⟨le,v,qn,data⟩ := payload r q a w
+  exact ⟨j,le,v,qn,data,w,fun _ z => unique z w⟩
+
+-- Include the free pool in the capacity accounting. The sum uses Nat,
+-- so wraparound of the individual hardware counters cannot hide a loss.
+theorem capacity (r : Run x) (k : Nat) :
+    stock (cycle x k) + size (cycle x k) 0 + size (cycle x k) 1 +
+      size (cycle x k) 2 + size (cycle x k) 3 = 16 := by
+  have h := congrArg BitVec.toNat (edge r k).active.2.1
+  simp [total,BitVec.toNat_add] at h
+  simp [stock,size]
+  omega
+
+theorem occupancy (r : Run x) (q : Q) (k : Nat) :
+    rank (accepted x q) k = rank (delivered x q) k + size (cycle x k) q := by
+  simp [rank,conservation r,pending]
+
+-- Every output ordinal has an accepted origin even without fairness.
+theorem origin (r : Run x) (q : Q) (j : Nat) (out : delivered x q j ≠ []) :
+    ∃ i, i ≤ j ∧ put (cycle x i) q ∧
+      rank (accepted x q) i = rank (delivered x q) j ∧
+      n_dequeue_data (cycle x (j+2)) = n_enqueue_data (cycle x i) := by
+  have lt := later out (Nat.lt_succ_self j)
+  have one (k : Nat) : (accepted x q k).length ≤ 1 := by
+    unfold accepted event; split <;> simp
+  obtain ⟨i,id,h⟩ := cross one _ _ (Nat.lt_of_lt_of_le lt (isPrefix r q (j+1)).length_le)
+  have a : put (cycle x i) q := by
+    apply Classical.byContradiction; intro no
+    apply h; simp only [accepted,event,ite_eq_right no]
+  obtain ⟨le,_,_,w⟩ := payload r q a (j := j) ⟨id.symm,out⟩
+  exact ⟨i,le,a,id,w⟩
+
+theorem fifo_order (x : Nat → State) (q : Q) {i j m n : Nat}
+    (a : put (cycle x i) q) (lt : i < j)
+    (first : Occurs (delivered x q) (rank (accepted x q) i) m)
+    (second : Occurs (delivered x q) (rank (accepted x q) j) n) : m < n := by
+  have less := later (a := accepted x q) (by simp [accepted,event,a]) lt
+  rw [← first.1,← second.1] at less
+  apply Nat.lt_of_not_ge
+  intro h
+  exact Nat.not_le_of_lt less (grows (delivered x q) h).length_le
+
+#print axioms capacity
+#print axioms occupancy
+#print axioms origin
+#print axioms fifo_order
+#print axioms quiet
+#print axioms noEarlyResponse
+#print axioms layout
+#print axioms response
+#print axioms conservation
+#print axioms payload
+#print axioms exactly_once
+end Pool

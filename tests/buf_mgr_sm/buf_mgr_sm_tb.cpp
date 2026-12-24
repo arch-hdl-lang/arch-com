@@ -2,8 +2,8 @@
 
 #include "VBufMgrSm.h"
 #include <cstdio>
-#include <cassert>
-#include <cstring>
+#include <deque>
+#include <random>
 
 static int pass_count = 0;
 static int fail_count = 0;
@@ -67,9 +67,66 @@ static void idle(int n) {
     for (int i = 0; i < n; i++) tick();
 }
 
-int main() {
-    memset(&dut, 0, sizeof(dut));
+// Check acceptance and response independently of internal pointers and RAMs.
+// A valid pop at this edge becomes visible after the next rising edge.
+static bool scoreboard() {
+    reset();
+    wait_init();
+    std::deque<uint32_t> queues[4];
+    unsigned used = 0;
+    bool pending = false;
+    uint32_t expected = 0;
+    auto cycle = [&](bool en, unsigned eq, uint32_t data, bool de, unsigned dq) {
+        dut.enqueue_valid = en;
+        dut.enqueue_queue_number = eq;
+        dut.enqueue_data = data;
+        dut.dequeue_valid = de;
+        dut.dequeue_queue_number = dq;
+        dut.clk = 0;
+        dut.eval();
+        if (dut.enqueue_ready != (used < 16) ||
+            dut.dequeue_ready != !queues[dq].empty()) return false;
+        const bool pop = de && dut.dequeue_ready;
+        const bool push = en && dut.enqueue_ready;
+        dut.clk = 1;
+        dut.eval();
+        if (dut.dequeue_resp_valid != pending ||
+            (pending && dut.dequeue_data != expected)) return false;
+        pending = pop;
+        if (pop) {
+            expected = queues[dq].front();
+            queues[dq].pop_front();
+            --used;
+        }
+        if (push) {
+            queues[eq].push_back(data);
+            ++used;
+        }
+        return dut.free_count_out == 16 - used;
+    };
+    // Regression for successive reads overwriting the first response.
+    if (!cycle(true, 0, 11, false, 0) || !cycle(true, 1, 22, false, 0) ||
+        !cycle(false, 0, 0, true, 0) || !cycle(false, 0, 0, true, 1)) return false;
+    // Empty rejection, replace a singleton, fill one queue and wrap the pool.
+    if (!cycle(true, 2, 1, true, 2) || !cycle(true, 2, 2, true, 2)) return false;
+    for (unsigned i = 0; i < 16; ++i)
+        if (!cycle(true, 2, i, false, 0)) return false;
+    for (unsigned i = 0; i < 16; ++i)
+        if (!cycle(false, 0, 0, true, 2)) return false;
+    std::mt19937 rng(400);
+    for (unsigned i = 0; i < 20000; ++i) {
+        const unsigned ctrl = rng();
+        const uint32_t word = i % 3 ? rng() : 0xdead;
+        if (!cycle(ctrl & 1, (ctrl >> 1) & 3, word, ctrl & 8, (ctrl >> 4) & 3))
+            return false;
+    }
+    for (unsigned q = 0; q < 4; ++q)
+        while (!queues[q].empty())
+            if (!cycle(false, 0, 0, true, q)) return false;
+    return cycle(false, 0, 0, false, 0) && cycle(false, 0, 0, false, 0);
+}
 
+int main() {
     // ── Test 1: Reset + Init ──
     printf("[Test 1] Reset + Init\n");
     reset();
@@ -179,6 +236,8 @@ int main() {
     v = dequeue(3);
     CHECK(v == 0xC1, "dequeue(q=3) after simul enq: got 0x%08X expected 0x000000C1", v);
     printf("  free_count=%u after simul test (expected 16)\n", dut.free_count_out);
+
+    CHECK(scoreboard(), "per-queue scoreboard including back-to-back, full, empty and simultaneous transfers");
 
     // ── Summary ──
     printf("\nBufMgrSm: %d/%d tests passed\n", pass_count, pass_count + fail_count);

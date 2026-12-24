@@ -1067,3 +1067,97 @@ fn pipeline_arch_ram_modules_and_source_mutations() {
         );
     }
 }
+
+fn buffer_manager(source: impl AsRef<std::path::Path>) -> Command {
+    let mut cmd = arch();
+    cmd.arg(source.as_ref()).args([
+        "tests/buf_mgr_sm/data_mem_sm.arch",
+        "tests/buf_mgr_sm/free_list_mem_sm.arch",
+        "tests/buf_mgr_sm/next_ptr_mem_sm.arch",
+        "tests/buf_mgr_sm/domain.arch",
+        "--top",
+        "BufMgrSm",
+        "--ram",
+    ]);
+    cmd
+}
+
+#[test]
+fn buf_mgr_sm_rejects_opposite_clock_edge() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("falling.arch");
+    let rtl = include_str!("buf_mgr_sm/buf_mgr_sm.arch");
+    std::fs::write(
+        &file,
+        rtl.replace("seq on clk rising", "seq on clk falling"),
+    )
+    .unwrap();
+    let out = buffer_manager(file).arg("DataMemSm").output().unwrap();
+    let ok = out.status.success();
+    let log = report(out);
+    assert!(!ok && log.contains("requires rising clk"), "{log}");
+}
+
+#[test]
+fn buf_mgr_sm_requires_payload_ram() {
+    let out = buffer_manager("tests/buf_mgr_sm/buf_mgr_sm.arch")
+        .arg("NextPtrMemSm")
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(report(out).contains("BufMgrSm requires --ram DataMemSm"));
+}
+
+#[test]
+#[ignore = "requires Yosys and the Lean toolchain pinned in proofs/lean_yosys"]
+fn buf_mgr_sm_shared_queues_and_mutations() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("pool");
+    let out = buffer_manager("tests/buf_mgr_sm/buf_mgr_sm.arch")
+        .args(["DataMemSm", "--out-dir"])
+        .arg(&dir)
+        .output()
+        .unwrap();
+    let ok = out.status.success();
+    let log = report(out);
+    assert!(
+        ok && log.contains("PROVED BufMgrSm") && !log.contains("sorryAx"),
+        "{log}"
+    );
+    for theorem in [
+        "quiet",
+        "capacity",
+        "layout",
+        "response",
+        "conservation",
+        "occupancy",
+        "origin",
+        "fifo_order",
+        "payload",
+        "exactly_once",
+    ] {
+        assert!(
+            log.contains(&format!("'Pool.{theorem}' depends on axioms")),
+            "{log}"
+        );
+    }
+    // Original timing bug and independent corruptions of the three SRAM paths.
+    for (from, to) in [
+        (
+            "assign dequeue_data = dq2_data;",
+            "assign dequeue_data = data_rd_data;",
+        ),
+        (".wr_port_data(eq1_data)", ".wr_port_data(eq1_data ^ 32'd1)"),
+        (".wr_port_addr(eq1_old_tail)", ".wr_port_addr(head)"),
+        (
+            "setup_done ? head : setup_ctr",
+            "setup_done ? free_rd_ptr : setup_ctr",
+        ),
+        (
+            "dq2_valid <= dq1_valid;",
+            "dq2_valid <= dq1_valid && !enqueue_valid;",
+        ),
+    ] {
+        reject_rtl_mutation(&dir, "buf", "BufMgrSm.lean", from, to);
+    }
+}

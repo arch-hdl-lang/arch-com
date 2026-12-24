@@ -1,0 +1,92 @@
+import YosysLean
+import YosysLean.Fifo
+
+namespace Pool
+open YosysLean.Fifo
+set_option maxHeartbeats 90000000
+set_option maxRecDepth 65536
+#yosys_import "buf.smt2"
+abbrev Q := BitVec 2
+abbrev A := BitVec 4
+abbrev I := BitVec 5
+abbrev W := BitVec 32
+def bit (b : Bool) : I := bif b then 1 else 0
+def count (s : State) (q : Q) : I :=
+  ((n_count_arr s >>> (q.setWidth 20 * 5)).setWidth 5)
+def field (v : BitVec 16) (q : Q) : A := (v >>> (q.setWidth 16 * 4)).setWidth 4
+def push (s : State) := n_enqueue_valid s && n_enqueue_ready s
+def pop (s : State) := n_dequeue_valid s && n_dequeue_ready s
+def put (s : State) (q : Q) := push s && n_enqueue_queue_number s == q
+def get (s : State) (q : Q) := pop s && n_dequeue_queue_number s == q
+def left (s : State) (q : Q) := count s q - bit (get s q)
+def avail (s : State) := n_free_count_out s - bit (push s)
+def free (s : State) (i : I) : A :=
+  let a := n_free_rd_ptr s + i.setWidth 4
+  @flist@
+-- Forward the pending allocation over the three synchronous SRAMs.
+def data (s : State) (a : A) : W :=
+  bif n_eq1_valid s && n_free_slot_rd_data s == a then n_eq1_data s else @dmem@
+def link (s : State) (a : A) : A :=
+  bif n_eq1_valid s && !n_eq1_first s && n_eq1_old_tail s == a
+  then n_free_slot_rd_data s else @nptr@
+def hd (s : State) (q : Q) : A :=
+  bif n_dq1_follow s && n_dq1_qn s == q then n_successor s else
+  bif n_eq1_valid s && n_eq1_first s && n_eq1_qn s == q then n_free_slot_rd_data s
+  else field (n_head_arr s) q
+def tl (s : State) (q : Q) : A :=
+  bif n_eq1_valid s && n_eq1_qn s == q then n_free_slot_rd_data s else field (n_tail_arr s) q
+def reply (s : State) := bif n_dq1_data_hit s then n_dq1_data s else n_data_rd_data s
+def clean (s : State) :=
+  (n_eq1_valid s && n_eq1_first s && n_dq1_follow s && n_eq1_qn s == n_dq1_qn s) = false
+def total (s : State) : BitVec 8 :=
+  (n_free_count_out s).setWidth 8 + (count s 0).setWidth 8 + (count s 1).setWidth 8 +
+  (count s 2).setWidth 8 + (count s 3).setWidth 8
+def live (s : State) := n_init_done s = true ∧ total s = 16 ∧ clean s
+def cold (s : State) := n_eq1_valid s = false ∧ n_dq1_follow s = false ∧
+  n_dq1_valid s = false ∧ n_dequeue_resp_valid s = false ∧ n_count_arr s = 0 ∧ n_free_rd_ptr s = 0
+
+open Lean Elab Tactic in
+elab "unfold_pool" : tactic => do
+  let env ← getEnv
+  let names : List Ident := env.constants.map₂.toList.filterMap fun (n, info) =>
+    if n.getPrefix == `Pool && !n.getString!.startsWith "_" && info.isDefinition
+      then some (mkIdent n) else none
+  let ids := names.toArray
+  evalTactic (← `(tactic| simp only [$[$ids:ident],*, YosysLean.equalBits, YosysLean.equalBool] at *))
+
+variable {s t : State}
+theorem clear (h : s_t s t) (r : n_rst s = true) :
+    cold t ∧ n_init_done t = false ∧ n_setup_ctr t = 0 := by
+  cases s; cases t; unfold_pool; bv_decide
+
+theorem setup (h : s_t s t) (r : n_rst s = false) (c : cold s)
+    (d : n_init_done s = false) (i : I) :
+    cold t ∧ n_setup_ctr t = n_setup_ctr s + 1 ∧
+    n_init_done t = (n_setup_ctr s == 15) ∧
+    (n_setup_ctr s = 15 → live t ∧ n_free_count_out t = 16) ∧
+    free t i = (bif i.setWidth 4 == n_setup_ctr s then n_setup_ctr s else free s i) ∧
+    n_enqueue_ready s = false ∧ n_dequeue_ready s = false := by
+  cases s; cases t; unfold_pool; bv_decide
+
+theorem controls (h : s_t s t) (r : n_rst s = false) (v : live s) (q : Q) :
+    live t ∧ (count s q).ule 16 ∧ (n_free_count_out s).ule 16 ∧
+    n_enqueue_ready s = (n_free_count_out s != 0) ∧
+    n_dequeue_ready s = (count s (n_dequeue_queue_number s) != 0) ∧
+    count t q = left s q + bit (put s q) ∧ n_free_count_out t = avail s + bit (pop s) ∧
+    (get s q → count s q ≠ 0) ∧ (put s q → n_free_count_out s ≠ 0) ∧
+    n_dq1_valid t = pop s ∧ n_dequeue_resp_valid t = n_dq1_valid s ∧ n_dequeue_data t = reply s ∧
+    «n_dmem.clk» s = n_clk s ∧ «n_nptr.clk» s = n_clk s ∧ «n_flist.clk» s = n_clk s := by
+  cases s; cases t; unfold_pool; bv_decide (config := {timeout := 90})
+
+theorem memory (h : s_t s t) (r : n_rst s = false) (v : live s) (i : I) (a : A) (q : Q) :
+    (i.ult (avail s) → free t i = free s (i + bit (push s))) ∧
+    (pop s → free t (avail s) = hd s (n_dequeue_queue_number s)) ∧
+    data t a = (bif push s && a == free s 0 then n_enqueue_data s else data s a) ∧
+    link t a = (bif push s && left s (n_enqueue_queue_number s) != 0 &&
+      a == tl s (n_enqueue_queue_number s) then free s 0 else link s a) ∧
+    (get s q → reply t = data s (hd s q)) ∧
+    (left s q ≠ 0 → hd t q = (bif get s q then link s (hd s q) else hd s q)) ∧
+    (left s q = 0 → put s q → hd t q = free s 0) ∧
+    tl t q = (bif put s q then free s 0 else tl s q) := by
+  cases s; cases t; unfold_pool; bv_decide (config := {timeout := 90})
+end Pool

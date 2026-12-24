@@ -9,9 +9,83 @@ The command builds its Lean dependencies automatically. With an installed
 Pass the source files needed to elaborate a design. If there are several
 FIFOs, pipelines or arbiters, the CLI lists their names. Use `--top` to select one.
 By default the proof covers the selected construct in isolation. Use
-[`--ram`](#reading-an-arch-ram) to compose a wait pipeline with a RAM.
+[`--ram`](#reading-an-arch-ram) to compose a wait pipeline with a RAM or prove the
+[BufMgrSm shared queues](#bufmgrsm-shared-queues).
 The trusted path includes ARCH code generation, Yosys, the SMT import and
 Lean's native bit-vector proof evaluation. Replay prints theorem dependencies.
+
+## BufMgrSm shared queues
+
+Run from the repository root with a fresh output directory.
+
+```sh
+cargo build --bin arch
+target/debug/arch prove tests/buf_mgr_sm/*.arch --top BufMgrSm --ram DataMemSm --out-dir pool-proof
+cargo test --test prove_cli buf_mgr_sm -- --include-ignored
+target/debug/arch sim tests/buf_mgr_sm/*.arch --tb tests/buf_mgr_sm/buf_mgr_sm_tb.cpp
+```
+
+This profile targets the [small buffer manager](../tests/buf_mgr_sm/buf_mgr_sm.arch)
+with four queues and sixteen shared 32-bit words. The CLI flattens the actual
+parent and all three latency-one SRAMs. `--ram` names the payload store
+(`dmem`). The next-pointer store (`nptr`) and circular free list (`flist`)
+are part of the same proof. It depends on the default sizes, instance names,
+and internal state of this implementation. The large banked BufMgr is outside
+this profile.
+
+### Interface and assumptions
+
+- Sample synchronous reset on the first edge and keep it inactive thereafter.
+  Setup writes the sixteen free slots in order. No transfer is accepted during
+  those sixteen cycles. Arbitrary initial SRAM contents are allowed.
+- Enqueue and dequeue each transfer on `valid && ready`. The new
+  `enqueue_ready` and `dequeue_ready` outputs describe capacity and the
+  selected queue **before** the edge. Retry a rejected request. A full pool
+  blocks enqueue even on a pop edge. An empty queue blocks dequeue even on
+  a push edge. Both transfers can otherwise happen together on the same queue.
+- Each successful dequeue at cycle `k` produces a valid response at `k+2`
+  for that request's queue. There is no response backpressure pin. The
+  consumer must sample every valid response.
+- Only eventual delivery requires fairness. For the queue being proved, at
+  every nonempty cycle there must be a current or later dequeue request for
+  that queue. No deadline, fairness of enqueues or fairness of other queues
+  is assumed. A permanently unserviced queue can retain its data indefinitely.
+
+### What Lean checks
+
+[The RTL lemmas](../proofs/lean_yosys/Prove/BufMgrSm.lean.in) use
+`bv_decide` for reset, setup and arbitrary active edges. The logical SRAM
+view includes forwarding while an allocated slot is still in flight.
+[The history proofs](../proofs/lean_yosys/Prove/PoolHistory.lean.in)
+then induct over the actual transition relation for arbitrary execution lengths.
+
+- `Pool.capacity` and `Pool.layout` prove that the free count plus the four
+  occupancies equals 16, live slots are distinct and disjoint from free
+  slots, and head, tail and every interior link match the queue order.
+- `Pool.conservation` proves that each queue's accepted payload history is
+  its response history followed by the payloads still stored in that queue.
+  A prefix ending before `k` counts responses for dequeues before `k`,
+  including their two-cycle delay. `Pool.occupancy` is the count identity.
+- `Pool.response`, `Pool.origin` and `Pool.payload` connect the output pins
+  to accepted transactions. `Pool.fifo_order` and `Pool.exactly_once` use
+  the queue number and acceptance ordinal as a ghost ID, so repeated words
+  remain distinct. Safety holds without fairness.
+
+The previous response path sampled the live SRAM output when the delayed
+valid bit arrived. Two consecutive dequeues could therefore report the second
+word twice. The current design registers the matching reply, forwards pending
+writes and accounts for queue ownership at acceptance. The testbench checks
+this case, singleton replacement, full and empty requests and 20,000
+deterministic randomized cycles. The proof regression mutates the response
+timing, data write, link address, slot recycling and response validity.
+
+To replay a saved proof after an RTL edit, rerun both commands below.
+For ARCH source edits rerun `arch prove` to emit fresh RTL.
+
+```sh
+(cd pool-proof && yosys -qs buf.ys)
+(cd proofs/lean_yosys && lake env lean -s131072 ../../pool-proof/BufMgrSm.lean)
+```
 
 ## Pipelines
 
