@@ -87,17 +87,12 @@ pub(super) fn run(args: Args) -> Result<()> {
     if gold.width != gate.width {
         bail!("transport word widths must match")
     }
-    let spec = args
-        .flush_pattern
-        .as_deref()
-        .map(super::policy::pattern)
-        .transpose()?;
     let (_tmp, dir) = output(&args.lean_project, args.out_dir)?;
-    let spec = if let Some(file) = &args.policy {
-        Some(super::policy::compile(file, &dir, gold.width)?)
-    } else {
-        spec
-    };
+    let spec = args
+        .policy
+        .as_deref()
+        .map(|file| super::policy::compile(file, &dir, gold.width))
+        .transpose()?;
     let mut tops = String::new();
     if let Some(reference) = &spec {
         tops.push_str(&reference.lean);
@@ -161,15 +156,13 @@ pub(super) fn run(args: Args) -> Result<()> {
         );
         lean.push('\n');
     }
-    if !tops.is_empty() {
+    if spec.is_some() {
         relation.push_str(&tops);
-        if args.policy.is_some() {
-            for ns in ["Gold", "Gate"] {
-                relation.push_str(
-                    &include_str!("../../../proofs/lean_yosys/Prove/Refinement.lean.in")
-                        .replace("@NS@", ns),
-                );
-            }
+        for ns in ["Gold", "Gate"] {
+            relation.push_str(
+                &include_str!("../../../proofs/lean_yosys/Prove/Refinement.lean.in")
+                    .replace("@NS@", ns),
+            );
         }
         relation.push_str(include_str!(
             "../../../proofs/lean_yosys/Prove/ControlledEquiv.lean.in"
@@ -186,11 +179,6 @@ pub(super) fn run(args: Args) -> Result<()> {
             file.display()
         );
         println!("  Equal input histories give consistent retirement prefixes, and equal canceled IDs and outputs after fair drain.");
-        return Ok(());
-    }
-    if let Some(pattern) = args.flush_pattern {
-        println!("PROVED controller implementation and transaction equivalence via Lean for ingress pattern {pattern}");
-        println!("  Both tops implement the policy after reset. Equal accepted words imply equal canceled IDs and outputs after fair drain.");
         return Ok(());
     }
     let policy = if can_flush {

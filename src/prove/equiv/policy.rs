@@ -68,36 +68,6 @@ impl Spec {
     }
 }
 
-pub(super) fn pattern(bits: &str) -> Result<Spec> {
-    if bits.len() < 2
-        || !bits.len().is_power_of_two()
-        || !bits.bytes().all(|b| matches!(b, b'0' | b'1'))
-    {
-        bail!("--flush-pattern requires a power-of-two number of binary digits (at least two)")
-    }
-    let w = bits.len().ilog2();
-    let mut terms = vec!["false".to_owned()];
-    for (i, b) in bits.bytes().enumerate() {
-        if b == b'1' {
-            terms.push(format!("(phase == {i})"));
-        }
-    }
-    let predicate = terms.join(" || ");
-    Ok(Spec {
-        regs: vec![("phase".into(), w)],
-        lean: format!(
-            "
-namespace Ingress
-abbrev Memory := BitVec {w}
-def initial : Memory := 0
-def stepMem (phase : Memory) (_ : Gold.Word) := phase + 1
-def dropAt (phase : Memory) (_ : Gold.Word) := {predicate}
-end Ingress
-"
-        ),
-    })
-}
-
 pub(super) fn compile(file: &Path, dir: &Path, width: u32) -> Result<Spec> {
     let ms = MultiSource::from_files(&[file.to_owned()])?;
     let (ast, symbols, overloads) = run_check_multi(&ms)?;

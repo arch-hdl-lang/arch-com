@@ -134,10 +134,7 @@ stalls advance it. The two parents may accept on different physical cycles.
 pipeline followed by its parent module, omit both top flags.
 
 [PeriodicPolicy](../tests/prove_equiv/PeriodicPolicy.arch) cancels IDs
-1, 5, 9 and so on, starting at ID 0. For compatibility, `--flush-pattern
-0100` specifies the same behavior in place of `--policy`. That shorthand
-requires a binary string of power-of-two length ≥ 2 and a UInt `phase`
-of log₂(length) bits.
+1, 5, 9 and so on, starting at ID 0.
 
 [DuplicatePolicy](../tests/prove_equiv/DuplicatePolicy.arch) shows why
 an ARCH reference is useful. With inputs `[7, 7, 9, 7]`, it cancels only

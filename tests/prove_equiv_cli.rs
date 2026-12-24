@@ -466,11 +466,13 @@ fn transaction_shared_flush_infers_sparse_controls_and_renamed_ports() {
 const GOLD_TOP: &str = "tests/prove_equiv/StalledController.arch";
 const GATE_TOP: &str = "tests/prove_equiv/WaitController.arch";
 
-fn controlled(gate: &Path, pattern: &str) -> Command {
+const PERIODIC: &str = "tests/prove_equiv/PeriodicPolicy.arch";
+
+fn controlled(gate: &Path) -> Command {
     let mut cmd = transactions(STALLED, CONTROL.as_ref());
     cmd.args(["--gold-top", GOLD_TOP, "--gate-top"])
         .arg(gate)
-        .args(["--flush-pattern", pattern]);
+        .args(["--policy", PERIODIC]);
     cmd
 }
 
@@ -485,14 +487,6 @@ fn transaction_controller_requires_an_independent_spec_and_both_tops() {
         "{}",
         log(&out)
     );
-    for pattern in ["01x0", "011", "1"] {
-        let out = controlled(GATE_TOP.as_ref(), pattern).output().unwrap();
-        assert!(
-            !out.status.success() && log(&out).contains("power-of-two"),
-            "{}",
-            log(&out)
-        );
-    }
 }
 
 #[test]
@@ -500,7 +494,7 @@ fn transaction_controller_requires_an_independent_spec_and_both_tops() {
 fn transaction_controller_proof_and_mutations() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().join("proof");
-    let out = controlled(GATE_TOP.as_ref(), "0100")
+    let out = controlled(GATE_TOP.as_ref())
         .arg("--out-dir")
         .arg(&dir)
         .output()
@@ -508,7 +502,7 @@ fn transaction_controller_proof_and_mutations() {
     let report = log(&out);
     assert!(
         out.status.success()
-            && report.contains("PROVED controller implementation")
+            && report.contains("PROVED both controllers refine ARCH policy")
             && !report.contains("sorryAx"),
         "{report}"
     );
@@ -555,15 +549,6 @@ fn transaction_controller_proof_and_mutations() {
             .unwrap();
         assert!(out.status.success(), "{}", log(&out));
     }
-    // Compare against a different policy even though both implementations
-    // still agree with each other.
-    let out = controlled(GATE_TOP.as_ref(), "0010").output().unwrap();
-    assert!(
-        !out.status.success() && log(&out).contains("The prover found a counterexample"),
-        "{}",
-        log(&out)
-    );
-
     let source = fs::read_to_string(GATE_TOP).unwrap();
     let gate = tmp.path().join("mutant.arch");
     for (from, to) in [
@@ -586,7 +571,7 @@ fn transaction_controller_proof_and_mutations() {
     ] {
         assert_eq!(source.matches(from).count(), 1);
         fs::write(&gate, source.replace(from, to)).unwrap();
-        let out = controlled(&gate, "0100").output().unwrap();
+        let out = controlled(&gate).output().unwrap();
         let report = log(&out);
         assert!(
             !out.status.success()
@@ -597,7 +582,6 @@ fn transaction_controller_proof_and_mutations() {
     }
 }
 
-const PERIODIC: &str = "tests/prove_equiv/PeriodicPolicy.arch";
 fn parents() -> Command {
     let mut cmd = pipelines(STALLED, CONTROL.as_ref());
     cmd.args(["--gold-top", GOLD_TOP, "--gate-top", GATE_TOP]);
@@ -608,16 +592,16 @@ fn parents() -> Command {
 fn transaction_controller_policy_arguments() {
     let out = parents().output().unwrap();
     assert!(
-        !out.status.success() && log(&out).contains("--flush-pattern or --policy"),
+        !out.status.success() && log(&out).contains("--policy"),
         "{}",
         log(&out)
     );
     let out = parents()
-        .args(["--policy", PERIODIC, "--flush-pattern", "0100"])
+        .args(["--flush-pattern", "0100"])
         .output()
         .unwrap();
     assert!(
-        !out.status.success() && log(&out).contains("cannot be used with"),
+        !out.status.success() && log(&out).contains("unexpected argument '--flush-pattern'"),
         "{}",
         log(&out)
     );

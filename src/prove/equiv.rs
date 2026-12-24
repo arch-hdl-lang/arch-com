@@ -31,16 +31,13 @@ pub struct Args {
     #[arg(long, conflicts_with = "gate_staged_ops")]
     transactions: bool,
     /// ARCH controller module instantiating the gold pipeline.
-    #[arg(long, requires = "gate_top", conflicts_with = "gate_staged_ops")]
+    #[arg(long, requires_all = ["gate_top", "policy"])]
     gold_top: Option<PathBuf>,
     /// ARCH controller module instantiating the gate pipeline.
     #[arg(long, requires = "gold_top")]
     gate_top: Option<PathBuf>,
-    /// Periodic ingress cancellation bits, starting at accepted ID zero.
-    #[arg(long, requires = "gold_top")]
-    flush_pattern: Option<String>,
     /// ARCH reference controller. Each reference step consumes one accepted word.
-    #[arg(long, conflicts_with_all = ["flush_pattern", "gate_staged_ops"])]
+    #[arg(long, conflicts_with = "gate_staged_ops")]
     policy: Option<PathBuf>,
     /// Sequential equivalence backend.
     #[arg(long, default_value="lean", value_parser=["lean"])]
@@ -116,10 +113,7 @@ fn compile(dir: &Path, profile: ram::Profile) -> Result<(String, String)> {
 }
 
 pub fn run(args: Args) -> Result<()> {
-    if args.gold_top.is_some() && args.flush_pattern.is_none() && args.policy.is_none() {
-        bail!("controller comparison needs --flush-pattern or --policy")
-    }
-    if args.transactions || args.policy.is_some() || args.gold_top.is_some() {
+    if args.transactions || args.policy.is_some() {
         return transaction::run(args);
     }
     if args.gold.is_file() && args.gate.is_file() {
