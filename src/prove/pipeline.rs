@@ -170,7 +170,10 @@ fn transport(p: &PipelineDecl, waiting: &[bool]) -> Result<String> {
     Ok(data)
 }
 
-pub(super) fn prepare(p: &PipelineDecl) -> Result<(String, String)> {
+pub(super) fn prepare(
+    p: &PipelineDecl,
+    memory: Option<&super::ram::Memory>,
+) -> Result<(String, String)> {
     let n = p.stages.len();
     let clocks: Vec<_> = p
         .ports
@@ -218,7 +221,10 @@ pub(super) fn prepare(p: &PipelineDecl) -> Result<(String, String)> {
         .collect();
     let count = waiting.iter().filter(|w| **w).count();
     if count == 1 {
-        return wait::prepare(p, &reset);
+        return wait::prepare(p, &reset, memory);
+    }
+    if memory.is_some() {
+        bail!("--ram requires a request/wait/writeback pipeline")
     }
     let multi = count > 1;
     let names: Vec<_> = p.stages.iter().map(|a| a.name.name.as_str()).collect();

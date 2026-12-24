@@ -1,0 +1,154 @@
+
+-- Separate imports preserve both RTL transition relations. The two
+-- post-reset traces share one edge index, with connections defined below.
+namespace Memory
+set_option maxHeartbeats 90000000
+set_option maxRecDepth 65536
+#yosys_import "ram.smt2"
+
+abbrev Addr := BitVec @RA@
+abbrev Data := BitVec @RW@
+def word (s : State) (a : Addr) : Data := @LOOKUP@
+def readEn (s : State) := @READ@
+def writeEn (s : State) := @WRITE@
+def readAddr (s : State) : Addr := n_@RD@_addr s
+def writeAddr (s : State) : Addr := n_@WR@_addr s
+def writeData (s : State) : Data := @DIN@ s
+def reply (s : State) : Data := @DOUT@ s
+def store (s : State) (a : Addr) (old : Data) :=
+  bif writeEn s && writeAddr s == a then writeData s else old
+
+open Lean Elab Tactic in
+elab "unfold_ram" : tactic => do
+  let env ← getEnv
+  let names : List Ident := env.constants.map₂.toList.filterMap fun (n, info) =>
+    if n.getPrefix == `Memory && !n.getString!.startsWith "_" && info.isDefinition
+      then some (mkIdent n) else none
+  let ids := names.toArray
+  evalTactic (← `(tactic| simp only [$[$ids:ident],*, YosysLean.equalBits, YosysLean.equalBool] at *))
+
+-- The address is arbitrary. Check writes and preservation of all other
+-- words as well as the synchronous read and the disabled output hold.
+theorem ram_step (s t : State) (a : Addr) (step : s_t s t) :
+    reply t = (bif readEn s then word s (readAddr s) else reply s) ∧
+    word t a = store s a (word s a) := by
+  cases s
+  cases t
+  unfold_ram
+  bv_decide (config := {timeout := 90})
+
+-- Start with arbitrary physical contents. Each update uses only the
+-- external write pins, never the RAM's later contents or read response.
+def image (m : Nat → State) (a : Addr) : Nat → Data
+  | 0 => word (m 0) a
+  | k+1 => store (m k) a (image m a k)
+
+theorem contents {m : Nat → State} (step : ∀ k, s_t (m k) (m (k+1)))
+    (a : Addr) (k : Nat) : word (m k) a = image m a k := by
+  induction k with
+  | zero => rfl
+  | succ k ih => rw [(ram_step _ _ a (step k)).2,ih,image]
+end Memory
+
+namespace Pipe
+open Memory YosysLean.Pipeline
+variable {x : Nat → Pipe.State} {m : Nat → Memory.State}
+
+-- Synchronous read at internal dispatch. No new read while waiting.
+-- The environment may postpone consumption but cannot complete a
+-- synchronous read on its dispatch edge.
+structure RamRun (x : Nat → Pipe.State) (m : Nat → Memory.State) : Prop where
+  pipe : Run x
+  step : ∀ k, Memory.s_t (m k) (m (k+1))
+  enable : ∀ k, readEn (m k) = (issue (cycle x k)).valid
+  address : ∀ k, (issue (cycle x k)).valid = true →
+    (readAddr (m k)).setWidth @AW@ = (issue (cycle x k)).data
+  data : ∀ k, (sample (cycle x k)).data = (reply (m k)).setWidth @DW@
+  latency : ∀ k, (issue (cycle x k)).valid = true → ready (cycle x k) = false
+  collision : ∀ k, readEn (m k) = true → writeEn (m k) = true →
+    readAddr (m k) ≠ writeAddr (m k)
+
+def expectedRead (m : Nat → Memory.State) (j : Nat) (a : BitVec @AW@) : BitVec @DW@ :=
+  (image m (a.setWidth @RA@) j).setWidth @DW@
+
+theorem ram_sample (r : RamRun x m) {j k : Nat} (le : j ≤ k)
+    (dispatch : (issue (cycle x j)).valid = true)
+    (held : ∀ t, j < t → t ≤ k → busy (cycle x t) = true)
+    (valid : (sample (cycle x k)).valid = true) :
+    (sample (cycle x k)).data = expectedRead m j (issue (cycle x j)).data := by
+  have lt : j < k := by
+    by_cases eq : j = k
+    · subst k
+      simp [sample,r.latency j dispatch] at valid
+    · omega
+  have stable (t : Nat) (lo : j < t) (hi : t ≤ k) :
+      reply (m t) = word (m j) (readAddr (m j)) := by
+    induction lo with
+    | refl =>
+      rw [(ram_step _ _ (readAddr (m j)) (r.step j)).1,r.enable,dispatch]
+      rfl
+    | @step t h ih =>
+      have off : readEn (m t) = false := by
+        simp [r.enable,issue,send,held t h (by omega)]
+      rw [(ram_step _ _ (readAddr (m j)) (r.step t)).1,off]
+      exact ih (by omega)
+  rw [r.data,stable k lt (Nat.le_refl _),contents r.step,← r.address j dispatch]
+  simp [expectedRead]
+
+-- Discharge the pipeline's environment obligation using the RAM proof.
+-- Any stable specification satisfied by the dispatch snapshots lifts
+-- to the actual input and output pins.
+theorem ram_response_contract (r : RamRun x m)
+    (spec : BitVec @AW@ → BitVec @DW@ → Prop)
+    (holds : ∀ j a, spec a (expectedRead m j a))
+    {i n : Nat} (d : Delivered x i n) :
+    spec (incoming (cycle x i)).data (last (cycle x n)).data := by
+  apply response_contract r.pipe spec _ d
+  intro j k le dispatch held valid
+  rw [ram_sample r le dispatch held valid]
+  exact holds _ _
+
+-- No additional response-value hypothesis is needed for a read-only run.
+theorem read_only (r : RamRun x m) (ro : ∀ k, writeEn (m k) = false)
+    {i n : Nat} (d : Delivered x i n) :
+    (last (cycle x n)).data = expectedRead m 0 (incoming (cycle x i)).data := by
+  apply ram_response_contract r (fun a data => data = expectedRead m 0 a) _ d
+  intro j a
+  have same (addr : Addr) : image m addr j = image m addr 0 := by
+    induction j with
+    | zero => rfl
+    | succ j ih =>
+      change store (m j) addr (image m addr j) = _
+      simp [store,ro,ih]
+  unfold expectedRead
+  rw [same]
+
+theorem memory_read (r : RamRun x m) {i n : Nat} (d : Delivered x i n) :
+    ∃ j, Dispatched x i j ∧
+      (last (cycle x n)).data = expectedRead m j (incoming (cycle x i)).data := by
+  obtain ⟨_,j,k,_,le,_,dispatch,addr,held,s,data⟩ := payload_provenance r.pipe d
+  exact ⟨j,dispatch,by rw [data,ram_sample r le dispatch.1 held s.1,addr]⟩
+
+theorem memory_exactly_once (r : RamRun x m) (fair : FairRun x) (i : Nat)
+    (accepted : (incoming (cycle x i)).valid = true) :
+    ∃ j k, i < j ∧ j < k ∧ Dispatched x i j ∧ Sampled x i k ∧ Delivered x i (k+2) ∧
+      (last (cycle x (k+2))).data = expectedRead m j (incoming (cycle x i)).data ∧
+      (∀ t, Dispatched x i t → t = j) ∧ (∀ t, Sampled x i t → t = k) ∧
+      (∀ t, Delivered x i t → t = k+2) := by
+  obtain ⟨j,k,lt,le,d,s,out,_,_,dj,sk,ret⟩ := end_to_end r.pipe fair i accepted
+  obtain ⟨t,dt,correct⟩ := memory_read r out
+  rw [dj t dt] at correct
+  have later : j < k := by
+    by_cases eq : j = k
+    · subst k
+      have v := s.1
+      simp [sample,r.latency j d.1] at v
+    · omega
+  exact ⟨j,k,lt,later,d,s,out,correct,dj,sk,ret⟩
+
+#print axioms Memory.ram_step
+#print axioms ram_response_contract
+#print axioms read_only
+#print axioms memory_read
+#print axioms memory_exactly_once
+end Pipe

@@ -1,6 +1,7 @@
 //! Specialize FIFO, pipeline and arbiter proofs against this compiler's fresh RTL.
 mod arbiter;
 mod pipeline;
+mod ram;
 
 use super::{run_check_multi, Codegen, MultiSource};
 use arch::ast::{
@@ -15,12 +16,15 @@ use std::{
 
 #[derive(clap::Args)]
 pub struct Args {
-    /// ARCH sources containing the FIFO, pipeline or arbiter and its dependencies.
+    /// ARCH sources containing the target and its dependencies, including any selected RAM.
     #[arg(required = true)]
     files: Vec<PathBuf>,
     /// Select a FIFO, pipeline or arbiter, including a generated lock arbiter, by name.
     #[arg(long)]
     top: Option<String>,
+    /// Connect a named latency-1 ARCH RAM from the input sources to a wait pipeline.
+    #[arg(long)]
+    ram: Option<String>,
     /// Specialize FIFO DATA_WIDTH, e.g. 33 for the DMA read path including RLAST.
     #[arg(long)]
     width: Option<u32>,
@@ -206,6 +210,20 @@ pub fn run(args: Args) -> Result<()> {
     if !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
         bail!("unsupported construct identifier");
     }
+    let memory = if let Some(selected) = &args.ram {
+        let Item::Pipeline(p) = item else {
+            bail!("--ram requires a request/wait/writeback pipeline")
+        };
+        let Some((declaration, r)) = ast.items.iter().find_map(|i| match i {
+            Item::Ram(r) if r.name.name == *selected => Some((i, r)),
+            _ => None,
+        }) else {
+            bail!("no matching RAM {selected} in input")
+        };
+        Some((declaration, ram::prepare(r, p)?))
+    } else {
+        None
+    };
     let mut codegen = Codegen::new(&symbols, &ast, overloads).with_suppress_auto_sva(true);
     let (stem, proof_name, sv, lean, dual, summary) = match item {
         Item::Fifo(f) => {
@@ -233,7 +251,7 @@ pub fn run(args: Args) -> Result<()> {
             if args.width.is_some() {
                 bail!("--width applies only to FIFOs")
             }
-            let (lean, contract) = pipeline::prepare(p)?;
+            let (lean, contract) = pipeline::prepare(p, memory.as_ref().map(|(_, m)| m))?;
             let items: Vec<_> = ast
                 .items
                 .iter()
@@ -322,6 +340,29 @@ write_smt2 -wires {stem}.smt2
     fs::write(dir.join(&ys), script).into_diagnostic()?;
     fs::write(&proof, lean).into_diagnostic()?;
     execute(&dir, "yosys", &["-qs", &ys])?;
+    if let Some((declaration, ram)) = memory {
+        fs::write(
+            dir.join("ram.sv"),
+            codegen.generate_items(std::slice::from_ref(declaration)),
+        )
+        .into_diagnostic()?;
+        fs::write(
+            dir.join("ram.ys"),
+            format!(
+                "read_verilog -sv ram.sv
+prep -flatten -top {}
+check -assert
+memory_map
+opt
+dffunmap
+write_smt2 -wires ram.smt2
+",
+                ram.name
+            ),
+        )
+        .into_diagnostic()?;
+        execute(&dir, "yosys", &["-qs", "ram.ys"])?;
+    }
     let mut build = vec!["build", "YosysLean"];
     if stem == "fifo" {
         build.push("YosysLean.Fifo");

@@ -18,6 +18,28 @@ fn report(out: Output) -> String {
 fn rejects_unsupported_targets_before_starting_tools() {
     for (args, reason) in [
         (
+            vec!["tests/pipeline_wait_stage.arch", "--ram", "Missing"],
+            "no matching RAM",
+        ),
+        (
+            vec![
+                "tests/pipeline_wait_worker.arch",
+                "examples/simple_dual_ram.arch",
+                "--ram",
+                "DualMem",
+            ],
+            "request/wait/writeback",
+        ),
+        (
+            vec![
+                "tests/pipeline_wait_stage.arch",
+                "tests/l1d/RamTagArray.arch",
+                "--ram",
+                "RamTagArray",
+            ],
+            "54 response bits",
+        ),
+        (
             vec!["tests/pipeline_init_reset.arch"],
             "one pipeline clock and reset",
         ),
@@ -92,6 +114,16 @@ fn reject_mutation(dir: &std::path::Path, original: &str, replacement: &str) {
     } else {
         ("fifo", "Fifo.lean")
     };
+    reject_rtl_mutation(dir, stem, proof, original, replacement);
+}
+
+fn reject_rtl_mutation(
+    dir: &std::path::Path,
+    stem: &str,
+    proof: &str,
+    original: &str,
+    replacement: &str,
+) {
     let file = dir.join(format!("{stem}.sv"));
     let rtl = std::fs::read_to_string(&file).unwrap();
     let mutant = rtl.replace(original, replacement);
@@ -730,4 +762,89 @@ fn pipeline_wait_control_and_mutations() {
             && !log.contains("sorryAx"),
         "{log}"
     );
+}
+
+#[test]
+#[ignore = "requires Yosys and the Lean toolchain pinned in proofs/lean_yosys"]
+fn pipeline_ram_read_and_mutations() {
+    let tmp = tempfile::tempdir().unwrap();
+    for (pipe, source, ram) in [
+        (
+            "tests/pipeline_multi_wait.arch",
+            "tests/buf_mgr_sm/data_mem_sm.arch",
+            "DataMemSm",
+        ),
+        (
+            "tests/pipeline_wait_stage.arch",
+            "examples/single_port_ram.arch",
+            "SimpleMem",
+        ),
+        (
+            "tests/pipeline_log_wait.arch",
+            "examples/simple_dual_ram.arch",
+            "DualMem",
+        ),
+        (
+            "tests/pipeline_wait_stage.arch",
+            "tests/l1d/RamLruState.arch",
+            "RamLruState",
+        ),
+    ] {
+        let dir = tmp.path().join(ram);
+        let out = arch()
+            .args([pipe, source, "--ram", ram, "--out-dir"])
+            .arg(&dir)
+            .output()
+            .unwrap();
+        let ok = out.status.success();
+        let log = report(out);
+        assert!(
+            ok && log.contains(&format!("verified {ram} RAM reads"))
+                && [
+                    "Memory.ram_step",
+                    "Pipe.ram_response_contract",
+                    "Pipe.read_only",
+                    "Pipe.memory_read",
+                    "Pipe.memory_exactly_once"
+                ]
+                .iter()
+                .all(|name| log.contains(name))
+                && !log.contains("sorryAx"),
+            "{log}"
+        );
+        assert!(dir.join("ram.smt2").is_file());
+    }
+    let dir = tmp.path().join("DataMemSm");
+    // Replay the coupling on real RTL with a write during the wait.
+    if Command::new("iverilog").arg("-V").output().is_ok() {
+        std::fs::write(dir.join("read.sv"), include_str!("pipeline_ram_read.sv")).unwrap();
+        let out = Command::new("iverilog")
+            .current_dir(&dir)
+            .args([
+                "-g2012",
+                "-s",
+                "ReadThrough",
+                "-o",
+                "read.vvp",
+                "pipeline.sv",
+                "ram.sv",
+                "read.sv",
+            ])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", report(out));
+        let out = Command::new("vvp")
+            .current_dir(&dir)
+            .arg("read.vvp")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", report(out));
+    }
+    for (good, bad) in [
+        ("<= mem[rd_port_addr];", "<= mem[~rd_port_addr];"),
+        ("<= wr_port_data;", "<= ~wr_port_data;"),
+        ("if (rd_port_en)", "if (rd_port_en || wr_port_en)"),
+    ] {
+        reject_rtl_mutation(&dir, "ram", "Pipeline.lean", good, bad);
+    }
 }
