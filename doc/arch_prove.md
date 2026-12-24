@@ -31,7 +31,10 @@ verilator --cc --exe --build --top-module BufMgr --Mdir /tmp/bufmgr-vl tests/buf
 This profile verifies the default [BufMgr](../tests/buf_mgr/buf_mgr.arch)
 with 256 queues sharing 16,384 slots. The CLI flattens the parent, setup
 counter, three queue metadata files, 128-bit data RAM, 14-bit link RAM and
-both 8,192-entry free-list banks. The four SRAMs have two-cycle read latency.
+both 8,192-entry free-list banks. The link RAM must have a **one-cycle**
+synchronous read. The payload RAM and both free-list banks retain their
+two-cycle reads. Using a physical RAM with an extra output register on the
+link path would violate this timing contract.
 The profile relies on these instance names, dimensions and internal signals.
 It emits `buf.sv`, `buf.ys`, `buf.smt2` and `BufMgr.lean`.
 
@@ -46,22 +49,47 @@ It emits `buf.sv`, `buf.ys`, `buf.smt2` and `BufMgr.lean`.
   rejected requests. Enqueue and dequeue can transfer together. An empty
   queue cannot pop a word arriving on that edge. A full pool cannot reuse
   a slot on the edge that releases it.
-- After a pop from a queue with at least two words, that queue stalls for one
-  cycle while its link is read. Another queue can use the port. Every accepted
-  pop at cycle `j` produces a valid response at `j+2`. There is no response
-  backpressure. The consumer must sample every valid response.
+- Every nonempty queue is ready to pop, including the queue selected on
+  the preceding edge. The registered successor bypasses the head file
+  while the file is updated. If a push replaces the last word on a pop,
+  the allocated slot becomes the new head. Each accepted pop at cycle
+  `j` produces a valid response at `j+2`. The consumer must sample every
+  valid response because the interface has no response backpressure.
 - **Fairness** applies only to eventual delivery. For each nonempty cycle
   of queue `q`, the environment must present a valid dequeue request for
-  `q` then or later. No time bound or knowledge of the internal stall is
-  required. A blocked request witnesses a successful pop one cycle earlier.
-  A queue that the environment ignores forever can retain its words forever.
+  `q` then or later. A queue that the environment ignores forever can
+  retain its words forever.
+
+### Sustained same-queue throughput
+
+[`Pool.sustained`](../proofs/lean_yosys/Prove/BufMgrRate.lean.in) proves one
+accepted enqueue and one accepted dequeue per cycle for a burst of any
+length, with a valid response every cycle starting two cycles later.
+The theorem assumes the reset sequence above and three conditions.
+
+1. Start at least three cycles after `init_done` first asserts.
+2. At the start, the selected queue contains at least one word and at
+   least four slots are free across the shared pool.
+3. On every burst cycle, assert both valid signals and select that same
+   queue on both ports. Payloads may vary or repeat.
+
+Lean derives both ready signals and proves the initial queue occupancy
+and free count are preserved. No restrictions apply to prior traffic.
+The allocator invariant counts buffered slots plus the two reads in
+flight. Once primed, this count is at least `min(3, max(free_count - 1, 0))`.
+One newly recycled slot may still be waiting for its write to commit.
+With four free slots, at least three are buffered or in flight, so at
+least one is immediately available. Below this headroom, enqueue can
+pause while the free list refills. The dequeue and safety guarantees
+still hold. This result concerns transfers per clock, independent of
+the maximum clock frequency achievable by a particular SRAM.
 
 ### Proof coverage
 
 [BufMgr.lean.in](../proofs/lean_yosys/Prove/BufMgr.lean.in) imports all seven
 memories as SMT arrays. Lean represents each as a total function and checks
 updates at symbolic addresses. The proof tracks the logical head through
-both link read registers and checks the four prefetched slots and in-flight
+the registered successor bypass and checks the four prefetched slots and in-flight
 bank reads against the free ring. `Pool.allocator_ready` proves that with
 a free slot and no reset, enqueue is ready now or within three more edges.
 
@@ -76,12 +104,15 @@ origin, and under fairness every accepted ordinal produces exactly one
 matching response. These claims concern accepted requests only.
 
 The mutation regression requires proof failure for incorrect bank selection,
-a flipped payload MSB, a corrupted successor pointer, a missing dequeue stall
+a flipped payload MSB, a corrupted successor pointer, a reintroduced
+same-queue stall, a disabled successor bypass, reduced prefetch depth
 and an incorrect count increment. Because `bv_decide` treats symbolic memory
 reads as opaque, a failed proof can report a potentially spurious counterexample.
 The regression tests rejection and does not claim a reachable trace for every
 mutation. The native and Verilator testbenches independently check all four
-payload limbs against the same per-queue reference model.
+payload limbs against the same per-queue reference model. Each simulator
+runs 32,768 consecutive paired transfers at each of depths 1, 2 and 16,380
+before full-pool and randomized traffic.
 
 ## BufMgrSm shared queues
 

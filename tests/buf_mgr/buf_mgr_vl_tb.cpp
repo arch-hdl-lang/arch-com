@@ -191,10 +191,12 @@ int main(int argc, char** argv) {
     // Stress all queues, including repeated payloads and same-queue retries.
     reset();
     wait_init();
-    CHECK(scoreboard(*dut, dut->enqueue_data, dut->dequeue_data), "full pool and randomized 128-bit traffic");
+    CHECK(scoreboard(*dut, dut->enqueue_data, dut->dequeue_data), "same-queue line rate, full pool and randomized 128-bit traffic");
 
     printf("\nBufMgr Verilator: %d/%d tests passed\n", pass_count, pass_count + fail_count);
 
     dut->final();
+    // Destroy the model while the Verilator runtime is still alive.
+    dut.reset();
     return fail_count != 0 ? 1 : 0;
 }

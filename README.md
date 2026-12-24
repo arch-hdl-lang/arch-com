@@ -107,7 +107,7 @@ Five paths:
 
 ```sh
 arch prove tests/pipeline_wait_control.arch        # waits, stalls and flushes
-arch prove tests/buf_mgr/*.arch --top BufMgr --ram DataMem  # 256 queues sharing 16,384 slots
+arch prove tests/buf_mgr/*.arch --top BufMgr --ram DataMem  # 256 queues, including sustained same-queue transfers
 arch prove tests/buf_mgr_sm/*.arch --top BufMgrSm --ram DataMemSm  # four queues sharing 16 slots
 arch prove tests/pipeline_buffered_read.arch tests/pipeline_multi_wait.arch tests/buf_mgr_sm/data_mem_sm.arch --top BufferedRead --ram DataMemSm
 arch prove tests/pipeline_multi_wait.arch tests/buf_mgr_sm/data_mem_sm.arch --ram DataMemSm

@@ -1,6 +1,6 @@
 // BufMgr testbench — 16K x 128b, 256 queues, banked free list
 //
-// All RAMs are sync_out (2-cycle read latency).
+// Successors return in one cycle and data in two.
 // Free list uses 2-bank interleaving with prefetch buffer.
 
 #include "VBufMgr.h"
@@ -207,7 +207,7 @@ int main() {
     // Stress all queues, including repeated payloads and same-queue retries.
     reset();
     wait_init();
-    CHECK(scoreboard(dut, dut.enqueue_data._data, dut.dequeue_data._data), "full pool and randomized 128-bit traffic");
+    CHECK(scoreboard(dut, dut.enqueue_data._data, dut.dequeue_data._data), "same-queue line rate, full pool and randomized 128-bit traffic");
 
     printf("\nBufMgr: %d/%d tests passed\n", pass_count, pass_count + fail_count);
     return fail_count != 0 ? 1 : 0;

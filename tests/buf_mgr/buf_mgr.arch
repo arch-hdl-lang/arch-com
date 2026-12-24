@@ -1,5 +1,5 @@
 //! 256 dynamically sharing queues, 16K x 128-bit pool, two interleaved free-list banks.
-//! The SRAMs have two-cycle registered outputs. The allocator prefetches four slots.
+//! Data and free-list reads take two cycles. The successor RAM returns in one cycle.
 
 /// Asynchronous metadata reads and synchronous updates.
 regfile QueueCounts
@@ -110,32 +110,30 @@ module BufMgr
   reg dq1_valid: Bool;
   reg dq2_valid: Bool;
   reg dq1_qn: UInt<8>;
-  reg dq2_qn: UInt<8>;
   reg dq1_follow: Bool;
-  reg dq2_follow: Bool;
 
   wire eq_count: UInt<15>;
   wire dq_count: UInt<15>;
   wire saved_head: UInt<14>;
   wire tail: UInt<14>;
   let same_queue: Bool = enqueue_queue_number == dequeue_queue_number;
-  let blocked: Bool = dq1_follow and (dq1_qn == dequeue_queue_number);
-  let can_pop: Bool = setup_done and (dq_count != 0) and (not blocked);
+  let can_pop: Bool = setup_done and (dq_count != 0);
   let can_push: Bool = setup_done and (fl_buf_count != 0);
   let pop: Bool = can_pop and dequeue_valid;
   let push: Bool = can_push and enqueue_valid;
   let first: Bool = (eq_count == 0) or (same_queue and pop and (eq_count == 1));
-  let head: UInt<14> = dq2_follow and (dq2_qn == dequeue_queue_number)
+  let head: UInt<14> = dq1_follow and (dq1_qn == dequeue_queue_number)
     ? next_ptr_rd_data : saved_head;
 
-  // Write the next head only after the two-cycle link read. A request
-  // to another queue can use the read port during the intervening edge.
+  // Forward the registered successor on a consecutive pop while committing
+  // it to the head file. A simultaneous last-pop and push installs fl_buf0
+  // through write[1] instead of following an invalid link.
   inst heads: QueueHeads
     clk <- clk;
     read.addr <- dequeue_queue_number;
     read.data -> saved_head;
-    write[0].en <- dq2_follow;
-    write[0].addr <- dq2_qn;
+    write[0].en <- dq1_follow;
+    write[0].addr <- dq1_qn;
     write[0].data <- next_ptr_rd_data;
     write[1].en <- push and first;
     write[1].addr <- enqueue_queue_number;
@@ -249,9 +247,7 @@ module BufMgr
     dq1_valid <= pop;
     dq2_valid <= dq1_valid;
     dq1_qn <= dequeue_queue_number;
-    dq2_qn <= dq1_qn;
     dq1_follow <= pop and (dq_count > 1);
-    dq2_follow <= dq1_follow;
   end seq
 
   comb

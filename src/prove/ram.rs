@@ -241,6 +241,11 @@ pub(super) fn buffer_manager(
     let mut proof = [
         rtl,
         include_str!("../../proofs/lean_yosys/Prove/PoolHistory.lean.in"),
+        if banked {
+            include_str!("../../proofs/lean_yosys/Prove/BufMgrRate.lean.in")
+        } else {
+            ""
+        },
     ]
     .concat()
     .replace(
@@ -270,8 +275,8 @@ pub(super) fn buffer_manager(
             ("nptr", "NextPtrMemSm"),
         ]
     };
-    let latency = if banked { 2 } else { 1 };
     for &(inst, name) in instances {
+        let latency = if banked && inst != "nptr" { 2 } else { 1 };
         let words = if name == "FreeListBank" {
             depth / 2
         } else {
@@ -313,11 +318,11 @@ pub(super) fn buffer_manager(
                 })
         });
         if !wired || !supported {
-            if banked {
-                bail!("{manager} requires {inst}: {name} on clk with default dimensions and latency-2 SRAMs")
+            if matches!(inst, "heads" | "tails" | "counts" | "setup_ctr") {
+                bail!("{manager} requires {inst}: {name} on clk with default dimensions")
             }
             bail!(
-                "{manager} requires {inst} on clk using latency-1 simple_dual {name} with depth 16"
+                "{manager} requires {inst} on clk using latency-{latency} simple_dual {name} with depth {words}"
             )
         }
         if !banked {
