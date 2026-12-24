@@ -1,0 +1,76 @@
+//! Cancel ID 1 modulo 4 at ingress, independently of the wait schedule.
+/// Track the resident control bits needed for upstream backpressure.
+/// WaitControl does not export its internal stall signal.
+module WaitController
+  port clk: in Clock<SysDomain>;
+  port rst: in Reset<Sync>;
+  port data_in: in UInt<16>;
+  port in_valid: in Bool;
+  port in_ready: out Bool;
+  port hold_input: in Bool;
+  port permit: in Bool;
+  port ack: in Bool;
+  port pause: in Bool;
+  port out_ready: in Bool;
+  port data_out: out UInt<16>;
+  port out_valid: out Bool;
+
+  reg phase: UInt<2> reset rst => 0;
+  reg shadow_capture_valid_r: Bool reset rst => false;
+  reg shadow_buffer_valid_r: Bool reset rst => false;
+  reg shadow_buffer_fsm_state: Bool reset rst => false;
+  reg shadow_commit_fsm_state: Bool reset rst => false;
+  wire result_valid: Bool;
+  let advance: Bool = out_ready and not shadow_commit_fsm_state and
+                      not pause and not shadow_buffer_fsm_state;
+  let ready_now: Bool = advance and not hold_input;
+  let accept: Bool = in_valid and ready_now;
+  let discard: Bool = accept and (phase == 1);
+  let launch: Bool = ready_now and shadow_capture_valid_r;
+
+  seq on clk rising
+    if accept
+      phase <= phase +% 1;
+    end if
+    if ready_now
+      shadow_capture_valid_r <= in_valid and not discard;
+    end if
+    if shadow_buffer_fsm_state
+      if permit
+        shadow_buffer_fsm_state <= false;
+        shadow_buffer_valid_r <= true;
+      end if
+    elsif advance
+      shadow_buffer_fsm_state <= launch and not permit;
+      shadow_buffer_valid_r <= launch and permit;
+    end if
+    if shadow_commit_fsm_state
+      if ack
+        shadow_commit_fsm_state <= false;
+      end if
+    elsif advance
+      shadow_commit_fsm_state <= shadow_buffer_valid_r and not ack;
+    end if
+  end seq
+  comb
+    in_ready = ready_now;
+    out_valid = result_valid and not shadow_commit_fsm_state;
+  end comb
+
+  inst worker: WaitControl
+    clk <- clk;
+    rst <- rst;
+    data_in <- data_in;
+    in_valid <- in_valid;
+    hold_input <- hold_input;
+    permit <- permit;
+    ack <- ack;
+    pause <- pause;
+    out_ready <- out_ready;
+    kill_a <- discard;
+    kill_b <- false;
+    kill_c <- false;
+    data_out -> data_out;
+    out_valid -> result_valid;
+  end inst worker
+end module WaitController

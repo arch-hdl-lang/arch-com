@@ -462,3 +462,446 @@ fn transaction_shared_flush_infers_sparse_controls_and_renamed_ports() {
         "{report}"
     );
 }
+
+const GOLD_TOP: &str = "tests/prove_equiv/StalledController.arch";
+const GATE_TOP: &str = "tests/prove_equiv/WaitController.arch";
+
+const PERIODIC: &str = "tests/prove_equiv/PeriodicPolicy.arch";
+
+fn controlled(gate: &Path) -> Command {
+    let mut cmd = transactions(STALLED, CONTROL.as_ref());
+    cmd.args(["--gold-top", GOLD_TOP, "--gate-top"])
+        .arg(gate)
+        .args(["--policy", PERIODIC]);
+    cmd
+}
+
+#[test]
+fn transaction_controller_requires_an_independent_spec_and_both_tops() {
+    let out = transactions(STALLED, CONTROL.as_ref())
+        .args(["--gold-top", GOLD_TOP])
+        .output()
+        .unwrap();
+    assert!(
+        !out.status.success() && log(&out).contains("--gate-top"),
+        "{}",
+        log(&out)
+    );
+}
+
+#[test]
+#[ignore = "requires Yosys and the pinned Lean toolchain"]
+fn transaction_controller_proof_and_mutations() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("proof");
+    let out = controlled(GATE_TOP.as_ref())
+        .arg("--out-dir")
+        .arg(&dir)
+        .output()
+        .unwrap();
+    let report = log(&out);
+    assert!(
+        out.status.success()
+            && report.contains("PROVED both controllers refine ARCH policy")
+            && !report.contains("sorryAx"),
+        "{report}"
+    );
+    for theorem in [
+        "GoldTop.implementsPolicy",
+        "GateTop.implementsPolicy",
+        "Controlled.prefix_equivalence",
+        "Controlled.outcome",
+        "Controlled.equivalence",
+    ] {
+        assert!(report.contains(theorem), "{report}");
+    }
+    for stem in ["gold", "gate", "gold_top", "gate_top"] {
+        assert!(dir.join(format!("{stem}.smt2")).is_file());
+    }
+    // Exercise the same emitted tops through multiple counter wraps.
+    if Command::new("iverilog").arg("-V").output().is_ok() {
+        fs::write(
+            dir.join("trace.sv"),
+            include_str!("prove_equiv/controller_trace.sv"),
+        )
+        .unwrap();
+        let out = Command::new("iverilog")
+            .current_dir(&dir)
+            .args([
+                "-g2012",
+                "-s",
+                "controller_trace",
+                "-o",
+                "trace.vvp",
+                "gold.sv",
+                "gate.sv",
+                "gold_top.sv",
+                "gate_top.sv",
+                "trace.sv",
+            ])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", log(&out));
+        let out = Command::new("vvp")
+            .current_dir(&dir)
+            .arg("trace.vvp")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", log(&out));
+    }
+    let source = fs::read_to_string(GATE_TOP).unwrap();
+    let gate = tmp.path().join("mutant.arch");
+    for (from, to) in [
+        (
+            "phase: UInt<2> reset rst => 0",
+            "phase: UInt<2> reset rst => 1",
+        ),
+        ("if accept", "if in_valid"),
+        ("(phase == 1)", "(phase == 2)"),
+        ("kill_b <- false;", "kill_b <- discard;"),
+        (
+            "shadow_buffer_fsm_state <= launch and not permit;",
+            "shadow_buffer_fsm_state <= launch and permit;",
+        ),
+        ("in_ready = ready_now;", "in_ready = not hold_input;"),
+        (
+            "out_valid = result_valid and not shadow_commit_fsm_state;",
+            "out_valid = result_valid and permit;",
+        ),
+    ] {
+        assert_eq!(source.matches(from).count(), 1);
+        fs::write(&gate, source.replace(from, to)).unwrap();
+        let out = controlled(&gate).output().unwrap();
+        let report = log(&out);
+        assert!(
+            !out.status.success()
+                && !report.contains("PROVED")
+                && report.contains("The prover found a counterexample"),
+            "{to}: {report}"
+        );
+    }
+}
+
+fn parents() -> Command {
+    let mut cmd = pipelines(STALLED, CONTROL.as_ref());
+    cmd.args(["--gold-top", GOLD_TOP, "--gate-top", GATE_TOP]);
+    cmd
+}
+
+#[test]
+fn transaction_controller_policy_arguments() {
+    let out = parents().arg("--policy").output().unwrap();
+    assert!(
+        !out.status.success() && log(&out).contains("--policy"),
+        "{}",
+        log(&out)
+    );
+    let out = parents()
+        .args(["--flush-pattern", "0100"])
+        .output()
+        .unwrap();
+    assert!(
+        !out.status.success() && log(&out).contains("unexpected argument '--flush-pattern'"),
+        "{}",
+        log(&out)
+    );
+    let out = pipelines(STALLED, CONTROL.as_ref())
+        .args(["--policy", PERIODIC])
+        .output()
+        .unwrap();
+    assert!(
+        !out.status.success() && log(&out).contains("followed by its controller"),
+        "{}",
+        log(&out)
+    );
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("width.arch");
+    fs::write(
+        &file,
+        fs::read_to_string(PERIODIC)
+            .unwrap()
+            .replace("UInt<16>", "UInt<8>"),
+    )
+    .unwrap();
+    let out = parents().arg("--policy").arg(file).output().unwrap();
+    assert!(
+        !out.status.success() && log(&out).contains("data_in: UInt<16>"),
+        "{}",
+        log(&out)
+    );
+}
+
+fn check_policy(out: Output) {
+    let report = log(&out);
+    assert!(
+        out.status.success() && !report.contains("sorryAx"),
+        "{report}"
+    );
+    for name in [
+        "Reference.faithful",
+        "GoldTop.cancellation",
+        "GateTop.cancellation",
+        "GoldTop.refinesRTL",
+        "GateTop.refinesRTL",
+        "GoldTop.refines'",
+        "GateTop.refines'",
+        "Controlled.equivalence",
+        "PROVED both controllers refine",
+    ] {
+        assert!(report.contains(name), "missing {name}: {report}");
+    }
+}
+
+fn rejects_policy(out: Output) {
+    let report = log(&out);
+    assert!(
+        !out.status.success()
+            && !report.contains("PROVED")
+            && report.contains("The prover found a counterexample"),
+        "{report}"
+    );
+}
+
+#[test]
+#[ignore = "requires Yosys and the pinned Lean toolchain"]
+fn transaction_controller_arch_reference() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("proof");
+    check_policy(
+        parents()
+            .args(["--policy", PERIODIC, "--out-dir"])
+            .arg(&dir)
+            .output()
+            .unwrap(),
+    );
+    // Disconnect the reference next state without changing the extracted
+    // functions or either top. Only an actual transition check can see this.
+    let model = dir.join("policy.smt2");
+    let smt = fs::read_to_string(&model).unwrap();
+    assert_eq!(smt.matches(" next_state))").count(), 1);
+    fs::write(&model, smt.replace(" next_state))", " state))")).unwrap();
+    rejects_policy(
+        Command::new("lake")
+            .current_dir("proofs/lean_yosys")
+            .args(["env", "lean", "-s131072"])
+            .arg(dir.join("Equiv.lean"))
+            .output()
+            .unwrap(),
+    );
+
+    // Both sides still agree. The independent specification changed.
+    let file = tmp.path().join("changed.arch");
+    fs::write(
+        &file,
+        fs::read_to_string(PERIODIC)
+            .unwrap()
+            .replace("phase == 1", "phase == 2"),
+    )
+    .unwrap();
+    rejects_policy(parents().arg("--policy").arg(file).output().unwrap());
+}
+
+#[test]
+#[ignore = "requires Yosys and the pinned Lean toolchain"]
+fn transaction_controller_payload_history() {
+    let tmp = tempfile::tempdir().unwrap();
+    let gold = tmp.path().join("gold.arch");
+    let gate = tmp.path().join("gate.arch");
+    // Reuse both pipeline instances and all the real stall/wait logic.
+    let duplicate = |pipeline: &str, parent: &str| {
+        let top = fs::read_to_string(parent).unwrap();
+        let body = top[top.find("module ").unwrap()..]
+            .replace(
+                "reg phase: UInt<2> reset rst => 0;",
+                "reg seen: Bool reset rst => false;\n  reg previous: UInt<16> reset rst => 0;",
+            )
+            .replace(
+                "phase <= phase +% 1;",
+                "seen <= true;\n      previous <= data_in;",
+            )
+            .replace("(phase == 1)", "seen and (previous == data_in)");
+        format!("{}\n{body}", fs::read_to_string(pipeline).unwrap())
+    };
+    fs::write(&gold, duplicate(STALLED, GOLD_TOP)).unwrap();
+    let encoded = duplicate(CONTROL, GATE_TOP)
+        .replace(
+            "reg previous: UInt<16> reset rst => 0;",
+            "reg stored: UInt<16> reset rst => 0xFFFF;\n  let policy_previous: UInt<16> = ~stored;",
+        )
+        .replace("previous == data_in", "stored == (~data_in)")
+        .replace("previous <= data_in;", "stored <= ~data_in;");
+    let run = || {
+        pipelines(gold.to_str().unwrap(), &gate)
+            .args(["--policy", "tests/prove_equiv/DuplicatePolicy.arch"])
+            .output()
+            .unwrap()
+    };
+    fs::write(&gate, &encoded).unwrap();
+    check_policy(run());
+    // Combined pipeline + parent files select automatic extraction without flags.
+    check_policy(pipelines(gold.to_str().unwrap(), &gate).output().unwrap());
+    for (from, to) in [
+        ("stored <= ~data_in;", "stored <= data_in;"),
+        ("= ~stored;", "= stored;"),
+        ("stored == (~data_in)", "stored == data_in"),
+    ] {
+        assert_eq!(encoded.matches(from).count(), 1);
+        fs::write(&gate, encoded.replace(from, to)).unwrap();
+        rejects_policy(run());
+    }
+}
+
+#[test]
+#[ignore = "requires Yosys and the pinned Lean toolchain"]
+fn transaction_controller_stateless_filter() {
+    let tmp = tempfile::tempdir().unwrap();
+    let write = |file: &str, source: String| {
+        let path = tmp.path().join(file);
+        fs::write(&path, source.replace("phase == 1", "data_in == 0")).unwrap();
+        path
+    };
+    // Unrelated counter state in the parents is invisible to the policy.
+    let gold = write("gold.arch", fs::read_to_string(GOLD_TOP).unwrap());
+    let gate = write("gate.arch", fs::read_to_string(GATE_TOP).unwrap());
+    check_policy(
+        pipelines(STALLED, CONTROL.as_ref())
+            .arg("--gold-top")
+            .arg(&gold)
+            .arg("--gate-top")
+            .arg(&gate)
+            .output()
+            .unwrap(),
+    );
+    let src = fs::read_to_string(PERIODIC).unwrap();
+    let policy = write(
+        "filter.arch",
+        format!(
+            "{}{}",
+            &src[..src.find("  reg phase").unwrap()],
+            &src[src.find("  comb").unwrap()..]
+        ),
+    );
+    check_policy(
+        pipelines(STALLED, CONTROL.as_ref())
+            .arg("--gold-top")
+            .arg(gold)
+            .arg("--gate-top")
+            .arg(gate)
+            .arg("--policy")
+            .arg(policy)
+            .output()
+            .unwrap(),
+    );
+}
+
+// Check an independent specification against exactly the model used for equivalence.
+fn check_periodic_intent(dir: &Path) -> Output {
+    let proof = fs::read_to_string(dir.join("Equiv.lean")).unwrap();
+    let file = dir.join("Periodic.lean");
+    fs::write(
+        &file,
+        proof + include_str!("prove_equiv/PeriodicCorrect.lean"),
+    )
+    .unwrap();
+    Command::new("lake")
+        .current_dir("proofs/lean_yosys")
+        .args(["env", "lean", "-s131072"])
+        .arg(file)
+        .output()
+        .unwrap()
+}
+
+#[test]
+#[ignore = "requires Yosys and the pinned Lean toolchain"]
+fn transaction_controller_extract_and_check_intent() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("proof");
+    let out = parents().arg("--out-dir").arg(&dir).output().unwrap();
+    assert!(log(&out).contains("extracted gold policy"), "{}", log(&out));
+    check_policy(out);
+    let out = check_periodic_intent(&dir);
+    let report = log(&out);
+    assert!(
+        out.status.success()
+            && report.contains("Periodic.policy_correct")
+            && report.contains("Periodic.gold_correct")
+            && report.contains("Periodic.gate_correct")
+            && !report.contains("sorryAx"),
+        "{report}"
+    );
+
+    let gold = tmp.path().join("gold.arch");
+    let gate = tmp.path().join("gate.arch");
+    let source = fs::read_to_string(GOLD_TOP)
+        .unwrap()
+        .replace("discard", "cancel_word")
+        .replace("accept", "admit")
+        .replace("ready_now", "can_take");
+    let run = |dir: &Path| {
+        pipelines(STALLED, CONTROL.as_ref())
+            .arg("--gold-top")
+            .arg(&gold)
+            .arg("--gate-top")
+            .arg(&gate)
+            .arg("--out-dir")
+            .arg(dir)
+            .output()
+            .unwrap()
+    };
+    fs::write(&gold, source.replace("phase == 1", "phase == 2")).unwrap();
+    fs::write(&gate, fs::read_to_string(GATE_TOP).unwrap()).unwrap();
+    rejects_policy(run(&tmp.path().join("one_wrong")));
+
+    // Both implementations agree on the wrong offset. Equivalence must pass
+    // while the independent theorem must produce a real counterexample.
+    fs::write(
+        &gate,
+        fs::read_to_string(GATE_TOP)
+            .unwrap()
+            .replace("phase == 1", "phase == 2"),
+    )
+    .unwrap();
+    let both = tmp.path().join("both_wrong");
+    check_policy(run(&both));
+    rejects_policy(check_periodic_intent(&both));
+
+    // This is identical on accepted words but asserts kill during bubbles.
+    // Only checking the specialized transfer logic would miss the defect.
+    fs::write(
+        &gold,
+        source.replace("admit and (phase == 1)", "(not admit) or (phase == 1)"),
+    )
+    .unwrap();
+    fs::write(&gate, fs::read_to_string(GATE_TOP).unwrap()).unwrap();
+    rejects_policy(run(&tmp.path().join("bubble")));
+
+    // Timing inputs may not become hidden arguments of an extracted policy.
+    fs::write(&gold, source.replace("if admit", "if in_valid")).unwrap();
+    let out = run(&tmp.path().join("stall"));
+    assert!(
+        !out.status.success()
+            && log(&out).contains("cannot extract a transaction policy")
+            && !log(&out).contains("PROVED"),
+        "{}",
+        log(&out)
+    );
+}
+
+#[test]
+#[ignore = "requires Yosys and the pinned Lean toolchain"]
+fn transaction_controller_extract_from_wait_top() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("proof");
+    let out = pipelines(CONTROL, STALLED.as_ref())
+        .args(["--gold-top", GATE_TOP, "--gate-top", GOLD_TOP, "--out-dir"])
+        .arg(&dir)
+        .output()
+        .unwrap();
+    check_policy(out);
+    let model = fs::read_to_string(dir.join("policy.smt2")).unwrap();
+    let regs: Vec<_> = model
+        .lines()
+        .filter_map(|s| s.strip_prefix("; yosys-smt2-register "))
+        .collect();
+    assert_eq!(regs, ["phase 2"]);
+}

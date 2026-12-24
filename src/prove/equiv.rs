@@ -1,6 +1,9 @@
 //! Relate independent transition systems by transaction history or fixed latency.
+mod extract;
 mod fixed;
+mod policy;
 mod transaction;
+mod upstream;
 use super::{
     check_lean, export_banked, literal, output, ram, run_check_multi, Codegen, MultiSource,
 };
@@ -13,10 +16,10 @@ use std::{
 
 #[derive(clap::Args)]
 pub struct Args {
-    /// Reference ARCH pipeline file or read-first BufMgr source directory.
+    /// Gold pipeline, optionally followed by its controller, or read-first BufMgr directory.
     #[arg(long)]
     gold: PathBuf,
-    /// Candidate ARCH pipeline file or pending-write BufMgr source directory.
+    /// Gate pipeline, optionally followed by its controller, or pending-write BufMgr directory.
     #[arg(long)]
     gate: PathBuf,
     /// Common top name. By default each file supplies one top, directories select BufMgr.
@@ -28,6 +31,15 @@ pub struct Args {
     /// Compare UInt transports under a shared flush policy using each pipeline’s flush directives.
     #[arg(long, conflicts_with = "gate_staged_ops")]
     transactions: bool,
+    /// ARCH controller module instantiating the gold pipeline.
+    #[arg(long, requires = "gate_top", conflicts_with = "gate_staged_ops")]
+    gold_top: Option<PathBuf>,
+    /// ARCH controller module instantiating the gate pipeline.
+    #[arg(long, requires = "gold_top")]
+    gate_top: Option<PathBuf>,
+    /// Override extraction from the gold top with an ARCH reference controller. Each reference step consumes one accepted word.
+    #[arg(long, conflicts_with = "gate_staged_ops")]
+    policy: Option<PathBuf>,
     /// Sequential equivalence backend.
     #[arg(long, default_value="lean", value_parser=["lean"])]
     backend: String,
@@ -102,11 +114,23 @@ fn compile(dir: &Path, profile: ram::Profile) -> Result<(String, String)> {
 }
 
 pub fn run(args: Args) -> Result<()> {
-    if args.transactions {
-        return transaction::run(args);
+    if args.gold_top.is_some() || args.policy.is_some() {
+        let combined = args.gold_top.is_none();
+        return transaction::run(args, combined);
     }
     if args.gold.is_file() && args.gate.is_file() {
+        let ms = MultiSource::from_files(std::slice::from_ref(&args.gold))?;
+        let combined = matches!(
+            crate::parse_source_ast(&ms)?.items.as_slice(),
+            [Item::Pipeline(_), Item::Module(_)]
+        );
+        if args.transactions || combined {
+            return transaction::run(args, combined);
+        }
         return fixed::run(args);
+    }
+    if args.transactions {
+        bail!("--transactions requires ARCH pipeline files")
     }
     if args.gate_staged_ops {
         bail!("--gate-staged-ops requires ARCH pipeline files")

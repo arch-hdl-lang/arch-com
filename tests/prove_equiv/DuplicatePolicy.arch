@@ -1,0 +1,18 @@
+//! Filter consecutive duplicate words in the accepted stream.
+/// Keep the first occurrence even when the first word is zero.
+module DuplicatePolicy
+  port clk: in Clock<SysDomain>;
+  port rst: in Reset<Sync>;
+  port data_in: in UInt<16>;
+  port discard: out Bool;
+
+  reg seen: Bool reset rst => false;
+  reg previous: UInt<16> reset rst => 0;
+  seq on clk rising
+    seen <= true;
+    previous <= data_in;
+  end seq
+  comb
+    discard = seen and (previous == data_in);
+  end comb
+end module DuplicatePolicy

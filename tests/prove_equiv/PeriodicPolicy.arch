@@ -1,0 +1,16 @@
+//! A logical step consumes one word, regardless of physical pipeline latency.
+/// Reject the second acceptance in every group of four.
+module PeriodicPolicy
+  port clk: in Clock<SysDomain>;
+  port rst: in Reset<Sync>;
+  port data_in: in UInt<16>;
+  port discard: out Bool;
+
+  reg phase: UInt<2> reset rst => 0;
+  seq on clk rising
+    phase <= phase +% 1;
+  end seq
+  comb
+    discard = phase == 1;
+  end comb
+end module PeriodicPolicy
