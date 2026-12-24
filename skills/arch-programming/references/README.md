@@ -107,6 +107,7 @@ Five paths:
 
 ```sh
 arch prove tests/pipeline_wait_control.arch        # waits, stalls and flushes
+arch prove-equiv --transactions --gold tests/pipeline_stalled.arch --gate tests/pipeline_wait_control.arch
 arch prove-equiv --gold tests/fp_v1/FpPipe.arch --gate tests/prove_equiv/FpPipe3.arch  # compare at k+2 and k+3
 arch prove-equiv --gold tests/prove_equiv/read_first --gate tests/buf_mgr  # cycle-by-cycle BufMgr equivalence
 arch prove tests/buf_mgr/*.arch --top BufMgr --ram DataMem  # 256 queues, sustained paired transfers even when full

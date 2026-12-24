@@ -1,0 +1,207 @@
+
+namespace Equiv
+open YosysLean.Pipeline
+open YosysLean.Fifo (history)
+variable {α : Type}
+
+-- A cycle number is local to a trace. Replace it with the number of
+-- preceding acceptances to obtain an ID shared across different schedules.
+def stream (a : Nat → Packet α) := history (fun k => words (a k))
+def rank (a : Nat → Packet α) (k : Nat) := (stream a k).length
+def tag (a : Nat → Packet α) (k : Nat) := ((a k).data, rank a k)
+def kills (a : Nat → Packet α) (p : Ghost.Path α) (n : Nat) :=
+  (history p.lost n).map (rank a)
+def live (a : Nat → Packet α) (p : Ghost.Path α) (n : Nat) :=
+  (history p.sent n ++ p.held n).map (tag a)
+
+theorem numbered (a : Nat → Packet α) (n : Nat) :
+    (history (Ghost.ids a id) n).map (tag a) = (stream a n).zipIdx := by
+  induction n with
+  | zero => rfl
+  | succ k ih =>
+    rw [history,List.map_append,ih]
+    change _ = (stream a k ++ words (a k)).zipIdx
+    rw [List.zipIdx_append]
+    cases h : (a k).valid <;> simp [words,Ghost.ids,Ghost.mark,h,tag,rank]
+
+-- The cancellation order is immaterial. Keep exactly the surviving ordinals.
+theorem survivors {a : Nat → Packet α} {p : Ghost.Path α} {fair : Prop}
+    (t : Ghost.Tracks (fun i => (a i).data) a id p fair) (n : Nat) :
+    live a p n = (stream a n).zipIdx.filter (fun z => !(kills a p n).contains z.2) := by
+  let keep := fun z : α × Nat => !(kills a p n).contains z.2
+  let lost := (history p.lost n).map (tag a)
+  have sub := (t.balance n).ordered.map (tag a)
+  have perm := (t.balance n).payloads.map (tag a)
+  rw [numbered] at sub
+  rw [numbered,List.map_append] at perm
+  change (stream a n).zipIdx.Perm (live a p n ++ lost) at perm
+  have ids := perm.map Prod.snd
+  rw [List.zipIdx_map_snd,List.map_append] at ids
+  have unique := ids.nodup (List.nodup_range' 1)
+  have disjoint := (List.pairwise_append.mp unique).2.2
+  have proj : lost.map Prod.snd = kills a p n := by simp [lost,kills,Function.comp_def,tag]
+  have yes : (live a p n).filter keep = live a p n := by
+    apply List.filter_eq_self.mpr
+    intro z hz
+    have h : z.2 ∉ kills a p n := by
+      rw [← proj]
+      exact fun mem => disjoint _ (List.mem_map_of_mem hz) _ mem rfl
+    simp [keep,h]
+  have no : lost.filter keep = [] := by
+    apply List.filter_eq_nil_iff.mpr
+    intro z hz
+    have h : z.2 ∈ kills a p n := proj ▸ List.mem_map_of_mem hz
+    simp [keep,h]
+  have ordered := sub.filter keep
+  have lengths := (perm.filter keep).length_eq
+  rw [List.filter_append,yes,no,List.append_nil] at lengths
+  change List.Sublist ((live a p n).filter keep) _ at ordered
+  rw [yes] at ordered
+  exact ordered.eq_of_length lengths.symm
+
+theorem erase {a : Nat → Packet α} {p : Ghost.Path α}
+    {out held : Nat → List α}
+    (h : ∀ k, (p.sent k).map (fun i => (a i).data) = out k ∧
+      (p.held k).map (fun i => (a i).data) = held k) (n : Nat) :
+    (live a p n).map Prod.fst = history out n ++ held n := by
+  have sent : (history p.sent n).map (fun i => (a i).data) = history out n := by
+    induction n with
+    | zero => rfl
+    | succ k ih => rw [history,history,List.map_append,ih,(h k).1]
+  simp only [live,List.map_map,Function.comp_def,tag,List.map_append,sent,(h n).2]
+
+variable {x : Nat → Gold.State} {y : Nat → Gate.State}
+
+theorem transaction_ids (g : Gold.Run x) (d : Gate.Run y) (m n : Nat)
+    (inputs : Gold.inputs x m = Gate.inputs y n)
+    (cancel : (kills (Gold.arrivals x) (Gold.ghost x) m).Perm
+              (kills (Gate.arrivals y) (Gate.ghost y) n)) :
+    live (Gold.arrivals x) (Gold.ghost x) m = live (Gate.arrivals y) (Gate.ghost y) n := by
+  change stream (Gold.arrivals x) m = stream (Gate.arrivals y) n at inputs
+  rw [survivors (Gold.tracks g), survivors (Gate.tracks d),inputs]
+  apply List.filter_congr
+  intro z _
+  simp [cancel.mem_iff]
+
+theorem partition_ids {a : Nat → Packet α} {p : Ghost.Path α} {fair : Prop}
+    (t : Ghost.Tracks (fun i => (a i).data) a id p fair) (n : Nat) :
+    ((stream a n).zipIdx.map Prod.snd).Perm ((live a p n).map Prod.snd ++ kills a p n) := by
+  have h := (t.balance n).payloads.map (tag a)
+  rw [numbered,List.map_append] at h
+  simpa only [live,kills,List.map_append,List.map_map,Function.comp_def,tag] using h.map Prod.snd
+
+-- The cancellation condition is necessary even for repeated payloads.
+theorem cancellation_iff (g : Gold.Run x) (d : Gate.Run y) (m n : Nat)
+    (inputs : Gold.inputs x m = Gate.inputs y n) :
+    (kills (Gold.arrivals x) (Gold.ghost x) m).Perm (kills (Gate.arrivals y) (Gate.ghost y) n) ↔
+    live (Gold.arrivals x) (Gold.ghost x) m = live (Gate.arrivals y) (Gate.ghost y) n := by
+  refine ⟨transaction_ids g d m n inputs, ?_⟩
+  intro eq
+  change stream (Gold.arrivals x) m = stream (Gate.arrivals y) n at inputs
+  have h := partition_ids (Gold.tracks g) m
+  rw [inputs,eq] at h
+  exact (List.perm_append_left_iff _).mp (h.symm.trans (partition_ids (Gate.tracks d) n))
+
+theorem transaction_equivalence (g : Gold.Run x) (d : Gate.Run y) (m n : Nat)
+    (inputs : Gold.inputs x m = Gate.inputs y n)
+    (cancel : (kills (Gold.arrivals x) (Gold.ghost x) m).Perm
+              (kills (Gate.arrivals y) (Gate.ghost y) n)) :
+    Gold.outputs x m ++ Gold.pending (x (m+1)) =
+    Gate.outputs y n ++ Gate.pending (y (n+1)) := by
+  have h := congrArg (List.map Prod.fst) (transaction_ids g d m n inputs cancel)
+  rw [erase (out := fun i => Gold.retired (x (i+1))) (held := fun i => Gold.pending (x (i+1)))
+        (fun i => ⟨(Gold.ghost_erasure g i).1,(Gold.ghost_erasure g i).2.1⟩),
+      erase (out := fun i => Gate.retired (y (i+1))) (held := fun i => Gate.pending (y (i+1)))
+        (fun i => ⟨(Gate.ghost_erasure d i).1,(Gate.ghost_erasure d i).2.1⟩)] at h
+  exact h
+
+-- Observed outputs already agree as far as both have retired.
+theorem retired_prefix (g : Gold.Run x) (d : Gate.Run y) (m n : Nat)
+    (inputs : Gold.inputs x m = Gate.inputs y n)
+    (cancel : (kills (Gold.arrivals x) (Gold.ghost x) m).Perm
+              (kills (Gate.arrivals y) (Gate.ghost y) n))
+    (k : Nat) (l : k ≤ (Gold.outputs x m).length) (r : k ≤ (Gate.outputs y n).length) :
+    (Gold.outputs x m).take k = (Gate.outputs y n).take k := by
+  have h := congrArg (List.take k) (transaction_equivalence g d m n inputs cancel)
+  rwa [List.take_append_of_le_length l,List.take_append_of_le_length r] at h
+
+-- A finite batch eventually drains even if some transactions are flushed.
+theorem drain {a : Nat → Packet α} {p : Ghost.Path α} {fair : Prop}
+    (t : Ghost.Tracks (fun i => (a i).data) a id p fair)
+    (resolved : ∀ i, (a i).valid = true → ∃ b, i < b ∧ ∀ n, b ≤ n →
+      (history p.sent n).count i + (history p.lost n).count i = 1 ∧ (p.held n).count i = 0)
+    (cut : Nat) (stop : ∀ i, cut ≤ i → (a i).valid = false) :
+    ∃ b, ∀ n, b ≤ n → p.pending n = [] ∧ stream a n = stream a cut := by
+  have finite (k : Nat) : ∃ b, ∀ n, b ≤ n → ∀ i, i < k → (a i).valid = true →
+      (p.held n).count i = 0 := by
+    induction k with
+    | zero => exact ⟨0, fun _ _ _ h => by omega⟩
+    | succ k ih =>
+      obtain ⟨b,h⟩ := ih
+      by_cases ok : (a k).valid = true
+      · obtain ⟨c,_,done⟩ := resolved k ok
+        refine ⟨max b c,?_⟩
+        intro n hn i hi v
+        by_cases e : i = k
+        · subst i; exact (done n (by omega)).2
+        exact h n (by omega) i (by omega) v
+      · refine ⟨b,?_⟩
+        intro n hn i hi v
+        have : i ≠ k := by rintro rfl; contradiction
+        exact h n hn i (by omega) v
+  obtain ⟨b,h⟩ := finite cut
+  refine ⟨max b cut,?_⟩
+  intro n hn
+  have empty : p.held n = [] := by
+    apply List.eq_nil_iff_forall_not_mem.mpr
+    intro i
+    apply List.count_eq_zero.mp
+    have part := t.partition i n
+    split at part
+    · rename_i v
+      exact h n (by omega) i (by
+        apply Nat.lt_of_not_ge
+        intro late
+        have := stop i (by omega)
+        simp [this] at v) v.2
+    · omega
+  refine ⟨by rw [← t.held, empty]; rfl,?_⟩
+  have le : cut ≤ n := by omega
+  clear hn empty
+  obtain ⟨j,rfl⟩ := Nat.exists_eq_add_of_le le
+  clear le
+  induction j with
+  | zero => rfl
+  | succ i ih =>
+    change stream a (cut+i) ++ words (a (cut+i)) = _
+    simp [ih,words,stop (cut+i) (by omega)]
+
+theorem eventual_equivalence (g : Gold.Run x) (d : Gate.Run y)
+    (fg : Gold.@GoldFair@ x) (fd : Gate.@GateFair@ y)
+    (u v : Nat) (inputs : Gold.inputs x u = Gate.inputs y v)
+    (stopG : ∀ i, u ≤ i → (Gold.arrivals x i).valid = false)
+    (stopD : ∀ i, v ≤ i → (Gate.arrivals y i).valid = false) :
+    ∃ b, ∀ m n, b ≤ m → b ≤ n →
+      Gold.pending (x (m+1)) = [] ∧ Gate.pending (y (n+1)) = [] ∧
+      ((kills (Gold.arrivals x) (Gold.ghost x) m).Perm
+        (kills (Gate.arrivals y) (Gate.ghost y) n) →
+      Gold.outputs x m = Gate.outputs y n) := by
+  obtain ⟨i,left⟩ := drain (Gold.tracks g) (Gold.exactly_once g fg) u stopG
+  obtain ⟨j,right⟩ := drain (Gate.tracks d) (Gate.exactly_once d fd) v stopD
+  refine ⟨max i j,?_⟩
+  intro m n hm hn
+  obtain ⟨a,b⟩ := left m (by omega)
+  obtain ⟨c,e⟩ := right n (by omega)
+  change Gold.pending (x (m+1)) = [] at a
+  change Gate.pending (y (n+1)) = [] at c
+  refine ⟨a,c,?_⟩
+  intro cancel
+  have h := transaction_equivalence g d m n (b.trans (inputs.trans e.symm)) cancel
+  simpa only [a,c,List.append_nil] using h
+
+#print axioms transaction_ids
+#print axioms cancellation_iff
+#print axioms retired_prefix
+#print axioms transaction_equivalence
+#print axioms eventual_equivalence
+end Equiv

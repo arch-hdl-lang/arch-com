@@ -1,5 +1,6 @@
 //! Relate independent transition systems by transaction history or fixed latency.
 mod fixed;
+mod transaction;
 use super::{
     check_lean, export_banked, literal, output, ram, run_check_multi, Codegen, MultiSource,
 };
@@ -24,6 +25,9 @@ pub struct Args {
     /// Emit the gate file with arch build --staged-ops and require a staged operator.
     #[arg(long)]
     gate_staged_ops: bool,
+    /// Compare UInt transport pipelines by accepted transaction and canceled ID.
+    #[arg(long, conflicts_with = "gate_staged_ops")]
+    transactions: bool,
     /// Sequential equivalence backend.
     #[arg(long, default_value="lean", value_parser=["lean"])]
     backend: String,
@@ -98,6 +102,9 @@ fn compile(dir: &Path, profile: ram::Profile) -> Result<(String, String)> {
 }
 
 pub fn run(args: Args) -> Result<()> {
+    if args.transactions {
+        return transaction::run(args);
+    }
     if args.gold.is_file() && args.gate.is_file() {
         return fixed::run(args);
     }

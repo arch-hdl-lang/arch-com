@@ -36,7 +36,7 @@ fn ident(e: &Expr) -> Result<&str> {
     }
 }
 
-fn input_width(p: &PipelineDecl, input: &str) -> Result<u32> {
+pub(super) fn input_width(p: &PipelineDecl, input: &str) -> Result<u32> {
     let Some(TypeExpr::UInt(w)) = p
         .ports
         .iter()
@@ -175,6 +175,63 @@ pub(super) fn prepare(
     p: &PipelineDecl,
     memory: Option<&super::ram::Memory>,
 ) -> Result<(String, String)> {
+    prepare_inner(p, memory, false)
+}
+
+// A single wait can also implement a transport, rather than the
+// request/response contract selected by standalone arch prove.
+pub(super) fn prepare_transport(p: &PipelineDecl) -> Result<(String, bool)> {
+    let first = p
+        .stages
+        .first()
+        .ok_or_else(|| miette!("expected a nonempty pipeline"))?;
+    if has_wait(first) {
+        bail!("first stage must accept input before any waiting stage")
+    }
+    let mut data = false;
+    let mut valid = false;
+    for stmt in sequential(first) {
+        if let Stmt::Assign(a) = stmt {
+            if ident(&a.target)? == "valid_r" {
+                valid = ident(&a.value)? == "in_valid";
+            } else {
+                data = ident(&a.value)? == "data_in";
+            }
+        }
+    }
+    if !data || !valid {
+        bail!("first stage must capture data_in and in_valid directly")
+    }
+    // output_contract checks each direct assignment, but arch prove also
+    // accepts pipelines without an externally visible valid signal.
+    let last = p.stages.last().unwrap();
+    let drives_valid = last.body.iter().any(|item| {
+        let ModuleBodyItem::CombBlock(block) = item else {
+            return false;
+        };
+        block.stmts.iter().any(|stmt| {
+            matches!(stmt, Stmt::Assign(a) if ident(&a.target).ok() == Some("out_valid")
+                && ident(&a.value).ok() == Some("valid_r"))
+        })
+    });
+    if !drives_valid {
+        bail!("last stage must drive out_valid directly from valid_r")
+    }
+    let (proof, _) = prepare_inner(p, None, true)?;
+    Ok((proof, p.stages.iter().any(has_wait)))
+}
+
+fn has_wait(stage: &StageDecl) -> bool {
+    sequential(stage)
+        .iter()
+        .any(|stmt| matches!(stmt, Stmt::WaitUntil(..) | Stmt::DoUntil { .. }))
+}
+
+fn prepare_inner(
+    p: &PipelineDecl,
+    memory: Option<&super::ram::Memory>,
+    transport_only: bool,
+) -> Result<(String, String)> {
     let n = p.stages.len();
     let clocks: Vec<_> = p
         .ports
@@ -211,32 +268,27 @@ pub(super) fn prepare(
         ""
     };
     let reset = format!("{neg}n_{} s", rst.name.name);
-    let waiting: Vec<_> = p
-        .stages
-        .iter()
-        .map(|s| {
-            sequential(s)
-                .iter()
-                .any(|stmt| matches!(stmt, Stmt::WaitUntil(..) | Stmt::DoUntil { .. }))
-        })
-        .collect();
+    let waiting: Vec<_> = p.stages.iter().map(has_wait).collect();
     let count = waiting.iter().filter(|w| **w).count();
-    if count == 1 {
+    if count == 1 && !transport_only {
         return wait::prepare(p, &reset, memory);
     }
     if memory.is_some() {
         bail!("--ram requires a request/wait/writeback pipeline")
     }
-    let multi = count > 1;
+    let multi = count > 0;
     let names: Vec<_> = p.stages.iter().map(|a| a.name.name.as_str()).collect();
-    let cpu =
-        !multi && p.name.name == "CpuPipe" && names == ["Fetch", "Decode", "Execute", "Writeback"];
+    let cpu = !transport_only
+        && !multi
+        && p.name.name == "CpuPipe"
+        && names == ["Fetch", "Decode", "Execute", "Writeback"];
     let (payload, desc) = if cpu {
         (
             include_str!("../../proofs/lean_yosys/Prove/CpuPayload.lean.in").to_owned(),
             "PC, rd, write enable and local ALU equations",
         )
-    } else if !multi
+    } else if !transport_only
+        && !multi
         && p.name.name == "pipelined_adder_32bit"
         && names == ["Add0", "Add1", "Add2", "Add3"]
     {
