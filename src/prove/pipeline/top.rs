@@ -1,9 +1,84 @@
 //! Check a flattened RAM/pipeline system against both stand-alone transitions.
 use super::{ident, input_width, output_contract, sequential};
 use crate::prove::{execute, ram::Memory};
-use arch::ast::{Direction, ExprKind, PipelineDecl, ResetLevel, Stmt, TypeExpr};
+use arch::ast::{
+    Direction, ExprKind, Item, ModuleBodyItem, PipelineDecl, ResetLevel, Stmt, TypeExpr,
+};
 use miette::{bail, miette, IntoDiagnostic, Result};
 use std::{fmt::Write, fs, path::Path};
+
+/// A source-level connection. Preserve the actual instance names in the
+/// flattened model so the projections cannot bind to unrelated components.
+pub(in crate::prove) struct Design<'a> {
+    pub item: &'a Item,
+    pub name: &'a str,
+    pub pipeline: &'a str,
+    pipe: &'a str,
+    ram: &'a str,
+}
+
+pub(in crate::prove) fn select<'a>(
+    items: &'a [Item],
+    top: Option<&str>,
+    ram: &str,
+) -> Result<Option<Design<'a>>> {
+    let mut found = None;
+    let mut has_pipeline_parent = false;
+    for item in items {
+        let Item::Module(module) = item else { continue };
+        let name = module.name.name.as_str();
+        if top.is_some_and(|n| n != name) {
+            continue;
+        }
+        let mut pipes = Vec::new();
+        let mut memories = Vec::new();
+        for part in &module.body {
+            let ModuleBodyItem::Inst(inst) = part else {
+                continue;
+            };
+            let child = &inst.module_name.name;
+            if child == ram {
+                memories.push(inst);
+            } else if items
+                .iter()
+                .any(|i| matches!(i, Item::Pipeline(p) if p.name.name == *child))
+            {
+                pipes.push(inst);
+            }
+        }
+        has_pipeline_parent |= !pipes.is_empty();
+        if top.is_none() && (pipes.is_empty() || memories.is_empty()) {
+            continue;
+        }
+        let ([pipe], [memory]) = (pipes.as_slice(), memories.as_slice()) else {
+            bail!("ARCH top {name} requires one direct pipeline and one direct {ram} instance")
+        };
+        if found.is_some() {
+            bail!("multiple ARCH RAM tops, select one with --top")
+        }
+        if !pipe.param_assigns.is_empty() || !memory.param_assigns.is_empty() {
+            bail!("ARCH RAM top {name} requires default component parameters")
+        }
+        let pipe_name = pipe.name.name.as_str();
+        let ram_name = memory.name.name.as_str();
+        for id in [name, pipe_name, ram_name] {
+            if !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+                bail!("unsupported ARCH RAM top identifier {id}")
+            }
+        }
+        found = Some(Design {
+            item,
+            name,
+            pipeline: &pipe.module_name.name,
+            pipe: pipe_name,
+            ram: ram_name,
+        });
+    }
+    if has_pipeline_parent && found.is_none() {
+        bail!("no ARCH pipeline parent directly instantiates {ram}, select a pipeline with --top for generated wiring")
+    }
+    Ok(found)
+}
 
 // write_smt2 numbers state fields independently per module. Match the
 // original RTL register/input names to kept hierarchical nets. Lean proves
@@ -45,7 +120,11 @@ pub(in crate::prove) fn verify(
     m: &Memory,
     dir: &Path,
     custom: Option<&Path>,
+    design: Option<(&Design, String)>,
 ) -> Result<String> {
+    let (module, pipe, ram) = design
+        .as_ref()
+        .map_or(("RamTop", "pipe", "ram"), |(d, _)| (d.name, d.pipe, d.ram));
     // The pipeline proof has already checked the registered transport shape.
     let [first, mid, last] = p.stages.as_slice() else {
         bail!("expected three pipeline stages")
@@ -107,7 +186,7 @@ pub(in crate::prove) fn verify(
                 // Do not allow a response to complete on the dispatch edge.
                 let gate = final_guard == Some(n) || (waits.len() == 1 && final_guard.is_none());
                 write!(ctrl, ", input ctrl_{n}").unwrap();
-                writeln!(port_checks, "select -assert-count 1 RamTop/i:ctrl_{n}").unwrap();
+                writeln!(port_checks, "select -assert-count 1 {module}/i:ctrl_{n}").unwrap();
                 let mask = if gate { " && Pipe.busy (pipe s)" } else { "" };
                 write!(guards, "Pipe.n_{n} (pipe s) = (n_ctrl_{n} s{mask}) ∧\n    ").unwrap();
                 format!("ctrl_{n}{}", if gate { " && busy" } else { "" })
@@ -131,7 +210,7 @@ pub(in crate::prove) fn verify(
         ),
     ];
     let name = &p.name.name;
-    let mut expose = String::new();
+    let mut expose = "expose".to_string();
     for (tap, net) in taps {
         write!(expose, " {name}/w:{tap}").unwrap();
         ports.push(format!(".{tap}({net})"));
@@ -181,7 +260,12 @@ endmodule
         m.dout,
         m.din
     );
-    let top = if let Some(file) = custom {
+    let top = if let Some((_, rtl)) = design {
+        // The ARCH module connects ordinary ports. Never add taps or
+        // substitute the reference wiring when proving an existing design.
+        expose.clear();
+        rtl
+    } else if let Some(file) = custom {
         fs::read_to_string(file).into_diagnostic()?
     } else {
         wrapper
@@ -199,20 +283,20 @@ endmodule
         "o:valid",
         "o:data_out",
     ] {
-        writeln!(port_checks, "select -assert-count 1 RamTop/{pin}").unwrap();
+        writeln!(port_checks, "select -assert-count 1 {module}/{pin}").unwrap();
     }
     let script = format!(
         "read_verilog -sv pipeline.sv ram.sv
-expose{expose}
+{expose}
 read_verilog -sv top.sv
-hierarchy -check -top RamTop
-select -assert-count 1 RamTop/c:pipe RamTop/t:{name} %i
-select -assert-count 1 RamTop/c:ram RamTop/t:{} %i
-{port_checks}proc RamTop
-select -assert-count 2 RamTop/c:* RamTop/t:$* %d
-select -assert-none RamTop/t:$*ff* RamTop/t:$*latch* RamTop/m:* RamTop/t:$mem*
+hierarchy -check -top {module}
+select -assert-count 1 {module}/c:{pipe} {module}/t:{name} %i
+select -assert-count 1 {module}/c:{ram} {module}/t:{} %i
+{port_checks}proc {module}
+select -assert-count 2 {module}/c:* {module}/t:$* %d
+select -assert-none {module}/t:$*ff* {module}/t:$*latch* {module}/m:* {module}/t:$mem*
 setattr -set keep 1 w:*
-prep -flatten -top RamTop
+prep -flatten -top {module}
 check -assert
 write_verilog -noattr linked.v
 memory_map
@@ -227,13 +311,15 @@ write_smt2 -wires top.smt2
     execute(dir, "yosys", &["-qs", "top.ys"])?;
     Ok(
         include_str!("../../../proofs/lean_yosys/Prove/RamTop.lean.in")
-            .replace("@PIPE@", &projection(dir, "pipeline", "pipe")?)
-            .replace("@RAM@", &projection(dir, "ram", "ram")?)
+            .replace("@PIPE@", &projection(dir, "pipeline", pipe)?)
+            .replace("@RAM@", &projection(dir, "ram", ram)?)
             .replace("@AW@", &aw.to_string())
             .replace("@RA@", &ra.to_string())
             .replace("@DW@", &dw.to_string())
             .replace("@READY@", &check)
             .replace("@GUARDS@", &guards)
+            .replace("@PIPE_INST@", pipe)
+            .replace("@RAM_INST@", ram)
             .replace("@PCLOCK@", clock)
             .replace("@RCLOCK@", &m.clock),
     )

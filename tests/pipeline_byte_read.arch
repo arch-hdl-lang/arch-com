@@ -1,0 +1,51 @@
+//! Single-port synchronous memory behind a one-phase wait pipeline.
+
+/// Give registered reads priority over writes.
+module ByteRead
+  port clk: in Clock<SysDomain>;
+  port rst: in Reset<Sync>;
+  port addr_in: in UInt<8>;
+  port ctrl_mem_valid: in Bool;
+  port wr_en: in Bool;
+  port wr_addr: in UInt<8>;
+  port wr_data: in UInt<8>;
+  port wr_ready: out Bool;
+  port accept: out Bool;
+  port valid: out Bool;
+  port data_out: out UInt<32>;
+
+  wire request: UInt<32>;
+  wire reply: UInt<8>;
+  wire occupied: Bool;
+  wire waiting: Bool;
+  let dispatch: Bool = occupied and not waiting;
+  let index_word: UInt<8> = request.trunc<8>();
+  let can_write: Bool = not dispatch;
+
+  comb
+    accept = not waiting;
+    wr_ready = can_write;
+  end comb
+
+  inst reader: WaitPipe
+    clk <- clk;
+    rst <- rst;
+    addr_in <- addr_in.zext<32>();
+    mem_valid <- waiting and ctrl_mem_valid;
+    mem_data <- reply.zext<32>();
+    request_addr -> request;
+    occupied -> occupied;
+    waiting -> waiting;
+    retired -> valid;
+    data_out -> data_out;
+  end inst reader
+
+  inst cells: SimpleMem
+    clk <- clk;
+    access.en <- dispatch or wr_en;
+    access.wen <- wr_en and can_write;
+    access.addr <- dispatch ? index_word : wr_addr;
+    access.rdata -> reply;
+    access.wdata <- wr_data;
+  end inst cells
+end module ByteRead

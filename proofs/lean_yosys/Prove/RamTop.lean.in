@@ -48,7 +48,7 @@ theorem pins (s : State) :
     Memory.writeEn (ram s) = (n_wr_en s && n_wr_ready s) ∧
     (Memory.writeEn (ram s) = true →
       Memory.writeAddr (ram s) = n_wr_addr s ∧ Memory.writeData (ram s) = n_wr_data s) ∧
-    «n_pipe.@PCLOCK@» s = n_clk s ∧ «n_ram.@RCLOCK@» s = n_clk s ∧
+    «n_@PIPE_INST@.@PCLOCK@» s = n_clk s ∧ «n_@RAM_INST@.@RCLOCK@» s = n_clk s ∧
     @GUARDS@True := by
   cases s
   unfold_top

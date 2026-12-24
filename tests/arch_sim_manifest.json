@@ -101,6 +101,17 @@
       ]
     },
     {
+      "name": "pipeline_buffered_read",
+      "arch_files": [
+        "tests/pipeline_multi_wait.arch",
+        "tests/buf_mgr_sm/data_mem_sm.arch",
+        "tests/pipeline_buffered_read.arch"
+      ],
+      "tb_files": [
+        "tests/pipeline_buffered_read_tb.cpp"
+      ]
+    },
+    {
       "name": "pipeline_wait_chain",
       "arch_files": [
         "tests/pipeline_wait_chain.arch"

@@ -19,7 +19,7 @@ pub struct Args {
     /// ARCH sources containing the target and its dependencies, including any selected RAM.
     #[arg(required = true)]
     files: Vec<PathBuf>,
-    /// Select a FIFO, pipeline or arbiter, including a generated lock arbiter, by name.
+    /// Select a FIFO, pipeline, arbiter or (with --ram) ARCH module by name.
     #[arg(long)]
     top: Option<String>,
     /// Connect a named latency-1 ARCH RAM from the input sources to a wait pipeline.
@@ -182,6 +182,16 @@ fn execute(dir: &Path, tool: &str, args: &[&str]) -> Result<()> {
 pub fn run(args: Args) -> Result<()> {
     let ms = MultiSource::from_files(&args.files)?;
     let (ast, symbols, overloads) = run_check_multi(&ms)?;
+    let design = match args.ram.as_deref() {
+        Some(ram) if args.ram_top.is_none() || args.top.is_some() => {
+            pipeline::top::select(&ast.items, args.top.as_deref(), ram)?
+        }
+        _ => None,
+    };
+    if design.is_some() && args.ram_top.is_some() {
+        bail!("cannot combine an ARCH module --top with --ram-top")
+    }
+    let target = design.as_ref().map(|d| d.pipeline).or(args.top.as_deref());
     let targets: Vec<_> = ast
         .items
         .iter()
@@ -192,10 +202,7 @@ pub fn run(args: Args) -> Result<()> {
                 Item::Pipeline(p) => &p.name.name,
                 _ => return None,
             };
-            args.top
-                .as_ref()
-                .is_none_or(|top| top == name)
-                .then_some((item, name))
+            target.is_none_or(|top| top == name).then_some((item, name))
         })
         .collect();
     let (item, name) = match targets.as_slice() {
@@ -258,7 +265,12 @@ pub fn run(args: Args) -> Result<()> {
             let items: Vec<_> = ast
                 .items
                 .iter()
-                .filter(|i| matches!(i, Item::Function(_) | Item::Module(_) | Item::Package(_)))
+                // Emit the selected parent separately in top.sv.
+                .filter(|i| match i {
+                    Item::Function(_) | Item::Package(_) => true,
+                    Item::Module(m) => design.as_ref().is_none_or(|d| d.name != m.name.name),
+                    _ => false,
+                })
                 .chain(std::iter::once(item))
                 .cloned()
                 .collect();
@@ -373,6 +385,16 @@ write_smt2 -wires ram.smt2
             &ram,
             &dir,
             args.ram_top.as_deref(),
+            design.as_ref().map(|d| {
+                let items: Vec<_> = ast
+                    .items
+                    .iter()
+                    .filter(|i| matches!(i, Item::Function(_) | Item::Package(_)))
+                    .chain(std::iter::once(d.item))
+                    .cloned()
+                    .collect();
+                (d, codegen.generate_items(&items))
+            }),
         )?);
     }
     fs::write(&proof, lean).into_diagnostic()?;
@@ -395,10 +417,15 @@ write_smt2 -wires ram.smt2
                 .ok_or_else(|| miette::miette!("expected UTF-8 proof path"))?,
         ],
     )?;
-    let scope = if args.ram.is_some() {
-        ", verified RamTop wiring and external read results"
+    let scope = if let Some(d) = design {
+        format!(
+            ", verified ARCH module {} wiring and external read results",
+            d.name
+        )
+    } else if args.ram.is_some() {
+        ", verified RamTop wiring and external read results".to_owned()
     } else {
-        ""
+        String::new()
     };
     println!("PROVED {name} {summary}{scope}");
     Ok(())

@@ -239,8 +239,44 @@ cargo test --test prove_cli pipeline_multi_wait_and_mutations -- --ignored
 
 #### Reading an ARCH RAM
 
-Select a RAM from the input sources by name. The existing three-stage
-request/wait/writeback pipeline remains the proof target.
+Pass the parent, pipeline and RAM sources. Use `--top` to select the ARCH
+module and `--ram` to select the latency-one RAM.
+
+```sh
+target/debug/arch prove tests/pipeline_buffered_read.arch \
+  tests/pipeline_multi_wait.arch tests/buf_mgr_sm/data_mem_sm.arch \
+  --top BufferedRead --ram DataMemSm --out-dir buffered-proof
+target/debug/arch prove tests/pipeline_byte_read.arch \
+  tests/pipeline_wait_stage.arch examples/single_port_ram.arch \
+  --top ByteRead --ram SimpleMem
+cargo test --test prove_cli pipeline_arch_ram_modules_and_source_mutations -- --ignored
+cargo test --test integration_test pipeline_buffered_read
+```
+
+[BufferedRead](../tests/pipeline_buffered_read.arch) wires MultiWait to
+the dual-port DataMemSm. [ByteRead](../tests/pipeline_byte_read.arch)
+shares one SimpleMem port between writes and WaitPipe reads. Each pipeline
+exports the registered fetch address, fetch `valid_r`, wait-stage `fsm_busy`
+and writeback `valid_r` through ordinary output ports.
+
+The compiler emits the selected module as `top.sv` and flattens it with
+its children. Lean projects the child state using the actual instance
+names. This path requires no wrapper or Yosys `expose`. Look for
+`verified ARCH module BufferedRead` in the result. The proof applies to
+the emitted RTL with the module's default parameters.
+
+- Use the external pin names and widths shown in the examples. Instance
+  and internal wire names are free. The parent must be combinational with
+  one direct three-stage request/wait/writeback pipeline and one direct RAM,
+  both using default parameters.
+- Without `--top`, the CLI selects a unique parent containing both
+  components. Multiple matches require an explicit module name. If a
+  pipeline parent exists but none connects the requested RAM, the CLI
+  reports an error. This mode does not search nested hierarchies.
+- With only standalone components, or with `--top` naming the pipeline,
+  the CLI generates a synthesizable `RamTop`. Use `--ram-top` to supply
+  a SystemVerilog wrapper instead. This option is incompatible with
+  selecting an ARCH parent.
 
 ```sh
 target/debug/arch prove tests/pipeline_multi_wait.arch \
@@ -254,14 +290,13 @@ target/debug/arch prove tests/pipeline_multi_wait.arch \
 cargo test --test prove_cli pipeline_ -- --ignored
 ```
 
-By default, `--ram` generates a synthesizable `RamTop` wrapper. To check
-your own wiring, start with the generated `top.sv` or the
+For the SystemVerilog wrapper mode, start with the generated `top.sv` or the
 [MultiWait example](../tests/pipeline_ram_top.sv) and supply it with
 `--ram-top`. Use the same external pins and two direct instances named
 `pipe` and `ram`. Keep the wrapper combinational. The proof covers the
 selected wrapper only. It does not discover connections in an arbitrary SoC.
 
-The Yosys script `top.ys` exposes four existing pipeline signals as ports
+In wrapper mode, the Yosys script `top.ys` exposes four pipeline signals as ports
 before elaborating the wrapper (registered address, fetch valid, wait busy
 and writeback valid). Use the resulting self-contained `linked.v` for
 simulation or synthesis. The [simulation regression](../tests/pipeline_ram_read.sv)
@@ -273,7 +308,7 @@ runs this flattened design.
   There is no input-valid pin. `valid` qualifies `data_out` at retirement.
 - A registered request dispatches when occupied and not busy. Dispatch
   enables the RAM read. The reply is zero-extended into the pipeline.
-  The wrapper passes through the wait controls (`ctrl_*`) and gates the
+  The parent passes through the wait controls (`ctrl_*`) and gates the
   final response signal with busy to prevent same-edge completion.
 - A write commits when `wr_en && wr_ready` holds. Retry a blocked write.
   A single-port read blocks every write on that edge. A simple dual-port

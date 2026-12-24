@@ -2175,6 +2175,9 @@ impl<'a> SimCodegen<'a> {
                         if ln.contains(&prefixed) {
                             return prefixed;
                         }
+                        if field.name == "fsm_busy" && rn.contains(&format!("{p}_fsm_state")) {
+                            return format!("(_{p}_fsm_state != 0)");
+                        }
                         if field.name == "valid_r" {
                             return format!("_{}_valid_r", p);
                         }
@@ -2212,6 +2215,9 @@ impl<'a> SimCodegen<'a> {
                     if ln.contains(&prefixed) {
                         return prefixed;
                     }
+                }
+                if name == "fsm_busy" && rn.contains(&format!("{prefix}_fsm_state")) {
+                    return format!("(_{prefix}_fsm_state != 0)");
                 }
                 cpp_expr(expr, &ctx)
             }

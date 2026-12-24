@@ -45118,6 +45118,19 @@ end module TGenFor
 }
 
 #[test]
+fn pipeline_buffered_read_checks_dispatch_snapshot() {
+    run_wait_pipeline(
+        "BufferedRead",
+        concat!(
+            include_str!("pipeline_multi_wait.arch"),
+            include_str!("buf_mgr_sm/data_mem_sm.arch"),
+            include_str!("pipeline_buffered_read.arch")
+        ),
+        include_str!("pipeline_buffered_read_tb.cpp"),
+    );
+}
+
+#[test]
 fn pipeline_wait_chain_holds_blocked_results_and_drains_bubbles() {
     run_wait_pipeline(
         "WaitChain",

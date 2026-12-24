@@ -415,6 +415,8 @@ impl<'a> Codegen<'a> {
                 let bits = crate::width::index_width(n_states as u64) as usize;
                 self.line(&format!("logic [{}:0] {prefix}_fsm_state;", bits - 1));
                 self.line(&format!("logic {prefix}_fsm_busy;"));
+                // Make the existing wait-state indicator readable in the stage.
+                stage_regs[si].push(("fsm_busy".into(), "logic".into(), String::new()));
             }
             self.line("");
         }
