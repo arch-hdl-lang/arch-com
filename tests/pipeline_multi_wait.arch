@@ -14,11 +14,20 @@ pipeline MultiWait
   port mem_valid: in Bool;
   port mem_data: in UInt<32>;
 
+  port request_addr: out UInt<32>;
+  port occupied: out Bool;
+  port waiting: out Bool;
+  port retired: out Bool;
+
   stage Fetch
     reg addr: UInt<32> reset rst => 0;
     seq on clk rising
       addr <= addr_in;
     end seq
+    comb
+      request_addr = addr;
+      occupied = valid_r;
+    end comb
   end stage Fetch
 
   stage DataAccess
@@ -35,6 +44,9 @@ pipeline MultiWait
       wait until mem_valid;
       data <= mem_data;
     end seq
+    comb
+      waiting = fsm_busy;
+    end comb
   end stage DataAccess
 
   stage Writeback
@@ -44,6 +56,7 @@ pipeline MultiWait
     end seq
     comb
       data_out = result;
+      retired = valid_r;
     end comb
   end stage Writeback
 

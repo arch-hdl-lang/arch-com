@@ -2550,6 +2550,13 @@ Two reasons. First, intent: a `pipeline` *stages* a datapath --- it registers da
 
 A stage's `seq` block may contain `wait until cond;` (advance once `cond` becomes true) and `do { ... } until cond;` (hold, driving the loop body each cycle, until `cond` fires) to model variable-latency work (e.g. a memory access with a `ready` signal) without hand-rolled state registers. The compiler lowers each wait boundary to a dedicated FSM state; while the FSM is active the stage asserts its stall term automatically, so upstream stages backpressure with no manual wiring (see `doc/thread_pipeline_spec.md` for the full generated-state-machine reference).
 
+A wait stage exposes a read-only Boolean `fsm_busy` in its stage expressions.
+It is true when the wait FSM is outside its idle state. For example,
+`waiting = fsm_busy;` in a stage `comb` block exports the status to a parent
+module. On the idle dispatch edge it is false, even when the stage will
+enter a wait state at that edge. A stall caused solely by a downstream
+stage does not assert this bit.
+
 When the stage is idle and upstream data arrives, the compiler takes a **fast path** if the first wait's condition is *already* true that cycle: the stage advances immediately instead of spending a cycle sitting in the dedicated wait state. For a stage with two or more sequential waits, the fast path also executes the assignments that sit between the first and second wait (on the same clock edge as the first wait resolving) — this is the same code the slow path (condition becomes true one or more cycles later) runs when it exits the wait state, so both paths execute identical assignments; they only differ in which cycle the transition lands on.
 
 This has one observable consequence: if a register is assigned **both** immediately before the first wait and immediately after it, and the fast path is taken, both assignments execute on the same clock edge and the second one wins — the pre-wait value is never observable. The compiler emits a warning at this shape (naming the register and the wait it straddles) since it usually indicates the two assignments were meant to be distinguishable by whether the stage actually waited. Use two separate registers if that distinction matters; a single register is correct and warning-free if the two assignments are intentionally meant to collapse to "whichever value applies once the wait resolves."

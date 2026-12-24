@@ -426,6 +426,7 @@ fn pipeline_wait_delivery_and_mutations() {
         .replace("DataAccess", "LookupStage")
         .replace("Writeback", "Publish")
         .replace("addr_in: in UInt<32>", "addr_in: in UInt<12>")
+        .replace("request_addr: out UInt<32>", "request_addr: out UInt<12>")
         .replace("addr: UInt<32>", "addr: UInt<12>")
         .replace(
             "port mem_valid:",
@@ -920,4 +921,149 @@ fn pipeline_custom_ram_top_and_wiring_mutations() {
         .output()
         .unwrap();
     assert!(!out.status.success() && report(out).contains("RamTop/t:$*ff*"));
+}
+
+const BUFFERED: [&str; 2] = [
+    "tests/pipeline_multi_wait.arch",
+    "tests/buf_mgr_sm/data_mem_sm.arch",
+];
+
+#[test]
+fn ram_module_selection_is_unambiguous() {
+    let tmp = tempfile::tempdir().unwrap();
+    let alt = tmp.path().join("alt.arch");
+    std::fs::write(
+        &alt,
+        include_str!("pipeline_buffered_read.arch").replace("BufferedRead", "OtherRead"),
+    )
+    .unwrap();
+    let base = || {
+        let mut cmd = arch();
+        cmd.args(BUFFERED).arg("tests/pipeline_buffered_read.arch");
+        cmd
+    };
+    for (out, reason) in [
+        (
+            base()
+                .arg(&alt)
+                .args(["--ram", "DataMemSm"])
+                .output()
+                .unwrap(),
+            "multiple ARCH RAM tops",
+        ),
+        (
+            base()
+                .args(["--top", "BufferedRead", "--ram", "OtherMemory"])
+                .output()
+                .unwrap(),
+            "OtherMemory instance",
+        ),
+        (
+            base()
+                .args(["tests/l1d/RamLruState.arch", "--ram", "RamLruState"])
+                .output()
+                .unwrap(),
+            "no ARCH pipeline parent",
+        ),
+        (
+            base()
+                .args([
+                    "--top",
+                    "BufferedRead",
+                    "--ram",
+                    "DataMemSm",
+                    "--ram-top",
+                    "tests/pipeline_ram_top.sv",
+                ])
+                .output()
+                .unwrap(),
+            "cannot combine",
+        ),
+    ] {
+        let ok = out.status.success();
+        let log = report(out);
+        assert!(!ok && log.contains(reason), "{log}");
+    }
+}
+
+#[test]
+#[ignore = "requires Yosys and the Lean toolchain pinned in proofs/lean_yosys"]
+fn pipeline_arch_ram_modules_and_source_mutations() {
+    let tmp = tempfile::tempdir().unwrap();
+    for (top, args) in [
+        (
+            "BufferedRead",
+            vec![
+                BUFFERED[0],
+                BUFFERED[1],
+                "tests/pipeline_buffered_read.arch",
+                "--ram",
+                "DataMemSm",
+                "--top",
+                "BufferedRead",
+            ],
+        ),
+        (
+            "ByteRead",
+            vec![
+                "tests/pipeline_wait_stage.arch",
+                "examples/single_port_ram.arch",
+                "tests/pipeline_byte_read.arch",
+                "--ram",
+                "SimpleMem",
+            ],
+        ),
+    ] {
+        let dir = tmp.path().join(top);
+        let out = arch()
+            .args(args)
+            .arg("--out-dir")
+            .arg(&dir)
+            .output()
+            .unwrap();
+        let ok = out.status.success();
+        let log = report(out);
+        assert!(
+            ok && log.contains(&format!("verified ARCH module {top}"))
+                && ["Top.connected", "Top.read_correct", "Top.exactly_once"]
+                    .iter()
+                    .all(|n| log.contains(n))
+                && !log.contains("sorryAx"),
+            "{log}"
+        );
+        let script = std::fs::read_to_string(dir.join("top.ys")).unwrap();
+        assert!(script.contains(&format!("prep -flatten -top {top}")));
+        assert!(!script.contains("expose"));
+        let rtl = std::fs::read_to_string(dir.join("top.sv")).unwrap();
+        assert!(rtl.contains(&format!("module {top} (")));
+        assert!(!rtl.contains("module RamTop"));
+    }
+    // Alter only the parent ARCH source. Each design must still elaborate
+    // and reach a counterexample in the flattened model.
+    let file = tmp.path().join("bad.arch");
+    for (old, new) in [
+        ("rd_port.addr <- index_word;", "rd_port.addr <- addr_in;"),
+        ("mem_data <- reply;", "mem_data <- reply ^ wr_data;"),
+        ("wr_port.en <- wr_en and can_write;", "wr_port.en <- wr_en;"),
+        (
+            "mem_valid <- waiting and ctrl_mem_valid;",
+            "mem_valid <- false;",
+        ),
+    ] {
+        let source = include_str!("pipeline_buffered_read.arch");
+        assert!(source.contains(old));
+        std::fs::write(&file, source.replace(old, new)).unwrap();
+        let out = arch()
+            .args(BUFFERED)
+            .arg(&file)
+            .args(["--ram", "DataMemSm"])
+            .output()
+            .unwrap();
+        let ok = out.status.success();
+        let log = report(out);
+        assert!(
+            !ok && log.contains("The prover found a counterexample"),
+            "{new} {log}"
+        );
+    }
 }

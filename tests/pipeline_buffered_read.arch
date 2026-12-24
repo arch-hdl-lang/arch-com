@@ -1,0 +1,56 @@
+//! Read through MultiWait with concurrent writes to other words.
+
+/// Route the registered fetch address to the data SRAM and defer colliding writes.
+module BufferedRead
+  port clk: in Clock<SysDomain>;
+  port rst: in Reset<Sync>;
+  port addr_in: in UInt<4>;
+  port ctrl_permit: in Bool;
+  port ctrl_issue_ready: in Bool;
+  port ctrl_mem_valid: in Bool;
+  port wr_en: in Bool;
+  port wr_addr: in UInt<4>;
+  port wr_data: in UInt<32>;
+  port wr_ready: out Bool;
+  port accept: out Bool;
+  port valid: out Bool;
+  port data_out: out UInt<32>;
+
+  wire request: UInt<32>;
+  wire reply: UInt<32>;
+  wire occupied: Bool;
+  wire waiting: Bool;
+  let dispatch: Bool = occupied and not waiting;
+  let index_word: UInt<4> = request.trunc<4>();
+  let can_write: Bool = (not dispatch) or (index_word != wr_addr);
+
+  comb
+    accept = not waiting;
+    wr_ready = can_write;
+  end comb
+
+  inst reader: MultiWait
+    clk <- clk;
+    rst <- rst;
+    addr_in <- addr_in.zext<32>();
+    permit <- ctrl_permit;
+    issue_ready <- ctrl_issue_ready;
+    mem_valid <- waiting and ctrl_mem_valid;
+    mem_data <- reply;
+    request_addr -> request;
+    occupied -> occupied;
+    waiting -> waiting;
+    retired -> valid;
+    data_out -> data_out;
+  end inst reader
+
+  inst storage: DataMemSm
+    clk <- clk;
+    rd_port.en <- dispatch;
+    rd_port.addr <- index_word;
+    rd_port.data -> reply;
+    wr_port.en <- wr_en and can_write;
+    wr_port.addr <- wr_addr;
+    wr_port.data <- wr_data;
+  end inst storage
+end module BufferedRead

@@ -614,6 +614,7 @@ stale data in flushed regs is a hazard.
 `valid_r` per-stage for output gating:
 - `valid_r <= start;` in first-stage `seq` overrides default (=1)
 - `done = valid_r;` in last-stage `comb` signals pipeline output valid
+- `waiting = fsm_busy;` in a wait-stage `comb` exports whether its FSM is outside idle
 
 ---
 
