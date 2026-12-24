@@ -62,4 +62,4 @@ theorem starvation (r : Run x) (i : Nat) (waiting : busy (cycle x i) = true)
 #print axioms conservation
 #print axioms eventual_delivery
 #print axioms starvation
-end Pipe
+@IDS@

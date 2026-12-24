@@ -60,6 +60,7 @@ theorem @DELIVERY@ (r : Run x) (fair : FairRun x)
   exact (@COMPOSE@) n
 
 @LIVENESS@
+@GHOST@
 #print axioms eventual_delivery
 #print axioms conservation
 #print axioms ordered_payloads

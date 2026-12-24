@@ -251,6 +251,10 @@ pub(super) fn prepare(p: &PipelineDecl) -> Result<(String, String)> {
     let mut links = vec![];
     let mut facts = vec![];
     let mut fair = vec![];
+    let mut paths = String::new();
+    let mut tracks = String::new();
+    let mut tag = "id".to_string();
+    let mut input_ok = "source_ok".to_string();
     let mut flows = String::new();
     let mut compose = "flow0".to_owned();
     let mut chain = String::new();
@@ -317,6 +321,37 @@ pub(super) fn prepare(p: &PipelineDecl) -> Result<(String, String)> {
         // accumulates left-to-right as Account.chain appends each stage.
         let right = ".2".repeat(i);
         let left = ".1".repeat(n - i - 1);
+        // Use the same RTL Link as the payload proof. The tag is held on
+        // stalls and transferred from the previous stage on advances.
+        let path = if i == 0 {
+            String::new()
+        } else {
+            format!("Ghost.join (path{} x) ", i - 1)
+        };
+        writeln!(
+            paths,
+            "def path{i} (x : Nat → State) := {path}(Ghost.stage
+  (fun k => cell{i} (x (k+1))) (fun k => enter{i} (x (k+1)))
+  (fun k => stop{i} (x (k+1))) (fun k => kill{i} (x (k+1))) {tag})"
+        )
+        .unwrap();
+        let join = if i == 0 {
+            String::new()
+        } else {
+            format!("step{}.joined ", i - 1)
+        };
+        write!(
+            tracks,
+            "have step{i} : Ghost.Tracks (valueAt x) (arrivals x) id (path{i} x) (FairRun x) :=
+    {join}(Ghost.track (enter := fun k => enter{i} (x (k+1))) (input := {tag})
+      (cell := fun k => cell{i} (x (k+1))) (stop := fun k => stop{i} (x (k+1)))
+      (kill := fun k => kill{i} (x (k+1))) {input_ok} h{i}
+      (fun k => (links k){right}.1) (fun (f : FairRun x) => f{right}.1))
+  "
+        )
+        .unwrap();
+        tag = format!("(path{i} x).tag");
+        input_ok = format!("step{i}.data");
         let part = if i == 0 { "" } else { ".2" };
         fair.push(format!(
             "Fair (fun k => cell{i} (x (k+1))) (fun k => stop{i} (x (k+1)))"
@@ -363,6 +398,20 @@ def canceled (s : State) := {canceled}"
         }
     }
     links.push("datapath s t".into());
+    write!(tracks, "exact step{last}").unwrap();
+    let ghost = include_str!("../../proofs/lean_yosys/Prove/Ghost.lean.in")
+        .replace("@PATHS@", &paths)
+        .replace("@TRACKS@", &tracks)
+        .replace("@LAST_PATH@", &format!("path{last} x"))
+        .replace("@ID_FAIR@", if multi { "FairGuards" } else { "FairRun" })
+        .replace(
+            "@ADVANCES@",
+            if multi {
+                "(fair_advances r fair)"
+            } else {
+                "fair"
+            },
+        );
     Ok((
         proof.finish(
             [HEADER, TEMPLATE]
@@ -372,6 +421,7 @@ def canceled (s : State) := {canceled}"
                 .replace("@STAGES@", &stages)
                 .replace("@CLEAR@", &clear.join(" ∧ "))
                 .replace("@LINKS@", &links.join(" ∧\n    "))
+                .replace("@GHOST@", &ghost)
                 .replace("@FACTS@", &facts.join(","))
                 .replace("@CHAIN@", &chain)
                 .replace(

@@ -293,8 +293,16 @@ pub(super) fn prepare(p: &PipelineDecl, reset: &str) -> Result<(String, String)>
         )
     };
     let (machine, count) = machine(p, mid, worker, &launch, "false", "false")?;
+    let path = if worker {
+        include_str!("../../../proofs/lean_yosys/Prove/WorkerPath.lean.in")
+    } else {
+        include_str!("../../../proofs/lean_yosys/Prove/ResponsePath.lean.in")
+    };
+    let ids = include_str!("../../../proofs/lean_yosys/Prove/WaitIDs.lean.in")
+        .replace("@WAIT_PATH@", path);
     let lean = [HEADER, &machine, &tail]
         .concat()
+        .replace("@IDS@", &ids)
         .replace("@RESET@", reset)
         .replace("@MID@", &prefix);
     Ok((

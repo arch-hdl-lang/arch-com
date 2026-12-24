@@ -1,0 +1,42 @@
+
+-- The request and response types can differ. Track occupancy across the
+-- sample boundary, leaving payload checks to the request/response proofs.
+def token (v : Bool) : Packet Bool := ⟨v,false⟩
+def arrivals (x : Nat → State) (k : Nat) := token (!busy (cycle x k))
+def paused (x : Nat → State) (k : Nat) := busy (cycle x k)
+def neverKill (_ : Nat) := false
+
+@WAIT_PATH@
+
+theorem ghost_conservation (r : Run x) (i n : Nat) :
+    (history (ghost x).sent n).count i + ((ghost x).held n).count i =
+      if i < n ∧ (arrivals x i).valid = true then 1 else 0 := by
+  have h := (tracks r).partition i n
+  have empty : history (ghost x).lost n = [] := by
+    clear h
+    induction n with
+    | zero => rfl
+    | succ k ih => rw [history, ih, no_loss]; rfl
+  simpa only [Ghost.Path.finished, empty, List.count_nil, Nat.add_zero] using h
+
+theorem ghost_order (r : Run x) (n : Nat) :
+    (history (ghost x).sent n ++ (ghost x).held n).Sublist
+      (history (Ghost.ids (arrivals x) id) n) := ((tracks r).balance n).ordered
+
+theorem exactly_once (r : Run x) (fair : FairRun x) (i : Nat)
+    (accepted : (arrivals x i).valid = true) :
+    ∃ b, i < b ∧ ∀ n, b ≤ n →
+      (history (ghost x).sent n).count i = 1 ∧ ((ghost x).held n).count i = 0 := by
+  obtain ⟨b,ib,done⟩ := (tracks r).once fair i accepted
+  refine ⟨b,ib,?_⟩
+  intro n bn
+  have gone := (done n bn).2
+  have h := ghost_conservation r i n
+  simp [show i < n by omega,accepted,gone] at h
+  exact ⟨h,gone⟩
+
+#print axioms ghost_erasure
+#print axioms ghost_conservation
+#print axioms ghost_order
+#print axioms exactly_once
+end Pipe

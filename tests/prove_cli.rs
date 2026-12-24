@@ -312,6 +312,10 @@ fn pipeline_rtl_proofs_and_mutations() {
                 && log.contains("Pipe.ordered_payloads")
                 && log.contains("Pipe.lossless")
                 && log.contains("Pipe.eventual_delivery")
+                && log.contains("Pipe.ghost_order")
+                && log.contains("Pipe.ghost_conservation")
+                && log.contains("Pipe.ghost_erasure")
+                && log.contains("Pipe.exactly_once")
                 && !log.contains("sorryAx"),
             "{log}"
         );
@@ -419,6 +423,10 @@ fn pipeline_wait_delivery_and_mutations() {
                 && log.contains("Pipe.conservation")
                 && log.contains("Pipe.ordered_payloads")
                 && log.contains("Pipe.eventual_delivery")
+                && log.contains("Pipe.ghost_order")
+                && log.contains("Pipe.ghost_conservation")
+                && log.contains("Pipe.ghost_erasure")
+                && log.contains("Pipe.exactly_once")
                 && log.contains("Pipe.starvation")
                 && !log.contains("sorryAx"),
             "{log}"
@@ -479,6 +487,10 @@ fn pipeline_multi_wait_and_mutations() {
                 && log.contains("Pipe.phase_step")
                 && log.contains("Pipe.conservation")
                 && log.contains("Pipe.eventual_delivery")
+                && log.contains("Pipe.ghost_order")
+                && log.contains("Pipe.ghost_conservation")
+                && log.contains("Pipe.ghost_erasure")
+                && log.contains("Pipe.exactly_once")
                 && log.contains("Pipe.starvation")
                 && !log.contains("sorryAx"),
             "{log}"
@@ -583,6 +595,10 @@ fn pipeline_wait_chain_and_mutations() {
             ok && log.contains(&format!("PROVED {name} via Lean: {count} waiting stages"))
                 && log.contains("Pipe.exact_history")
                 && log.contains("Pipe.eventual_delivery")
+                && log.contains("Pipe.ghost_order")
+                && log.contains("Pipe.ghost_conservation")
+                && log.contains("Pipe.ghost_erasure")
+                && log.contains("Pipe.exactly_once")
                 && log.contains("Pipe.conservation")
                 && log.contains("Pipe.ordered_payloads")
                 && !log.contains("sorryAx"),
@@ -630,9 +646,38 @@ fn pipeline_wait_control_and_mutations() {
     assert!(
         ok && log.contains("Pipe.delivery_or_flush")
             && log.contains("Pipe.eventual_delivery")
+            && log.contains("Pipe.ghost_order")
+            && log.contains("Pipe.ghost_conservation")
+            && log.contains("Pipe.ghost_erasure")
+            && log.contains("Pipe.exactly_once")
             && log.contains("Pipe.conservation")
             && log.contains("Pipe.ordered_payloads")
             && !log.contains("sorryAx"),
+        "{log}"
+    );
+    let regression = Command::new("lake")
+        .current_dir("proofs/lean_yosys")
+        .args(["env", "lean", "GhostRegression.lean"])
+        .output()
+        .unwrap();
+    assert!(regression.status.success(), "{}", report(regression));
+
+    // A ghost that reuses ID zero must fail even with the original RTL.
+    let proof = std::fs::read_to_string(dir.join("Pipeline.lean")).unwrap();
+    let alias = proof.replacen("kill0 (x (k+1))) id)", "kill0 (x (k+1))) (fun _ => 0))", 1);
+    assert_ne!(proof, alias);
+    let file = dir.join("Alias.lean");
+    std::fs::write(&file, alias).unwrap();
+    let out = Command::new("lake")
+        .current_dir("proofs/lean_yosys")
+        .args(["env", "lean", "-s131072"])
+        .arg(file)
+        .output()
+        .unwrap();
+    let ok = out.status.success();
+    let log = report(out);
+    assert!(
+        !ok && log.contains("error:") && log.contains("path0"),
         "{log}"
     );
     reject_mutation(
