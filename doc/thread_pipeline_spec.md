@@ -137,6 +137,12 @@ if (flush_cond) begin
 end
 ```
 
+Both backends sample the flush condition before the edge updates. A flush
+overrides the next valid bit and aborts an active wait even during a stall.
+It cannot retract a word already transferred on that edge. With `clear`,
+registers with reset values also return to those values. See the
+[Lean proof contract](arch_prove.md#stalls-flushes-and-fairness).
+
 ### Fast Path
 
 In state 0 (idle), the compiler checks if the *first* wait condition is *already* true when upstream data arrives. If so, the stage skips straight past state 1 (the dedicated wait state) on the very same clock edge:

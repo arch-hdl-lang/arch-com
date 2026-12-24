@@ -216,3 +216,62 @@ theorem unblock {busy downstream : Nat → Bool}
       | true => exact .inl (hold k h d)
     · exact .inr done
 end YosysLean.Pipeline
+
+namespace YosysLean.Pipeline
+variable {α : Type} {a b c d e : Nat → List α}
+
+/-- Track an arrival through a stage even if later words are flushed. -/
+def Resolves (arrival departure canceled : Nat → List α) : Prop :=
+  ∀ i w, w ∈ arrival i → ∃ j, i ≤ j ∧ (w ∈ departure j ∨ w ∈ canceled j)
+
+theorem Resolves.trans (ab : Resolves a b d) (bc : Resolves b c e) :
+    Resolves a c (fun k => d k ++ e k) := by
+  intro i w h
+  obtain ⟨j,ij,out | lost⟩ := ab i w h
+  · obtain ⟨k,jk,done⟩ := bc j w out
+    exact ⟨k,Nat.le_trans ij jk,done.imp_right (fun g => List.mem_append_right _ g)⟩
+  · exact ⟨j,ij,.inr (List.mem_append_left _ lost)⟩
+
+variable {cell enter : Nat → Packet α} {stall kill : Nat → Bool}
+
+theorem resolve (step : ∀ k, Link (cell k) (enter k) (cell (k+1)) (stall k) (kill k))
+    (fair : Fair cell stall) :
+    Resolves (fun k => words (enter k)) (fun k => words (send (cell k) (stall k)))
+      (fun k => cancel (cell k) (enter k) (stall k) (kill k)) := by
+  intro i w arrival
+  let done := fun k => w ∈ words (send (cell k) (stall k)) ∨
+    w ∈ cancel (cell k) (enter k) (stall k) (kill k)
+  change ∃ j, i ≤ j ∧ done j
+  apply Classical.byContradiction
+  intro never
+  have keep (k) (le : i ≤ k) (h : w ∈ words (cell k) ++ words (enter k)) :
+      w ∈ words (cell (k+1)) := by
+    have g := (account (step k)).payloads.mem_iff.mp h
+    simp only [List.mem_append] at g
+    rcases g with (out | saved) | lost
+    · exact False.elim (never ⟨k,le,.inl out⟩)
+    · exact saved
+    · exact False.elim (never ⟨k,le,.inr lost⟩)
+  have held : ∀ k, i+1 ≤ k → w ∈ words (cell k) := by
+    intro k le
+    induction le with
+    | refl =>
+      obtain ⟨blocked,v,d⟩ := step i
+      cases st : stall i with
+      | true => simp [words,blocked st] at arrival
+      | false =>
+        cases kl : kill i with
+        | true => exact False.elim (never ⟨i,Nat.le_refl _,.inr (by simpa [cancel,candidate,st,kl] using arrival)⟩)
+        | false =>
+          simp [words] at arrival
+          simp [st,kl,arrival.1] at v
+          simp [words,v,d v,st,arrival.2]
+    | @step k hk ih => exact keep k (Nat.le_trans (Nat.le_succ i) hk) (List.mem_append_left _ ih)
+  have valid : (cell (i+1)).valid = true := by
+    apply Classical.byContradiction
+    intro bad
+    have h := held (i+1) (Nat.le_refl _)
+    simp [words,bad] at h
+  obtain ⟨j,le,free⟩ := fair _ valid
+  exact never ⟨j,by omega,.inl (by simpa [send,free] using held j le)⟩
+end YosysLean.Pipeline

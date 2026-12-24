@@ -106,6 +106,7 @@ Five paths:
 5. **Lean RTL proofs** — [`arch prove`](doc/arch_prove.md) checks generated FIFO, pipeline and arbiter RTL with Yosys and Lean. Pipeline proofs track conservation, ordering and payload integrity across stalls and flushes. They also prove eventual delivery under explicit fairness assumptions, including pipelines with independently waiting stages and multiple `wait until` and `do ... until` phases. FIFO proofs cover conservation, ordering and delivery under fairness assumptions. Arbiter proofs cover grant exclusivity, priority, lock ownership and bounded round-robin fairness for continuously eligible requesters.
 
 ```sh
+arch prove tests/pipeline_wait_control.arch        # waits, stalls and flushes
 arch prove tests/pipeline_wait_chain.arch          # independently waiting stages
 arch prove tests/pipeline_multi_wait.arch          # three independently timed waits
 arch prove tests/pipeline_wait_stage.arch          # variable-latency memory response

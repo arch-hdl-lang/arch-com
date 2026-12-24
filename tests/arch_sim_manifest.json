@@ -110,6 +110,15 @@
       ]
     },
     {
+      "name": "pipeline_wait_control",
+      "arch_files": [
+        "tests/pipeline_wait_control.arch"
+      ],
+      "tb_files": [
+        "tests/pipeline_wait_control_tb.cpp"
+      ]
+    },
+    {
       "name": "pipeline_wait_stage",
       "arch_files": [
         "tests/pipeline_wait_stage.arch"

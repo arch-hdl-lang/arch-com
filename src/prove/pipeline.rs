@@ -221,13 +221,6 @@ pub(super) fn prepare(p: &PipelineDecl) -> Result<(String, String)> {
         return wait::prepare(p, &reset);
     }
     let multi = count > 1;
-    if multi
-        && (!p.flush_directives.is_empty()
-            || !p.stall_conds.is_empty()
-            || p.stages.iter().any(|s| s.stall_cond.is_some()))
-    {
-        bail!("wait pipeline proofs do not support additional stalls or flushes")
-    }
     let names: Vec<_> = p.stages.iter().map(|a| a.name.name.as_str()).collect();
     let cpu =
         !multi && p.name.name == "CpuPipe" && names == ["Fetch", "Decode", "Execute", "Writeback"];
@@ -252,6 +245,7 @@ pub(super) fn prepare(p: &PipelineDecl) -> Result<(String, String)> {
     } else {
         chain::Chain::default()
     };
+    let proof_conditions = proof.conditions;
     let mut stages = std::mem::take(&mut proof.machines);
     let mut clear = vec![];
     let mut links = vec![];
@@ -265,7 +259,6 @@ pub(super) fn prepare(p: &PipelineDecl) -> Result<(String, String)> {
     // A downstream stall blocks every preceding stage.
     for (i, stage) in p.stages.iter().enumerate().rev() {
         if multi {
-            writeln!(stages, "def kill{i} (_s : State) := false").unwrap();
             continue;
         }
         let mut stop = vec![];
@@ -394,7 +387,7 @@ def canceled (s : State) := {canceled}"
                 .replace("@COMPOSE@", &compose),
         ),
         if multi {
-            format!("{count} waiting stages, conservation, ordered payloads and eventual delivery under per-phase guard fairness")
+            format!("{count} waiting stages, conservation, ordered payloads and eventual delivery under per-phase guard fairness{}",proof_conditions)
         } else {
             format!("conservation, order and payload integrity ({desc}), eventual delivery with fair stage advances and no cancellations")
         },
