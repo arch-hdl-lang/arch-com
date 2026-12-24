@@ -1,5 +1,5 @@
 import YosysLean
-import YosysLean.Pipeline
+import YosysLean.Ghost
 
 namespace Pipe
 open YosysLean.Pipeline

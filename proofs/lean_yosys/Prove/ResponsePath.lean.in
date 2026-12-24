@@ -1,0 +1,54 @@
+def fetch (x : Nat → State) (k : Nat) := token (front (cycle x k)).valid
+def service (x : Nat → State) (k : Nat) :=
+  token (busy (cycle x k) || (result (cycle x k)).valid)
+def publish (x : Nat → State) (k : Nat) := token (last (cycle x k)).valid
+def fetchPath (x : Nat → State) :=
+  Ghost.stage (fetch x) (arrivals x) (paused x) neverKill id
+def servicePath (x : Nat → State) :=
+  Ghost.join (fetchPath x) (Ghost.stage (service x) (fetchPath x).out (paused x)
+    neverKill (fetchPath x).tag)
+def ghost (x : Nat → State) :=
+  Ghost.join (servicePath x) (Ghost.stage (publish x) (servicePath x).out
+    (fun _ => false) neverKill (servicePath x).tag)
+
+theorem no_loss (x : Nat → State) (k : Nat) : (ghost x).lost k = [] := rfl
+
+theorem ghost_erasure (x : Nat → State) (k : Nat) :
+    ((ghost x).out k).valid = (last (cycle x k)).valid := by
+  simp [ghost,Ghost.join,Ghost.stage,publish,token,send]
+
+theorem tracks (r : Run x) :
+    Ghost.Tracks (fun _ => false) (arrivals x) id (ghost x) (FairRun x) := by
+  obtain ⟨_,a,b,c,d⟩ := clear (r.step 0) r.start
+  have links := fun k => transition (r.step (k+1)) (r.active k) (r.active (k+1)) (invariant r k)
+  have f : Ghost.Tracks (fun _ => false) (arrivals x) id (fetchPath x) (FairRun x) := by
+    apply Ghost.track (cell := fetch x) (stop := paused x) (kill := neverKill)
+    · exact fun _ _ => rfl
+    · exact a
+    · intro k
+      obtain ⟨h,v,_⟩ := (links k).2.1
+      exact ⟨h,v,fun _ => by cases paused x k <;> rfl⟩
+    · exact fun fair i _ => eventually_idle r fair i
+  have m : Ghost.Tracks (fun _ => false) (arrivals x) id (servicePath x) (FairRun x) := by
+    apply f.joined
+    apply Ghost.track (cell := service x) (stop := paused x) (kill := neverKill) f.data
+    · simp [service,token,cycle,b,c]
+    · intro k
+      have next : busy (cycle x (k+1)) =
+          ((busy (cycle x k) || (issue (cycle x k)).valid) && !ready (cycle x k)) :=
+        (links k).2.2.1
+      have v : (result (cycle x (k+1))).valid = (sample (cycle x k)).valid := by
+        simpa [cycle,send] using (links k).2.2.2.1.2.1
+      cases u : busy (cycle x k) <;> cases g : ready (cycle x k) <;>
+        simp [Link, service,token,paused,neverKill,fetchPath,Ghost.stage,fetch,send,next,v,
+          sample,issue,u,g]
+    · exact fun fair i _ => eventually_idle r fair i
+  apply m.joined
+  apply Ghost.track (cell := publish x) (stop := fun _ => false) (kill := neverKill) m.data
+  · exact d
+  · intro k
+    have v : (last (cycle x (k+1))).valid = (result (cycle x k)).valid := by
+      simpa [cycle,send] using (links k).2.2.2.2.1.2.1
+    cases u : busy (cycle x k) <;>
+      simp [Link,publish,token,neverKill,servicePath,Ghost.join,Ghost.stage,service,send,paused,v,result,u]
+  · exact fun _ i _ => ⟨i,Nat.le_refl _,rfl⟩

@@ -241,7 +241,7 @@ pub fn run(args: Args) -> Result<()> {
                 .chain(std::iter::once(item))
                 .cloned()
                 .collect();
-            let summary = format!("via Lean: {contract}");
+            let summary = format!("via Lean: {contract}, exactly-once resolution by ghost ID");
             (
                 "pipeline",
                 "Pipeline.lean",
@@ -326,7 +326,7 @@ write_smt2 -wires {stem}.smt2
     if stem == "fifo" {
         build.push("YosysLean.Fifo");
     } else if stem == "pipeline" {
-        build.push("YosysLean.Pipeline");
+        build.push("YosysLean.Ghost");
     }
     execute(project, "lake", &build)?;
     execute(

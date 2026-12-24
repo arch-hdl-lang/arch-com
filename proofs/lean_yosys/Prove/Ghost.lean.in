@@ -1,0 +1,41 @@
+def arrivals (x : Nat → State) (k : Nat) := enter0 (x (k+1))
+def valueAt (x : Nat → State) (i : Nat) := (arrivals x i).data
+
+@PATHS@
+def ghost (x : Nat → State) := @LAST_PATH@
+
+theorem tracks (r : Run x) :
+    Ghost.Tracks (valueAt x) (arrivals x) id (ghost x) (FairRun x) := by
+  obtain ⟨@FACTS@,_⟩ := clear (r.step 0) r.start
+  have links := fun k => transition (r.step (k+1)) (r.active k) (r.active (k+1))@AT@
+  have source_ok : Ghost.Matches (valueAt x) (arrivals x) id := fun _ _ => rfl
+  @TRACKS@
+
+-- IDs disappear when projected back to the RTL's payload trace.
+theorem ghost_erasure (r : Run x) (k : Nat) :
+    ((ghost x).sent k).map (valueAt x) = retired (x (k+1)) ∧
+    ((ghost x).held k).map (valueAt x) = pending (x (k+1)) ∧
+    ((ghost x).lost k).map (valueAt x) = canceled (x (k+1)) :=
+  ⟨Ghost.erase ((tracks r).data k), (tracks r).held k, (tracks r).lost k⟩
+
+theorem ghost_order (r : Run x) (n : Nat) :
+    (history (ghost x).sent n ++ (ghost x).held n).Sublist
+      (history (Ghost.ids (arrivals x) id) n) :=
+  ((tracks r).balance n).ordered
+
+theorem ghost_conservation (r : Run x) (i n : Nat) :
+    (ghost x).finished i n + ((ghost x).held n).count i =
+      if i < n ∧ (arrivals x i).valid = true then 1 else 0 :=
+  (tracks r).partition i n
+
+theorem exactly_once (r : Run x) (fair : @ID_FAIR@ x)
+    (i : Nat) (accepted : (arrivals x i).valid = true) :
+    ∃ b, i < b ∧ ∀ n, b ≤ n →
+      (history (ghost x).sent n).count i + (history (ghost x).lost n).count i = 1 ∧
+      ((ghost x).held n).count i = 0 :=
+  (tracks r).once @ADVANCES@ i accepted
+
+#print axioms ghost_erasure
+#print axioms ghost_order
+#print axioms ghost_conservation
+#print axioms exactly_once

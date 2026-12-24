@@ -1,0 +1,25 @@
+def occupied (x : Nat → State) (k : Nat) :=
+  token (busy (cycle x k) || complete (cycle x k))
+def ghost (x : Nat → State) :=
+  Ghost.stage (occupied x) (arrivals x) (paused x) neverKill id
+
+theorem no_loss (x : Nat → State) (k : Nat) : (ghost x).lost k = [] := rfl
+
+theorem ghost_erasure (x : Nat → State) (k : Nat) :
+    ((ghost x).out k).valid = complete (cycle x k) := by
+  simp [ghost,Ghost.stage,occupied,paused,send,token,complete]
+  grind
+
+theorem tracks (r : Run x) :
+    Ghost.Tracks (fun _ => false) (arrivals x) id (ghost x) (FairRun x) := by
+  apply Ghost.track (cell := occupied x) (stop := paused x) (kill := neverKill)
+  · exact fun _ _ => rfl
+  · obtain ⟨a,b⟩ := clear (r.step 0) r.start
+    simp [occupied,token,cycle,a,b]
+  · intro k
+    have h : busy (cycle x (k+1)) = !ready (cycle x k) ∧
+        complete (cycle x (k+1)) = ready (cycle x k) :=
+      transition (r.step (k+1)) (r.active k) (r.active (k+1)) (legalAt r k)
+    cases b : busy (cycle x k) <;> cases g : ready (cycle x k) <;>
+      simp [Link,occupied,token,arrivals,paused,neverKill,h,b,g]
+  · exact fun fair i _ => eventually_idle r fair i

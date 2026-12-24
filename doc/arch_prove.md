@@ -64,6 +64,48 @@ and valid conditions support Bool inputs, literals and `not`, `and`, `or`.
 Use one rising-edge clock and one reset. Forward directives and additional
 payload transformations need separate contracts.
 
+### Exactly once with ghost transaction IDs
+
+Every supported pipeline proof assigns each accepted transaction its
+zero-based post-reset acceptance cycle as a Lean `Nat`. At most one
+transaction enters per edge, so IDs are unique, can have gaps and never
+wrap. No ID port or hardware register is added.
+
+The [ghost proof](../proofs/lean_yosys/YosysLean/Ghost.lean) derives a
+shadow register for each stage from the same `Link` facts checked against
+the RTL. A stall holds the ID. An advance copies the entering ID. A flush
+records the candidate ID only if valid. This distinguishes a stalled
+occupant from its replacement on a simultaneous transfer and flush.
+
+- `ghost_conservation` proves that for each ID and every prefix, the sum
+  of its retirement, cancellation and pending counts is one if accepted
+  in that prefix and zero otherwise. This excludes duplication, invention,
+  disappearance and both retiring and flushing an ID. It requires no fairness.
+- `ghost_order` proves that retired IDs followed by pending IDs are a
+  subsequence of accepted IDs, even when all payloads are equal.
+- `ghost_erasure` maps IDs back to their source payloads in retirement,
+  pending and cancellation lists for the registered payload contracts.
+  For workers and request/response designs, it checks completion validity.
+  The existing register and response proofs check data separately because
+  a sampled reply can differ from the request.
+- `exactly_once` adds progress under the applicable fairness assumptions
+  below. For every accepted ID there is a finite prefix after which its
+  retirement count plus cancellation count remains one forever and its
+  pending count remains zero. This allows valid cancellations. For workers
+  and request/response pipelines only retirement is possible.
+
+The [repeated-value regression](../proofs/lean_yosys/GhostRegression.lean)
+accepts four copies of 7. ID 0 retires as ID 1 is flushed on entry. ID 2
+stalls and is flushed in place. ID 5 retires. Assigning every transaction
+ID 0 leaves the payloads unchanged but gives four outcomes to ID 0.
+The CLI regression also mutates the generated WaitControl proof to reuse
+ID 0 and checks that Lean rejects it.
+
+```sh
+target/debug/arch prove tests/pipeline_wait_control.arch --out-dir ghost-proof
+(cd proofs/lean_yosys && lake env lean GhostRegression.lean)
+```
+
 ### Delivery under fairness
 
 For the registered pipelines above, `eventual_delivery` proves that every
@@ -216,7 +258,8 @@ Lean derives recurring advances from the output back to the input.
 Wait guards need never coincide. Under these assumptions,
 `delivery_or_flush` proves that for each accepted value at cycle i,
 the same value appears in a retirement or cancellation at some j ≥ i.
-This statement uses payload membership, without unique transaction tags.
+The separate [ghost ID proof](#exactly-once-with-ghost-transaction-ids)
+strengthens this to one outcome per transaction under the same assumptions.
 `eventual_delivery` proves the stronger ordered prefix guarantee for
 every accepted occurrence when no words are canceled. Flush signals may
 still fire on empty slots. Pipelines without flush directives discharge
