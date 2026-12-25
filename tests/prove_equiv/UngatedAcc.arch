@@ -1,0 +1,17 @@
+//! Accumulator with a clock enable, the reference for GatedAcc.
+module Acc
+  port clk: in Clock<SysDomain>;
+  port rst: in Reset<Sync>;
+  port en: in Bool;
+  port d: in UInt<8>;
+  port q: out UInt<8>;
+  reg acc: UInt<8> reset rst => 0;
+  seq on clk rising
+    if en
+      acc <= acc +% d;
+    end if
+  end seq
+  comb
+    q = acc;
+  end comb
+end module Acc

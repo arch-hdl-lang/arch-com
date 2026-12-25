@@ -1841,3 +1841,378 @@ fn combinational_partition_chained_cuts_and_partial_slice() {
         log(&out)
     );
 }
+
+const UNGATED: &str = "tests/prove_equiv/UngatedAcc.arch";
+const GATED: &str = "tests/prove_equiv/GatedAcc.arch";
+const DMA: &str = "tests/axi_dma";
+const DMA_INVARIANT: &str = "tests/prove_equiv/AxiDmaGating.lean";
+
+fn gating(gate: &Path) -> Command {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_arch"));
+    cmd.args(["prove-equiv", "--gating", "--gate"]).arg(gate);
+    cmd
+}
+
+// The theorems whose proofs Lean rejected, from the printed dependencies.
+fn gating_failures(report: &str) -> Vec<&str> {
+    ["holds", "reset", "step", "observe"]
+        .into_iter()
+        .filter(|name| {
+            let head = format!("'Gating.{name}' depends on axioms: [");
+            report
+                .split_once(&head)
+                .and_then(|(_, rest)| rest.split_once(']'))
+                .is_some_and(|(axioms, _)| axioms.contains("sorryAx"))
+        })
+        .collect()
+}
+
+fn gating_counterexample(out: Output, failed: &[&str]) {
+    let report = log(&out);
+    assert!(
+        !out.status.success()
+            && !report.contains("PROVED")
+            && report.contains("The prover found a counterexample"),
+        "{report}"
+    );
+    assert_eq!(gating_failures(&report), failed, "{report}");
+}
+
+#[test]
+fn gating_arguments_are_checked_before_proving() {
+    let out = gating(UNGATED.as_ref()).output().unwrap();
+    assert!(
+        !out.status.success() && log(&out).contains("no clkgate in the gated design"),
+        "{}",
+        log(&out)
+    );
+    // The invariant is one proposition. It cannot add assumptions.
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("inv.lean");
+    for text in [
+        "True)\naxiom bad : False\ndef extra : Prop := (True",
+        "sorry",
+        "",
+        "(True",
+        "«)» = \"(\"",
+    ] {
+        fs::write(&file, text).unwrap();
+        let out = gating(GATED.as_ref())
+            .arg("--invariant")
+            .arg(&file)
+            .output()
+            .unwrap();
+        assert!(
+            !out.status.success() && log(&out).contains("--invariant must be one Lean proposition"),
+            "{text}: {}",
+            log(&out)
+        );
+    }
+}
+
+// A clock enable moved into a latch gate, for every clock waveform.
+#[test]
+#[ignore = "requires Yosys and the pinned Lean toolchain"]
+fn gating_reference_and_mutations() {
+    let proves = |gate: &Path| {
+        let out = gating(gate).args(["--gold", UNGATED]).output().unwrap();
+        let report = log(&out);
+        assert!(
+            out.status.success()
+                && report.contains("PROVED clock gating")
+                && report.contains("1 gated register cells")
+                && report.contains("Gating.equivalence")
+                && !report.contains("sorryAx"),
+            "{report}"
+        );
+    };
+    proves(GATED.as_ref());
+
+    let tmp = tempfile::tempdir().unwrap();
+    let gate = tmp.path().join("gate.arch");
+    let source = fs::read_to_string(GATED).unwrap();
+    let enable = "gate_en = en or rst;";
+    assert_eq!(source.matches(enable).count(), 1);
+    let write = |to: &str| fs::write(&gate, source.replace(enable, to)).unwrap();
+    // Adding zero changes nothing, so the clock may also stop then.
+    write("gate_en = (en and (d != 0)) or rst;");
+    proves(&gate);
+    // Reset no longer reaches a register whose clock is stopped.
+    write("gate_en = en;");
+    gating_counterexample(
+        gating(&gate).args(["--gold", UNGATED]).output().unwrap(),
+        &["step"],
+    );
+    // Commands in the invariant file cannot supply the missing fact.
+    let file = tmp.path().join("inv.lean");
+    fs::write(&file, "True\nvariable (bad : False)\ninclude bad").unwrap();
+    let out = gating(&gate)
+        .args(["--gold", UNGATED, "--invariant"])
+        .arg(&file)
+        .output()
+        .unwrap();
+    assert!(
+        !out.status.success() && !log(&out).contains("PROVED"),
+        "{}",
+        log(&out)
+    );
+    // The clock stops on cycles that should accumulate.
+    write("gate_en = (en and d[0]) or rst;");
+    gating_counterexample(
+        gating(&gate).args(["--gold", UNGATED]).output().unwrap(),
+        &["step"],
+    );
+    // Without the latch an enable that changes while the clock is high
+    // makes an extra edge.
+    assert_eq!(source.matches("kind latch;").count(), 1);
+    fs::write(&gate, source.replace("kind latch;", "kind and;")).unwrap();
+    gating_counterexample(
+        gating(&gate).args(["--gold", UNGATED]).output().unwrap(),
+        &["step"],
+    );
+
+    // This gate changes behaviour, so removing it is the wrong reference.
+    gating_counterexample(gating(GATED.as_ref()).output().unwrap(), &["step"]);
+
+    // A gate driven from a pin is meant to change behaviour. The design also
+    // has a register on a clock derived without a clkgate, which is the
+    // same in both models.
+    gating_counterexample(
+        gating("tests/cvdp/APBGlobalHistoryRegister.arch".as_ref())
+            .output()
+            .unwrap(),
+        &["step"],
+    );
+
+    // A gate that clocks nothing would make the comparison vacuous.
+    fs::write(
+        &gate,
+        source.replace("seq on gclk rising", "seq on clk rising"),
+    )
+    .unwrap();
+    let out = gating(&gate).output().unwrap();
+    assert!(
+        !out.status.success() && log(&out).contains("no register is clocked from a clock gate"),
+        "{}",
+        log(&out)
+    );
+}
+
+fn dma_with(file: &str, from: &str, to: &str) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    for entry in fs::read_dir(DMA).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_some_and(|e| e == "arch") {
+            fs::copy(&path, dir.path().join(path.file_name().unwrap())).unwrap();
+        }
+    }
+    let path = dir.path().join(file);
+    let text = fs::read_to_string(&path).unwrap();
+    assert_eq!(text.matches(from).count(), 1, "{from}");
+    fs::write(path, text.replace(from, to)).unwrap();
+    dir
+}
+
+fn dma() -> Command {
+    let mut cmd = gating(DMA.as_ref());
+    cmd.args(["--top", "AxiDmaTop"]);
+    cmd
+}
+
+// Both channel clocks of the DMA stop while the channel is halted. Removing
+// the gates must not change any output.
+#[test]
+#[ignore = "requires Yosys and the pinned Lean toolchain"]
+fn gating_axi_dma() {
+    let out = dma().args(["--invariant", DMA_INVARIANT]).output().unwrap();
+    let report = log(&out);
+    assert!(
+        out.status.success()
+            && report
+                .contains("PROVED clock gating via Lean for AxiDmaTop: 23 gated register cells")
+            && report.contains("Gating.equivalence")
+            && report.contains("Gating.reset")
+            && !report.contains("sorryAx"),
+        "{report}"
+    );
+}
+
+#[test]
+#[ignore = "requires Yosys and the pinned Lean toolchain"]
+fn gating_axi_dma_mutations() {
+    let top = "mm2s_clk_en_w = rst | ~mm2s_halted_w | mm2s_fsm_start_w | mm2s_sg_start_w | mm2s_sg_active;";
+    let cases: [(&str, &str, &[&str]); 4] = [
+        // Reset cannot reach a halted channel, nor establish the invariant.
+        ("rst | ~mm2s_halted_w", "~mm2s_halted_w", &["reset", "step"]),
+        // A start pulse fires into a stopped clock and is lost.
+        (
+            "mm2s_fsm_start_w | mm2s_sg_start_w",
+            "mm2s_sg_start_w",
+            &["step"],
+        ),
+        (
+            "mm2s_fsm_start_w | mm2s_sg_start_w",
+            "mm2s_fsm_start_w",
+            &["step"],
+        ),
+        // The clock stops between descriptors of a running chain, and the
+        // engine can then be outside Idle with the flag clear.
+        (
+            "mm2s_sg_start_w | mm2s_sg_active",
+            "mm2s_sg_start_w",
+            &["holds", "step"],
+        ),
+    ];
+    std::thread::scope(|s| {
+        for (from, to, failed) in cases {
+            s.spawn(move || {
+                assert_eq!(top.matches(from).count(), 1);
+                let dir = dma_with("AxiDmaTop.arch", top, &top.replace(from, to));
+                let mut cmd = gating(dir.path());
+                cmd.args(["--top", "AxiDmaTop", "--invariant", DMA_INVARIANT]);
+                gating_counterexample(cmd.output().unwrap(), failed);
+            });
+        }
+        // Without the invariant the step must cover unreachable states.
+        s.spawn(|| gating_counterexample(dma().output().unwrap(), &["step"]));
+        // An invariant the design does not preserve is rejected. It is also
+        // too weak for the step.
+        s.spawn(|| {
+            let tmp = tempfile::tempdir().unwrap();
+            let file = tmp.path().join("inv.lean");
+            fs::write(&file, "Gate.«n_mm2s_sg.state_r» s ≠ 1").unwrap();
+            gating_counterexample(
+                dma().arg("--invariant").arg(&file).output().unwrap(),
+                &["holds", "step"],
+            );
+        });
+        // The enable of an AND gate depends on registers the gate clocks.
+        s.spawn(|| {
+            let dir = dma_with("ClkGateDma.arch", "kind latch;", "kind and;");
+            let out = gating(dir.path())
+                .args(["--top", "AxiDmaTop"])
+                .output()
+                .unwrap();
+            assert!(
+                !out.status.success() && log(&out).contains("cannot be modelled"),
+                "{}",
+                log(&out)
+            );
+        });
+    });
+}
+
+const GPV_INVARIANT: &str = "tests/prove_equiv/Nic400GatedGpv.lean";
+
+fn gated_gpv(from: &str, to: &str) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    for name in [
+        "Nic400GatedGpv.arch",
+        "Nic400GpvIcg.arch",
+        "Nic400GpvPaths.arch",
+        "Nic400GpvRegs.arch",
+        "Nic400CChannelClockGate.arch",
+        "BusCChannel.arch",
+        "BusAxi4.arch",
+    ] {
+        fs::copy(
+            Path::new("examples/nic400").join(name),
+            dir.path().join(name),
+        )
+        .unwrap();
+    }
+    let path = dir.path().join("Nic400GatedGpv.arch");
+    let text = fs::read_to_string(&path).unwrap();
+    assert_eq!(text.matches(from).count(), 1, "{from}");
+    fs::write(path, text.replace(from, to)).unwrap();
+    dir
+}
+
+// The C-channel controller puts the whole block to sleep. While it is awake
+// the read path and the write path are clocked only when they have work.
+#[test]
+#[ignore = "requires Yosys and the pinned Lean toolchain"]
+fn gating_nic400_gpv_and_mutations() {
+    let run = |dir: &Path, invariant: bool| {
+        let mut cmd = gating(dir);
+        cmd.args(["--top", "Nic400GatedGpv"]);
+        if invariant {
+            cmd.args(["--invariant", GPV_INVARIANT]);
+        }
+        cmd.output().unwrap()
+    };
+    let read = "rd_en = (clk_en and (s.ar_valid or r_valid_w)) or rst;";
+    let write = "wr_en = (clk_en and ((s.aw_valid and s.w_valid) or b_valid_w)) or rst;";
+    let cases: [(&str, &str, bool, &[&str]); 7] = [
+        // A held read response is never released.
+        (
+            read,
+            "rd_en = (clk_en and s.ar_valid) or rst;",
+            true,
+            &["step"],
+        ),
+        // A write is acknowledged without reaching the registers.
+        (
+            write,
+            "wr_en = (clk_en and b_valid_w) or rst;",
+            true,
+            &["step"],
+        ),
+        // Reset cannot reach a read path whose clock is stopped. The
+        // controller is on the free clock, so reset still establishes
+        // the invariant.
+        (
+            read,
+            "rd_en = clk_en and (s.ar_valid or r_valid_w);",
+            true,
+            &["step"],
+        ),
+        // The two paths wake on each other's work.
+        (
+            read,
+            "rd_en = (clk_en and ((s.aw_valid and s.w_valid) or b_valid_w)) or rst;",
+            true,
+            &["step"],
+        ),
+        // A request reaches the block while it sleeps.
+        (
+            "s.ar_valid <- s.ar_valid and clk_en;",
+            "s.ar_valid <- s.ar_valid;",
+            true,
+            &["step"],
+        ),
+        // The controller may sleep with a write response still held, so
+        // the invariant is no longer preserved.
+        (
+            "busy = s.ar_valid or s.aw_valid or s.w_valid or r_valid_w or b_valid_w;",
+            "busy = s.ar_valid or s.aw_valid or s.w_valid or r_valid_w;",
+            true,
+            &["holds"],
+        ),
+        // Without the invariant the step covers a sleeping block that
+        // holds a response.
+        (read, read, false, &["step"]),
+    ];
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            let dir = gated_gpv(read, read);
+            let out = run(dir.path(), true);
+            let report = log(&out);
+            assert!(
+                out.status.success()
+                    && report.contains(
+                        "PROVED clock gating via Lean for Nic400GatedGpv: 26 gated register cells"
+                    )
+                    && gating_failures(&report).is_empty()
+                    && !report.contains("sorryAx"),
+                "{report}"
+            );
+        });
+        for (from, to, invariant, failed) in cases {
+            s.spawn(move || {
+                let dir = gated_gpv(from, to);
+                gating_counterexample(run(dir.path(), invariant), failed);
+            });
+        }
+    });
+}

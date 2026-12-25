@@ -1,0 +1,91 @@
+import YosysLean
+set_option maxHeartbeats 300000000
+set_option maxRecDepth 65536
+
+-- Gold is the same RTL with every clock gate replaced by a wire.
+namespace Gold
+#yosys_import "gold.smt2"
+end Gold
+namespace Gate
+#yosys_import "gate.smt2"
+end Gate
+
+namespace Gating
+open Lean Elab Tactic
+
+-- Supplied with --invariant. It restricts the states the step must cover.
+def invariant (s : Gate.State) : Prop :=
+@INVARIANT@
+
+-- The clock is an input like any other. Both designs see the same waveform.
+def inputs (x : Gold.State) (y : Gate.State) : Prop :=
+  @INPUTS@
+def registers (x : Gold.State) (y : Gate.State) : Prop :=
+  @REGISTERS@
+def outputs (x : Gold.State) (y : Gate.State) : Prop :=
+  @OUTPUTS@
+
+elab "unfold_circuits" : tactic => do
+  let env ← getEnv
+  let defs := env.constants.map₂.toList.filterMap fun (n, info) =>
+    if [`Gold, `Gate].contains n.getPrefix && !n.getString!.startsWith "_" && info.isDefinition
+    then some (mkIdent n) else none
+  let ids := defs.toArray
+  evalTactic (← `(tactic| simp only [$[$ids:ident],*, invariant, inputs, registers, outputs,
+    YosysLean.equalBool, YosysLean.equalBits] at *))
+
+-- The invariant is a fact about the gated design alone.
+theorem holds (y y' : Gate.State) (gate : Gate.s_t y y') (inv : invariant y) :
+    invariant y' := by
+  cases y; cases y'
+  trace "Checking that the invariant is preserved"
+  unfold_circuits <;> bv_decide (config := {timeout := 300})
+
+-- A rising edge under reset establishes it from any state.
+theorem reset (y y' : Gate.State) (gate : Gate.s_t y y')
+    (low : Gate.n_@CLOCK@ y = false) (high : Gate.n_@CLOCK@ y' = true)
+    (before : Gate.n_@RESET@ y = @ACTIVE@) (after : Gate.n_@RESET@ y' = @ACTIVE@) :
+    invariant y' := by
+  cases y; cases y'
+  trace "Checking that reset establishes the invariant"
+  unfold_circuits <;> bv_decide (config := {timeout := 300})
+
+-- One step of the free-running model. Between two samples the clock may
+-- rise, fall or hold, and every other input may change.
+theorem step (x x' : Gold.State) (y y' : Gate.State)
+    (gold : Gold.s_t x x') (gate : Gate.s_t y y')
+    (now : inputs x y) (next : inputs x' y') (same : registers x y) (inv : invariant y) :
+    registers x' y' := by
+  cases x; cases x'; cases y; cases y'
+  trace "Checking that every register stays equal"
+  unfold_circuits <;> bv_decide (config := {timeout := 300})
+
+theorem observe (x : Gold.State) (y : Gate.State) (now : inputs x y) (same : registers x y) :
+    outputs x y := by
+  cases x; cases y
+  trace "Checking every output"
+  unfold_circuits <;> bv_decide (config := {timeout := 300})
+
+-- From equal register contents that satisfy the invariant, the gated and
+-- ungated designs agree on every output at every sample, for every clock
+-- waveform and input sequence.
+theorem equivalence (x : Nat → Gold.State) (y : Nat → Gate.State)
+    (gold : ∀ n, Gold.s_t (x n) (x (n + 1))) (gate : ∀ n, Gate.s_t (y n) (y (n + 1)))
+    (same : ∀ n, inputs (x n) (y n))
+    (start : registers (x 0) (y 0)) (inv : invariant (y 0)) (n : Nat) :
+    outputs (x n) (y n) := by
+  have all : ∀ n, registers (x n) (y n) ∧ invariant (y n) := by
+    intro n
+    induction n with
+    | zero => exact ⟨start, inv⟩
+    | succ n ih =>
+      exact ⟨step _ _ _ _ (gold n) (gate n) (same n) (same (n + 1)) ih.1 ih.2,
+        holds _ _ (gate n) ih.2⟩
+  exact observe _ _ (same n) (all n).1
+
+#print axioms holds
+#print axioms reset
+#print axioms step
+#print axioms observe
+#print axioms equivalence
+end Gating

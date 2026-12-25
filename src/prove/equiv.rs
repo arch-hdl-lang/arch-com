@@ -2,6 +2,7 @@
 mod comb;
 mod extract;
 mod fixed;
+mod gating;
 mod policy;
 mod powerup;
 mod transaction;
@@ -19,8 +20,8 @@ use std::{
 #[derive(clap::Args)]
 pub struct Args {
     /// Gold module, pipeline with optional controller, or read-first BufMgr directory.
-    #[arg(long)]
-    gold: PathBuf,
+    #[arg(long, required_unless_present = "gating")]
+    gold: Option<PathBuf>,
     /// Gate module, pipeline with optional controller, or pending-write BufMgr directory.
     #[arg(long)]
     gate: PathBuf,
@@ -42,6 +43,12 @@ pub struct Args {
     /// Prove a matched internal boundary (GOLD=GATE or NAME), in dependency order.
     #[arg(long, requires = "partition", value_name = "GOLD=GATE")]
     cut: Vec<String>,
+    /// Compare a clock-gated design, a file or a directory, with --gold or else with itself after every clkgate is replaced by a wire.
+    #[arg(long, conflicts_with_all = ["gate_staged_ops","comb","partition","transactions","policy","gold_top","gate_top"])]
+    gating: bool,
+    /// One Lean proposition over `s : Gate.State` that the gated design preserves.
+    #[arg(long, requires = "gating")]
+    invariant: Option<PathBuf>,
     /// Compare UInt transports under a shared flush policy using each pipeline’s flush directives.
     #[arg(long, conflicts_with = "gate_staged_ops")]
     transactions: bool,
@@ -135,7 +142,16 @@ fn compile(dir: &Path, profile: ram::Profile) -> Result<(String, String)> {
     Ok((sv, proof))
 }
 
+impl Args {
+    fn gold(&self) -> &PathBuf {
+        self.gold.as_ref().expect("clap requires --gold")
+    }
+}
+
 pub fn run(args: Args) -> Result<()> {
+    if args.gating {
+        return gating::run(args);
+    }
     if args.comb || args.partition {
         return comb::run(args);
     }
@@ -143,8 +159,8 @@ pub fn run(args: Args) -> Result<()> {
         let combined = args.gold_top.is_none();
         return transaction::run(args, combined);
     }
-    if args.gold.is_file() && args.gate.is_file() {
-        let ms = MultiSource::from_files(std::slice::from_ref(&args.gold))?;
+    if args.gold().is_file() && args.gate.is_file() {
+        let ms = MultiSource::from_files(std::slice::from_ref(args.gold()))?;
         let source = crate::parse_source_ast(&ms)?;
         if !args.transactions
             && !args.gate_staged_ops
@@ -171,13 +187,13 @@ pub fn run(args: Args) -> Result<()> {
     if args.gate_staged_ops {
         bail!("--gate-staged-ops requires ARCH pipeline files")
     }
-    if !args.gold.is_dir()
+    if !args.gold().is_dir()
         || !args.gate.is_dir()
         || args.top.as_deref().is_some_and(|name| name != "BufMgr")
     {
         bail!("expected two ARCH pipeline files or two BufMgr source directories")
     }
-    let gold = compile(&args.gold, ram::Profile::Gold).wrap_err("invalid gold design")?;
+    let gold = compile(args.gold(), ram::Profile::Gold).wrap_err("invalid gold design")?;
     let gate = compile(&args.gate, ram::Profile::Gate).wrap_err("invalid gate design")?;
     let plan = args.trace.plan(&args.out_dir);
     let (_temp, dir) = output(&args.lean_project, args.out_dir)?;
