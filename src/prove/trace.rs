@@ -761,6 +761,24 @@ fn bmc(dir: &Path, model: &str, stem: &str, script: &str, depth: u32) -> Result<
     Ok(Bmc::Hit(step))
 }
 
+/// Whether some run within the configured depth plus `extra` steps breaks an
+/// assertion of the constraint `script`. The last searched step is passed to
+/// `script`, so that it can constrain that step alone. No waveform is kept.
+pub(crate) fn reached(
+    dir: &Path,
+    model: &str,
+    stem: &str,
+    script: impl Fn(u32) -> String,
+    extra: u32,
+    plan: &Plan,
+) -> Option<Result<bool, String>> {
+    if plan.depth == 0 {
+        return None;
+    }
+    let depth = plan.depth + extra;
+    Some(bmc(dir, model, stem, &script(depth - 1), depth).map(|found| matches!(found, Bmc::Hit(_))))
+}
+
 /// Result of a bounded search for a run that breaks an assertion.
 pub(crate) enum Found {
     /// The step of the first violation, its waveform and the constraint line that failed.
