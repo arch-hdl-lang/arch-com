@@ -33,6 +33,15 @@ pub struct Args {
     /// Require combinational equivalence (automatic for clockless modules).
     #[arg(long, conflicts_with_all = ["gate_staged_ops","transactions","policy","gold_top","gate_top"])]
     comb: bool,
+    /// Prove combinational partitions and replay their SAT certificates.
+    #[arg(long, conflicts_with_all = ["gate_staged_ops","transactions","policy","gold_top","gate_top"])]
+    partition: bool,
+    /// Maximum bits per output partition (default 4).
+    #[arg(long, requires = "partition", value_parser = clap::value_parser!(u32).range(1..))]
+    partition_bits: Option<u32>,
+    /// Prove a matched internal boundary (GOLD=GATE or NAME), in dependency order.
+    #[arg(long, requires = "partition", value_name = "GOLD=GATE")]
+    cut: Vec<String>,
     /// Compare UInt transports under a shared flush policy using each pipeline’s flush directives.
     #[arg(long, conflicts_with = "gate_staged_ops")]
     transactions: bool,
@@ -127,7 +136,7 @@ fn compile(dir: &Path, profile: ram::Profile) -> Result<(String, String)> {
 }
 
 pub fn run(args: Args) -> Result<()> {
-    if args.comb {
+    if args.comb || args.partition {
         return comb::run(args);
     }
     if args.gold_top.is_some() || args.policy.is_some() {

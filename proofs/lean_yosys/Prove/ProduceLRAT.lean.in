@@ -1,0 +1,7 @@
+-- Use the same proof-producing path as bv_decide?, with stable filenames.
+open Lean.Meta Lean.Elab.Tactic.BVDecide
+elab "produce_lrat " path:str : tactic => do
+  let ctx ← BVCheck.mkContext path.getString {}
+  let g ← getMainGoal
+  let params ← Grind.mkDefaultParams {}
+  discard <| Grind.GrindM.run (params := params) <| BVTrace.evalBvTrace (.mvarIdTarget g) ctx

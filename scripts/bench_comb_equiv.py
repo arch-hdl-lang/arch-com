@@ -34,7 +34,7 @@ def verify(log, marker):
         raise RuntimeError(f"expected {marker!r} in {log}")
 
 
-def prepare(binary, base, case, mutant):
+def prepare(binary, base, case, mutant, bits):
     name, gold, old, new = case
     gate = CASES / f"{name}.arch"
     label = name + ("-mut" if mutant else "")
@@ -47,6 +47,10 @@ def prepare(binary, base, case, mutant):
     work = base / label
     log = base / f"{label}.log"
     cmd = [binary, "prove-equiv", "--gold", gold, "--gate", gate, "--out-dir", work]
+    if bits:
+        cmd.extend(["--partition", "--partition-bits", str(bits)])
+        if name == "bcd":
+            cmd.extend(["--cut", "raw_sum=subtotal"])
     measure(cmd, ROOT, log, int(mutant))
     verify(log, "The prover found a counterexample" if mutant else "PROVED combinational equivalence")
     # Use the CLI's own lowering passes in both flows. SAT branches before
@@ -67,7 +71,7 @@ sat -prove trigger 0 -show-inputs -show-outputs miter
     return work
 
 
-def bench(work, lean, env, mutant, repeat):
+def bench(work, lean, env, mutant, repeat, bits):
     rows = []
     for i in range(repeat):
         row = {}
@@ -78,11 +82,18 @@ def bench(work, lean, env, mutant, repeat):
                 verify(log, "model found: FAIL!" if mutant else "no model found: SUCCESS!")
             else:
                 row["export"] = measure(["yosys", "-s", "export.ys"], work, work / "export.log", 0)
-                row["lean"] = measure([lean, "-s131072", work / "Equiv.lean"], PROJECT, log,
+                row["lean"] = measure([lean, "-s131072", work / ("Generate.lean" if bits else "Equiv.lean")], PROJECT, log,
                                       int(mutant), env)
                 verify(log, "The prover found a counterexample" if mutant else "'Equiv.combinational'")
                 if not mutant and "sorryAx" in log.read_text():
                     raise RuntimeError(f"incomplete proof in {log}")
+                if bits and not mutant:
+                    log = work / "replay.log"
+                    row["replay"] = measure([lean, "-s131072", "-Dsat.solver=/usr/bin/false",
+                                             work / "Equiv.lean"], PROJECT, log, 0, env)
+                    verify(log, "'Equiv.combinational'")
+                    if "sorryAx" in log.read_text():
+                        raise RuntimeError(f"incomplete proof in {log}")
         rows.append(row)
     return rows
 
@@ -92,7 +103,11 @@ def main():
     parser.add_argument("out", type=Path, help="new results directory")
     parser.add_argument("--arch", type=Path, default=ROOT / "target/debug/arch")
     parser.add_argument("--repeat", type=int, default=3)
+    parser.add_argument("--partition-bits", type=int, help="split outputs and replay LRAT")
     args = parser.parse_args()
+    bits = args.partition_bits
+    if bits is not None and bits < 1:
+        parser.error("--partition-bits must be positive")
     if args.repeat < 1:
         parser.error("--repeat must be positive")
     base = args.out.resolve()
@@ -100,7 +115,7 @@ def main():
     lean = subprocess.check_output(["lake", "env", "which", "lean"], cwd=PROJECT, text=True).strip()
     paths = subprocess.check_output(["lake", "env", "printenv", "LEAN_PATH"], cwd=PROJECT, text=True)
     env = dict(os.environ, LEAN_PATH=paths.strip())
-    data = {"host": platform.platform(), "machine": platform.machine(),
+    data = {"partition_bits": bits, "host": platform.platform(), "machine": platform.machine(),
             "yosys": subprocess.check_output(["yosys", "-V"], text=True).strip(),
             "lean": subprocess.check_output([lean, "--version"], text=True).strip(), "samples": {}}
     # Show the fixed process/import cost without subtracting it from the results.
@@ -112,21 +127,31 @@ def main():
         measure([lean, "-s131072", control], PROJECT, base / "import.log", 0, env)
         for _ in range(args.repeat)
     ]
-    print("case,expected,export_ms,lean_ms,export_plus_lean_ms,sat_ms,lean_path_mib,sat_mib")
-    for case in json.loads((CASES / "cases.json").read_text()):
+    print("case,expected,export_ms,lean_ms,export_plus_lean_ms,sat_ms,lean_path_mib,sat_mib"
+          + (",replay_ms,total_ms,certificates" if bits else ""))
+    cases = json.loads((CASES / "cases.json").read_text())
+    if bits:
+        cases.append(["bcd", "tests/cvdp/bcd_adder.arch", "5'd6", "5'd5"])
+    for case in cases:
         for mutant in [False, True]:
-            work = prepare(args.arch.resolve(), base, case, mutant)
-            rows = bench(work, lean, env, mutant, args.repeat)
+            work = prepare(args.arch.resolve(), base, case, mutant, bits)
+            rows = bench(work, lean, env, mutant, args.repeat, bits)
             data["samples"][work.name] = rows
             (base / "results.json").write_text(json.dumps(data, indent=2) + "\n")
             def median(fn):
                 return round(statistics.median(map(fn, rows)), 2)
+            extra = []
+            if bits:
+                extra = ["", "", ""] if mutant else [
+                    median(lambda r: r["replay"]["ms"]),
+                    median(lambda r: sum(r[k]["ms"] for k in ("export", "lean", "replay"))),
+                    len(list(work.glob("*.lrat")))]
             print(work.name, "different" if mutant else "equal",
                   median(lambda r: r["export"]["ms"]), median(lambda r: r["lean"]["ms"]),
                   median(lambda r: r["export"]["ms"] + r["lean"]["ms"]),
                   median(lambda r: r["sat"]["ms"]),
-                  median(lambda r: max(r["export"]["rss_mib"], r["lean"]["rss_mib"])),
-                  median(lambda r: r["sat"]["rss_mib"]), sep=",", flush=True)
+                  median(lambda r: max(v["rss_mib"] for k, v in r.items() if k != "sat")),
+                  median(lambda r: r["sat"]["rss_mib"]), *extra, sep=",", flush=True)
 
 
 if __name__ == "__main__":

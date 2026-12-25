@@ -1,0 +1,22 @@
+-- Generalize both sides of a proved boundary in the unfolded downstream
+-- cone. Any extra freedom makes the local obligation stronger. Lean still
+-- checks the original implication when the generalized proof is applied.
+elab "abstract_cut " h:ident : tactic => withMainContext do
+  let f ← getFVarId h
+  let some (_,a,b) := (← f.getType).eq? | throwError "expected a cut equality"
+  let hyps := (← getLocalHyps).map (·.fvarId!)
+  let (_, _, g) ← (← getMainGoal).generalizeHyp #[{expr := a}, {expr := b}] hyps
+  replaceMainGoal [g]
+
+-- Reassemble adjacent slices using their actual positions. A gap leaves
+-- a goal, even if the generator emits a true theorem for every other bit.
+theorem cover {w start len : Nat} {x y : BitVec w}
+    (part : x.extractLsb' start len = y.extractLsb' start len)
+    (rest : ∀ i, start + len ≤ i → i < w → x.getLsbD i = y.getLsbD i) :
+    ∀ i, start ≤ i → i < w → x.getLsbD i = y.getLsbD i := by
+  intro i lo hi
+  by_cases after : start + len ≤ i
+  · exact rest i after hi
+  · have lt : i - start < len := by omega
+    simpa [BitVec.getLsbD_extractLsb', lt, Nat.add_sub_of_le lo] using
+      congrArg (fun v => v.getLsbD (i-start)) part
