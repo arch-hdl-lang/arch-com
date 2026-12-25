@@ -29,6 +29,13 @@ after reset. They therefore reject an unreset policy register even when no
 output can observe it, and policy extraction reports it as an unsupported
 transition.
 
+The FIFO, arbiter, pipeline, wait-stage and BufMgrSm tests each inject a flag
+without reset that is only ever set and gates an output. Every such design is
+rejected with the flag kept as a state bit. The dual-clock FIFO path lowers
+through `clk2fflogic` without `opt` and rejects the same flag. A custom
+`--ram-top` may hold no state at all, and a wait pipeline with an extra
+register is refused before any proof runs.
+
 ## Combinational equivalence
 
 Compare two clockless ARCH designs with the same external interface. The
