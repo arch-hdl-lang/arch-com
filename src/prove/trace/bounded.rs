@@ -316,11 +316,7 @@ pub(super) fn replay(
         let at = cycle
             .checked_sub(a.back)
             .ok_or("the counterexample names a state before reset")?;
-        let net = model.fields.get(&a.field).ok_or(format!(
-            "state field v{} is internal to the Yosys model",
-            a.field
-        ))?;
-        cubes[at as usize].push(term(net, &a.value, false)?);
+        cubes[at as usize].push(field_at(&model, a.field, &a.value, at)?);
     }
     let mut script = format!("initial\nassume {on}\nalways 1\nassume {off}\n");
     for (at, cube) in cubes.iter().enumerate() {
