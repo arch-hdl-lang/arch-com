@@ -3,6 +3,7 @@ mod arbiter;
 pub mod equiv;
 mod pipeline;
 mod ram;
+pub mod trace;
 
 use super::{run_check_multi, Codegen, MultiSource};
 use arch::ast::{
@@ -38,6 +39,8 @@ pub struct Args {
     /// Keep SV, Yosys script, SMT model and Lean proof in a new directory.
     #[arg(long)]
     out_dir: Option<PathBuf>,
+    #[command(flatten)]
+    trace: trace::TraceArgs,
 }
 
 fn literal(e: &Expr) -> Option<u32> {
@@ -357,6 +360,7 @@ pub fn run(args: Args) -> Result<()> {
         _ => unreachable!(),
     };
     let project = &args.lean_project;
+    let plan = args.trace.plan(&args.out_dir);
     let (_temp, dir) = output(project, args.out_dir)?;
     let specialize = args.width.map_or_else(String::new, |w| {
         format!("chparam -set DATA_WIDTH {w} {name}\n")
@@ -435,7 +439,13 @@ write_smt2 -wires ram.smt2
         )?);
     }
     fs::write(&proof, lean).into_diagnostic()?;
-    check_lean(project, &proof, stem == "fifo" || pool, stem == "pipeline")?;
+    check_lean(
+        project,
+        &proof,
+        stem == "fifo" || pool,
+        stem == "pipeline",
+        &plan,
+    )?;
     let scope = if let Some(d) = design {
         format!(
             ", verified ARCH module {} wiring and external read results",
@@ -472,7 +482,13 @@ fn output(
     Ok((temp, dir))
 }
 
-fn check_lean(project: &Path, proof: &Path, fifo: bool, pipeline: bool) -> Result<()> {
+fn check_lean(
+    project: &Path,
+    proof: &Path,
+    fifo: bool,
+    pipeline: bool,
+    plan: &trace::Plan,
+) -> Result<()> {
     let mut build = vec!["build", "YosysLean"];
     if fifo {
         build.push("YosysLean.Fifo");
@@ -480,18 +496,23 @@ fn check_lean(project: &Path, proof: &Path, fifo: bool, pipeline: bool) -> Resul
         build.push("YosysLean.Ghost");
     }
     execute(project, "lake", &build)?;
-    execute(
-        project,
-        "lake",
-        &[
-            "env",
-            "lean",
-            "-s131072",
-            proof
-                .to_str()
-                .ok_or_else(|| miette::miette!("expected UTF-8 proof path"))?,
-        ],
-    )?;
+    let file = proof
+        .to_str()
+        .ok_or_else(|| miette::miette!("expected UTF-8 proof path"))?;
+    // Lean's report is needed afterwards to look for a counterexample state.
+    let out = Command::new("lake")
+        .args(["env", "lean", "-s131072", file])
+        .current_dir(project)
+        .output()
+        .into_diagnostic()
+        .wrap_err_with(|| format!("cannot run lake in {}", project.display()))?;
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    print!("{stdout}");
+    eprint!("{}", String::from_utf8_lossy(&out.stderr));
+    if !out.status.success() {
+        trace::report(proof, &stdout, plan);
+        bail!("lake failed ({}), Lean proof incomplete", out.status);
+    }
     Ok(())
 }
 

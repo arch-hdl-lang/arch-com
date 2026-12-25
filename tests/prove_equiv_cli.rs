@@ -796,6 +796,61 @@ fn transaction_controller_stateless_filter() {
     );
 }
 
+// A failed obligation is followed by a bounded search from reset for the
+// state Lean reported. The verdict depends on which witness the solver picks,
+// so accept either one here. `prove::trace` unit-tests each verdict exactly.
+#[test]
+#[ignore = "requires Yosys with yosys-smtbmc, z3 and the pinned Lean toolchain"]
+fn transaction_controller_failure_reports_trace() {
+    let tmp = tempfile::tempdir().unwrap();
+    let gate = tmp.path().join("gate.arch");
+    fs::write(
+        &gate,
+        fs::read_to_string(GATE_TOP)
+            .unwrap()
+            .replace("phase == 1", "phase == 2"),
+    )
+    .unwrap();
+    let run = |dir: &str, extra: &[&str]| {
+        pipelines(STALLED, CONTROL.as_ref())
+            .args(["--gold-top", GOLD_TOP, "--gate-top"])
+            .arg(&gate)
+            .arg("--out-dir")
+            .arg(tmp.path().join(dir))
+            .args(extra)
+            .output()
+            .unwrap()
+    };
+    let out = run("traced", &[]);
+    let report = log(&out);
+    assert!(!out.status.success(), "{report}");
+    let line = report
+        .lines()
+        .find(|l| l.starts_with("TRACE GateTop."))
+        .unwrap_or_else(|| panic!("no trace verdict:\n{report}"));
+    if let Some(path) = line.split("waveform ").nth(1) {
+        assert!(line.contains("cycles after reset"), "{line}");
+        let vcd = fs::read_to_string(path.trim()).unwrap();
+        assert!(vcd.contains("$enddefinitions") && vcd.contains("phase"));
+    } else {
+        assert!(
+            line.contains("not reached within 20 cycles") || line.contains("only cycle 0"),
+            "{line}"
+        );
+    }
+    rejects_policy(out);
+
+    // Two cycles are too few to fill the pipeline, so no trace can be found.
+    let shallow = log(&run("shallow", &["--trace-depth", "2"]));
+    assert!(
+        shallow.contains("TRACE GateTop.") && !shallow.contains("waveform "),
+        "{shallow}"
+    );
+    let out = run("silent", &["--no-trace"]);
+    assert!(!log(&out).contains("TRACE"), "{}", log(&out));
+    rejects_policy(out);
+}
+
 // Check an independent specification against exactly the model used for equivalence.
 fn check_intent(dir: &Path, spec: &str) -> Output {
     let proof = fs::read_to_string(dir.join("Equiv.lean")).unwrap();

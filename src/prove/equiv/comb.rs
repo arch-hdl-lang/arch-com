@@ -219,6 +219,7 @@ pub(super) fn run(args: Args) -> Result<()> {
     if gold.ports != gate.ports {
         bail!("combinational port names, directions and signedness must match")
     }
+    let plan = args.trace.plan(&args.out_dir);
     let (_tmp, dir) = output(&args.lean_project, args.out_dir)?;
     let widths = export(&dir, "gold", &gold)?;
     let other = export(&dir, "gate", &gate)?;
@@ -232,7 +233,7 @@ pub(super) fn run(args: Args) -> Result<()> {
     }
     let file = dir.join("Equiv.lean");
     fs::write(&file, proof(&gold)).into_diagnostic()?;
-    check_lean(&args.lean_project, &file, false, false)?;
+    check_lean(&args.lean_project, &file, false, false, &plan)?;
     println!(
         "PROVED combinational equivalence via Lean for {} and {} (all two-state inputs)",
         gold.name, gate.name

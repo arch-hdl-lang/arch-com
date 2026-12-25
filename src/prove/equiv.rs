@@ -60,6 +60,8 @@ pub struct Args {
     /// Keep both generated models and the combined proof in a new directory.
     #[arg(long)]
     out_dir: Option<PathBuf>,
+    #[command(flatten)]
+    trace: crate::prove::trace::TraceArgs,
 }
 
 // Reject additional ports rather than silently leaving an observable unchecked.
@@ -168,6 +170,7 @@ pub fn run(args: Args) -> Result<()> {
     }
     let gold = compile(&args.gold, ram::Profile::Gold).wrap_err("invalid gold design")?;
     let gate = compile(&args.gate, ram::Profile::Gate).wrap_err("invalid gate design")?;
+    let plan = args.trace.plan(&args.out_dir);
     let (_temp, dir) = output(&args.lean_project, args.out_dir)?;
     let mut lean = String::new();
     for (name, stem, (sv, body)) in [("Gold", "gold", gold), ("Gate", "gate", gate)] {
@@ -195,7 +198,7 @@ pub fn run(args: Args) -> Result<()> {
     ));
     let path = dir.join("Equiv.lean");
     fs::write(&path, lean).into_diagnostic()?;
-    check_lean(&args.lean_project, &path, true, false)?;
+    check_lean(&args.lean_project, &path, true, false, &plan)?;
     println!("PROVED sequential equivalence of BufMgr via Lean after reset: init_done, free_count_out, both ready signals, response valid and valid payloads on every cycle (no fairness assumption)");
     Ok(())
 }
