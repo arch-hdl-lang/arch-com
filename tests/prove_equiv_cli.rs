@@ -842,6 +842,9 @@ fn transaction_controller_duplicate_intent() {
             && report.contains("Duplicate.policy_correct")
             && report.contains("Duplicate.gold_correct")
             && report.contains("Duplicate.gate_correct")
+            && report.contains("Duplicate.survivors_correct")
+            && report.contains("Duplicate.gold_output")
+            && report.contains("Duplicate.gate_output")
             && !report.contains("sorryAx"),
         "{report}"
     );
@@ -859,6 +862,18 @@ fn transaction_controller_duplicate_intent() {
     let both = tmp.path().join("both_wrong");
     check_policy(run(&both));
     rejects_policy(intent(&both));
+
+    // The output specification must be checked against the actual streams.
+    // An unrelated list function is rejected even though the tops are correct.
+    let spec = include_str!("prove_equiv/DuplicateCorrect.lean");
+    let from = "if prev = some w then keepFirst (some w) ws else";
+    assert_eq!(spec.matches(from).count(), 1);
+    let out = check_intent(&dir, &spec.replace(from, "if prev = some 0 then ws else"));
+    assert!(
+        !out.status.success() && log(&out).contains("error"),
+        "{}",
+        log(&out)
+    );
 }
 
 // Plain `opt` resolves undefined power-up values: it folds or merges
