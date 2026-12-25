@@ -99,7 +99,7 @@ pub(super) fn gold(file: &Path, parent: Option<&Path>, dir: &Path) -> Result<pol
         }
     }
     commands.push_str(&format!(
-        "expose w:{discard}\ncd ..\nopt_clean -purge\nopt\ncheck -assert\ndffunmap"
+        "expose w:{discard}\ncd ..\nopt_clean -purge\nopt -keepdc\ncheck -assert\ndffunmap"
     ));
     export_model(dir, "policy", &sv, &commands)?;
     let smt = fs::read_to_string(dir.join("policy.smt2")).into_diagnostic()?;

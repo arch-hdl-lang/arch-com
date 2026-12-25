@@ -124,7 +124,7 @@ pub(super) fn run(args: Args, combined: bool) -> Result<()> {
     for (ns, stem, design) in [("Gold", "gold", gold), ("Gate", "gate", gate)] {
         // Preserve the stage signals used to check the transfer equations.
         let commands = format!(
-            "setattr -set keep 1 w:*\nprep -flatten -top {}\ncheck -assert\nmemory_map\nasync2sync\nopt\ndffunmap",
+            "setattr -set keep 1 w:*\nprep -flatten -top {}\ncheck -assert\nmemory_map\nasync2sync\nopt -keepdc\ndffunmap",
             design.name
         );
         export_model(&dir, stem, &design.sv, &commands)?;

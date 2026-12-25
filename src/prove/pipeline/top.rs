@@ -301,7 +301,7 @@ check -assert
 write_verilog -noattr linked.v
 memory_map
 async2sync
-opt
+opt -keepdc
 dffunmap
 write_smt2 -wires top.smt2
 ",
