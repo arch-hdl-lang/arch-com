@@ -379,6 +379,33 @@ fn nic400_generated_lock_arbiters() {
     );
 }
 
+// The result function is read from the ARCH source. Every stage equation is
+// then checked against the emitted RTL, which a changed constant must fail.
+#[test]
+#[ignore = "requires Yosys and the Lean toolchain pinned in proofs/lean_yosys"]
+fn pipeline_computed_results_and_mutations() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("ComputeStalled");
+    let out = arch()
+        .args(["tests/prove_equiv/ComputeStalled.arch", "--out-dir"])
+        .arg(&dir)
+        .output()
+        .unwrap();
+    let ok = out.status.success();
+    let log = report(out);
+    assert!(
+        ok && log.contains("PROVED StalledPipe")
+            && log.contains("result of the registered UInt stage updates")
+            && log.contains("Pipe.computed_payloads")
+            && !log.contains("sorryAx"),
+        "{log}"
+    );
+    reject_mutation(&dir, "(data_in + 3)", "(data_in + 4)");
+    reject_mutation(&dir, "(capture_word & 4080)", "(capture_word & 4081)");
+    reject_mutation(&dir, "(buffer_word ^ 165)", "(buffer_word ^ 164)");
+    reject_mutation(&dir, "(buffer_word ^ 165)", "buffer_word");
+}
+
 #[test]
 #[ignore = "requires Yosys and the Lean toolchain pinned in proofs/lean_yosys"]
 fn pipeline_rtl_proofs_and_mutations() {

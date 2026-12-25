@@ -1,0 +1,36 @@
+
+-- Restate transaction equivalence over the words presented to each pipeline.
+-- The preceding theorems compare histories of results, so they need both
+-- pipelines to compute the same function of an accepted word.
+namespace Equiv
+variable {x : Nat → Gold.State} {y : Nat → Gate.State}
+
+theorem compute_eq (w : Gold.Word) : Gold.compute w = Gate.compute w := by
+  simp only [@UNFOLD@]
+  all_goals bv_decide
+
+theorem raw_inputs {m n : Nat} (raw : Gold.rawInputs x m = Gate.rawInputs y n) :
+    Gold.inputs x m = Gate.inputs y n := by
+  rw [Gold.inputs_computed, Gate.inputs_computed, raw]
+  exact List.map_congr_left (fun w _ => compute_eq w)
+
+theorem computed_equivalence (g : Gold.Run x) (d : Gate.Run y) (m n : Nat)
+    (raw : Gold.rawInputs x m = Gate.rawInputs y n)
+    (cancel : (kills (Gold.arrivals x) (Gold.ghost x) m).Perm
+              (kills (Gate.arrivals y) (Gate.ghost y) n)) :
+    Gold.outputs x m ++ Gold.pending (x (m+1)) =
+    Gate.outputs y n ++ Gate.pending (y (n+1)) :=
+  transaction_equivalence g d m n (raw_inputs raw) cancel
+
+theorem computed_prefix (g : Gold.Run x) (d : Gate.Run y) (m n : Nat)
+    (raw : Gold.rawInputs x m = Gate.rawInputs y n)
+    (cancel : (kills (Gold.arrivals x) (Gold.ghost x) m).Perm
+              (kills (Gate.arrivals y) (Gate.ghost y) n))
+    (k : Nat) (l : k ≤ (Gold.outputs x m).length) (r : k ≤ (Gate.outputs y n).length) :
+    (Gold.outputs x m).take k = (Gate.outputs y n).take k :=
+  retired_prefix g d m n (raw_inputs raw) cancel k l r
+
+#print axioms compute_eq
+#print axioms computed_equivalence
+#print axioms computed_prefix
+end Equiv

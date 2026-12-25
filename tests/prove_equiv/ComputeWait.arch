@@ -1,0 +1,52 @@
+//! Compute the same result in the first stage, then wait in later stages.
+/// Single-step form of ((w + 3) & 0x0FF0) ^ 0x00A5 ahead of two waits.
+// Keeps the pipeline name of the plain-copy fixture so that WaitController can
+// instantiate either transport unchanged.
+pipeline WaitControl
+  port clk: in Clock<SysDomain>;
+  port rst: in Reset<Sync>;
+  port data_in: in UInt<16>;
+  port in_valid: in Bool;
+  port hold_input: in Bool;
+  port permit: in Bool;
+  port ack: in Bool;
+  port pause: in Bool;
+  port out_ready: in Bool;
+  port kill_a: in Bool;
+  port kill_b: in Bool;
+  port kill_c: in Bool;
+  port data_out: out UInt<16>;
+  port out_valid: out Bool;
+
+  stage Capture stall when hold_input
+    reg word: UInt<16> reset rst => 0;
+    seq on clk rising
+      valid_r <= in_valid;
+      word <= ((data_in +% 3) & 4080) ^ 165;
+    end seq
+  end stage Capture
+
+  stage Buffer stall when pause
+    reg word: UInt<16> reset rst => 0;
+    seq on clk rising
+      word <= Capture.word;
+      wait until permit;
+    end seq
+  end stage Buffer
+
+  stage Commit stall when not out_ready
+    reg word: UInt<16> reset rst => 0;
+    seq on clk rising
+      word <= Buffer.word;
+      wait until ack;
+    end seq
+    comb
+      data_out = word;
+      out_valid = valid_r;
+    end comb
+  end stage Commit
+
+  flush Capture when kill_a;
+  flush Buffer when kill_b clear;
+  flush Commit when kill_c;
+end pipeline WaitControl

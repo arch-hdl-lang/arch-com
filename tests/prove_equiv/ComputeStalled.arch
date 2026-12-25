@@ -1,0 +1,48 @@
+//! Compute a result in three steps, one per stage, under stalls and flushes.
+/// Stage-by-stage form of ((w + 3) & 0x0FF0) ^ 0x00A5, which is not injective.
+// Keeps the pipeline name of the plain-copy fixture so that StalledController can
+// instantiate either transport unchanged.
+pipeline StalledPipe
+  port clk: in Clock<SysDomain>;
+  port rst: in Reset<Sync>;
+  port data_in: in UInt<16>;
+  port in_valid: in Bool;
+  port hold_input: in Bool;
+  port pause: in Bool;
+  port out_ready: in Bool;
+  port kill_a: in Bool;
+  port kill_b: in Bool;
+  port kill_c: in Bool;
+  port data_out: out UInt<16>;
+  port out_valid: out Bool;
+
+  stage Capture stall when hold_input
+    reg word: UInt<16> reset rst => 0;
+    seq on clk rising
+      valid_r <= in_valid;
+      word <= data_in +% 3;
+    end seq
+  end stage Capture
+
+  stage Buffer stall when pause
+    reg word: UInt<16> reset rst => 0;
+    seq on clk rising
+      word <= Capture.word & 4080;
+    end seq
+  end stage Buffer
+
+  stage Commit stall when not out_ready
+    reg word: UInt<16> reset rst => 0;
+    seq on clk rising
+      word <= Buffer.word ^ 165;
+    end seq
+    comb
+      data_out = word;
+      out_valid = valid_r;
+    end comb
+  end stage Commit
+
+  flush Capture when kill_a;
+  flush Buffer when kill_b clear;
+  flush Commit when kill_c;
+end pipeline StalledPipe

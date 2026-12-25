@@ -14,6 +14,8 @@ struct Design {
     proof: String,
     waits: bool,
     flush: Vec<bool>,
+    // Stage updates that transform the word, with their Lean definitions.
+    computed: Option<Vec<String>>,
 }
 
 fn compile(file: &PathBuf, top: Option<&str>, combined: bool) -> Result<Design> {
@@ -56,7 +58,15 @@ fn compile(file: &PathBuf, top: Option<&str>, combined: bool) -> Result<Design> 
     if literal(output) != Some(width) {
         bail!("transport word widths must match")
     }
-    let (proof, waits) = pipeline::prepare_transport(p, input, valid)?;
+    let (proof, waits, computes) = pipeline::prepare_transport(p, input, valid)?;
+    let computed = computes.then(|| {
+        let mut names = vec!["compute".to_owned()];
+        for i in 0..p.stages.len() {
+            names.push(format!("step{i}"));
+            names.push(format!("after{i}"));
+        }
+        names
+    });
     let sv = Codegen::new(&symbols, &ast, overloads)
         .with_suppress_auto_sva(true)
         .generate_items(&ast.items[..1]);
@@ -66,6 +76,7 @@ fn compile(file: &PathBuf, top: Option<&str>, combined: bool) -> Result<Design> 
         sv,
         proof,
         waits,
+        computed,
         flush: p
             .stages
             .iter()
@@ -141,6 +152,11 @@ pub(super) fn run(args: Args, combined: bool) -> Result<()> {
         tops.push_str(include_str!(
             "../../../proofs/lean_yosys/Prove/Ingress.lean.in"
         ));
+        if gold.computed.is_some() || gate.computed.is_some() {
+            tops.push_str(include_str!(
+                "../../../proofs/lean_yosys/Prove/IngressComputed.lean.in"
+            ));
+        }
     }
     let mut lean = String::new();
     let mut relation =
@@ -153,6 +169,16 @@ pub(super) fn run(args: Args, combined: bool) -> Result<()> {
     relation.push_str(include_str!(
         "../../../proofs/lean_yosys/Prove/FlushEquiv.lean.in"
     ));
+    // Histories of results only compare meaningfully when both sides apply
+    // the same function, so a computing side adds that obligation.
+    let computing = gold.computed.is_some() || gate.computed.is_some();
+    let unfold: Vec<String> = [("Gold", &gold.computed), ("Gate", &gate.computed)]
+        .iter()
+        .flat_map(|(ns, names)| {
+            let names = (*names).clone().unwrap_or_else(|| vec!["compute".into()]);
+            names.into_iter().map(move |name| format!("{ns}.{name}"))
+        })
+        .collect();
     let fair = |waits| if waits { "FairGuards" } else { "FairRun" };
     let (gf, df) = (fair(gold.waits), fair(gate.waits));
     let can_flush = gold.flush.contains(&true) && gate.flush.contains(&true);
@@ -181,6 +207,7 @@ pub(super) fn run(args: Args, combined: bool) -> Result<()> {
                 reference,
                 design.width,
                 &design.flush,
+                computing,
             )?);
         }
         // Each tactic searches its own namespace for imported definitions.
@@ -200,18 +227,41 @@ pub(super) fn run(args: Args, combined: bool) -> Result<()> {
                 .replace("unfold_pipe", &format!("unfold_{stem}")),
         );
         lean.push('\n');
+        if computing {
+            if design.computed.is_none() {
+                lean.push_str(&format!(
+                    "namespace {ns}\ndef compute (v : Word) : Word := v\ndef rawSource (s : State) : YosysLean.Pipeline.Packet Word := source s\nend {ns}\n"
+                ));
+            }
+            lean.push_str(
+                &include_str!("../../../proofs/lean_yosys/Prove/ComputedSide.lean.in")
+                    .replace("@NS@", ns),
+            );
+        }
+    }
+    if computing {
+        relation.push_str(
+            &include_str!("../../../proofs/lean_yosys/Prove/ComputedEquiv.lean.in")
+                .replace("@UNFOLD@", &unfold.join(", ")),
+        );
     }
     if spec.is_some() {
         relation.push_str(&tops);
         for ns in ["Gold", "Gate"] {
             relation.push_str(
-                &include_str!("../../../proofs/lean_yosys/Prove/Refinement.lean.in")
-                    .replace("@NS@", ns),
+                &if computing {
+                    include_str!("../../../proofs/lean_yosys/Prove/RefinementComputed.lean.in")
+                } else {
+                    include_str!("../../../proofs/lean_yosys/Prove/Refinement.lean.in")
+                }
+                .replace("@NS@", ns),
             );
         }
-        relation.push_str(include_str!(
-            "../../../proofs/lean_yosys/Prove/ControlledEquiv.lean.in"
-        ));
+        relation.push_str(if computing {
+            include_str!("../../../proofs/lean_yosys/Prove/ControlledEquivComputed.lean.in")
+        } else {
+            include_str!("../../../proofs/lean_yosys/Prove/ControlledEquiv.lean.in")
+        });
     }
     relation = relation.replace("@GoldFair@", gf).replace("@GateFair@", df);
     lean.push_str(&relation);
@@ -235,6 +285,9 @@ pub(super) fn run(args: Args, combined: bool) -> Result<()> {
     println!("PROVED transaction equivalence via Lean after reset under the {policy}");
     println!("  Matching accepted words give consistent retired prefixes without fairness.");
     println!("  With fair progress, cancellation agrees per ID and finite batches drain to equal outputs.");
+    if computing {
+        println!("  Both pipelines compute the same function of each accepted word.");
+    }
     Ok(())
 }
 

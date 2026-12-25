@@ -621,11 +621,40 @@ UInt input and output of the same width (2–1024 bits), a Bool valid output
 and Bool inputs for validity and controls. The names may differ between
 designs. The first stage directly captures the word and drives `valid_r`
 from a Bool input. If `in_valid` is declared it must be that input.
-Subsequent stages copy the previous register and can use the [wait and
+Each stage has one data register, updated from the first stage's UInt
+input or from the preceding stage's register. The update is a copy or a
+combination of that one word with decimal literals using `+%`, `-%`, `&`,
+`|`, `^` and `~`. Stages can use the [wait and
 stall controls](#stalls-flushes-and-fairness) supported by the transport
-proof. The final stage directly exposes its register and valid bit.
-Arithmetic, request/response transformations, forwarding and extra outputs
+proof. A stage that waits must copy its word, so place the computation in
+stages without a wait. The final stage directly exposes its register and valid bit. Other
+operators, width changes, a stage that reads a second signal,
+request/response transformations, forwarding and extra outputs
 are outside this mode. Omit `--top` for different pipeline names.
+
+**Pipelines that compute.** When a stage transforms its word, the proof
+tracks each accepted word by the result it will retire with. `compute` is
+the composition of the stage updates, read from the ARCH source, and every
+stage equation is checked against the emitted RTL. The two sides can split
+the same function across stages differently.
+[ComputeStalled](../tests/prove_equiv/ComputeStalled.arch) spends one
+stage on each step of `((w + 3) & 0x0FF0) ^ 0x00A5`, and
+[ComputeWait](../tests/prove_equiv/ComputeWait.arch) does all of it in its
+first stage ahead of two waits.
+
+```sh
+target/debug/arch prove-equiv --transactions \
+  --gold tests/prove_equiv/ComputeStalled.arch --gate tests/prove_equiv/ComputeWait.arch
+cargo test --test prove_equiv_cli transaction_computed_results -- --ignored
+```
+
+The transaction theorems above compare histories of results, which two
+different functions could satisfy. With a computing side the proof therefore
+adds `Equiv.compute_eq`, that both sides compute the same function of every
+word, and restates the comparison over the words presented to each pipeline
+as `Equiv.computed_equivalence` and `Equiv.computed_prefix`. A gate that adds
+4 where gold adds 3 is rejected with a counterexample, as is a plain copy
+compared with a computation. A proof of a chain of plain copies is unchanged.
 
 ### Shared flush contract
 
@@ -756,15 +785,36 @@ both parents treat the reset value of the stored word as an accepted zero,
 equivalence still passes and the check reports the counterexample `w = 0`
 for the first word.
 
-The same file then states the result on the external output stream.
+The same file prepares the result on the external output stream.
 `Duplicate.dedup` removes each word that repeats its predecessor and is
 defined without reference to the policy. `Duplicate.survivors_correct` proves
 that the survivors used by the generic proof equal `dedup` of the accepted
-history. `Duplicate.gold_output` and `Duplicate.gate_output` conclude that
+history. For parents whose transport copies words,
+[DuplicateOutput.lean](../tests/prove_equiv/DuplicateOutput.lean) adds
+`Duplicate.gold_output` and `Duplicate.gate_output`, which conclude that
 every retirement history of either parent is a prefix of the deduplicated
 accepted history under any stall or wait schedule, without fairness, and
 equals it once nothing is pending. The parents instantiate an identity
 transport, so retired words are compared with accepted words directly.
+
+**Parents over a computing transport.** The policy reads the accepted word
+and the transport retires its result, so the two are kept apart. Each top's
+`refines` states that retirements are a prefix of
+`(survivorsOf inputs).map compute`, with equality once nothing is pending,
+and `Controlled.prefix_equivalence` and `Controlled.equivalence` follow from
+`Equiv.compute_eq`. [DuplicateComputed.lean](../tests/prove_equiv/DuplicateComputed.lean)
+adds the intent for the two computing pipelines above under the duplicate
+filter. Its `spec` is written by hand, and `Duplicate.gold_output` and
+`Duplicate.gate_output` prove that every retirement history is a prefix of
+`(dedup inputs).map spec`. The function is not injective (`spec 0 = spec 1`),
+so deduplicating results instead of accepted words would be a different
+design. The regression rejects one parent with a different function at
+equivalence. When both parents share a wrong mask, equivalence passes and
+the handwritten result produces a counterexample.
+
+```sh
+cargo test --test prove_equiv_cli transaction_controller_computed_output -- --ignored
+```
 
 **Optional ARCH reference.** Pass `--policy tests/prove_equiv/PeriodicPolicy.arch`
 to use a separately authored [reference](../tests/prove_equiv/PeriodicPolicy.arch)
@@ -816,7 +866,7 @@ cancellation premise is needed in the combined theorems.
 
 **Supported controller interface.** Each parent file defines one concrete
 module with one direct pipeline instance, rising-edge `clk`, active-high
-synchronous `rst`, matching UInt `data_in` and `data_out`, Bool
+synchronous `rst`, UInt `data_in` and `data_out` of one width, Bool
 `in_valid`, `in_ready`, `out_valid`, `out_ready` and optional Bool control
 inputs. The pipeline clock is named `clk`. Optional registers named `shadow_<net>` declare
 induction goals equating their values to pipeline nets. Only the first
@@ -1331,19 +1381,22 @@ the payload guarantee.
 | Pipeline | Payload contract |
 | --- | --- |
 | Registered copies, including `SimplePipe` and `StalledPipe` | Every bit from the UInt input through the output, plus any direct final valid assignment |
+| Registered updates of one word, such as [ComputeStalled](../tests/prove_equiv/ComputeStalled.arch) | The composed result of the stage updates for each accepted word. `Pipe.computed_payloads` states it over the words presented at the input |
 | [CpuPipe](../proofs/lean_yosys/Prove/CpuPayload.lean.in) | PC, destination and write intent through writeback. Separate local checks cover decode operand capture, forwarding, addition, writeback data and suppression of invalid writes |
 | [pipelined_adder_32bit](../proofs/lean_yosys/Prove/AdderPayload.lean.in) | For each `start`, the full 33-bit unsigned sum including carry, reconstructed at each stage from partial bytes and remaining operands. `done` agrees with final validity |
 
 The CPU and adder contracts are selected by pipeline and stage names. The
 CPU check follows the example's hazard and ALU equations. It does not
 establish ISA correctness or model an external register file. For other
-pipelines the CLI infers a chain of one direct register copy per stage,
+pipelines the CLI infers one registered update per stage, either a copy or
+a combination of the preceding word with literals using `+%`, `-%`, `&`,
+`|`, `^` and `~`,
 with a direct final output. Widths can be literal or a constant parameter
 with a literal default (2–1024 bits). The first stage can assign `valid_r`
 explicitly, otherwise every advancing cycle accepts a word. Stall, flush
 and valid conditions support Bool inputs, literals and `not`, `and`, `or`.
 Use one rising-edge clock and one reset. Forward directives and additional
-payload transformations need separate contracts.
+payload transformations need separate contracts, including a stage that reads a second signal.
 
 ### Exactly once with ghost transaction IDs
 

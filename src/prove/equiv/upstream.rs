@@ -6,6 +6,7 @@ use arch::ast::{ClockEdge, ModuleBodyItem, ResetKind, ResetLevel};
 use miette::{bail, IntoDiagnostic, Result};
 use std::{fmt::Write, fs, path::Path};
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn verify(
     dir: &Path,
     file: &Path,
@@ -14,6 +15,7 @@ pub(super) fn verify(
     reference: &super::policy::Spec,
     width: u32,
     flush: &[bool],
+    computed: bool,
 ) -> Result<String> {
     if !flush[0] {
         bail!("controller mode needs a flushable ingress stage")
@@ -104,18 +106,25 @@ pub(super) fn verify(
         tail.push(format!("{ns}.kill{i} (pipe s) = false"));
     }
     tail.push("True".to_owned());
-    Ok(
+    // A computing transport separates the accepted word from its result.
+    let body = if computed {
+        include_str!("../../../proofs/lean_yosys/Prove/ControllerComputed.lean.in")
+    } else {
         include_str!("../../../proofs/lean_yosys/Prove/Controller.lean.in")
-            .replace("@PIPE@", &projection(dir, &stem, inst)?)
-            .replace("@MEMORY@", &reference.project(m)?)
-            .replace("@BINDER@", if shadows.len() == 1 { "_s" } else { "s" })
-            .replace("@SHADOW@", &shadows.join(" ∧ "))
-            .replace("@TAIL@", &tail.join(" ∧ "))
-            .replace("@DRIVE@", &drive(flush))
-            .replace("@LAST@", &(flush.len() - 1).to_string())
-            .replace("@NS@", ns)
-            .replace("@STEM@", &stem),
+    };
+    Ok(format!(
+        "{}{body}",
+        include_str!("../../../proofs/lean_yosys/Prove/ControllerHead.lean.in")
     )
+    .replace("@PIPE@", &projection(dir, &stem, inst)?)
+    .replace("@MEMORY@", &reference.project(m)?)
+    .replace("@BINDER@", if shadows.len() == 1 { "_s" } else { "s" })
+    .replace("@SHADOW@", &shadows.join(" ∧ "))
+    .replace("@TAIL@", &tail.join(" ∧ "))
+    .replace("@DRIVE@", &drive(flush, computed))
+    .replace("@LAST@", &(flush.len() - 1).to_string())
+    .replace("@NS@", ns)
+    .replace("@STEM@", &stem))
 }
 
 // Flatten the parent with its pipeline and keep every named net. Registers
@@ -144,7 +153,7 @@ write_smt2 -wires {top}.smt2
 // Prove the stronger rule that no selected word leaves stage zero.
 // Propagate that fact across each later link up to the last directive,
 // where the general controller contract requires a cancellation deadline.
-fn drive(flush: &[bool]) -> String {
+fn drive(flush: &[bool], computed: bool) -> String {
     let last = flush.iter().rposition(|&b| b).unwrap();
     let mut facts = Vec::new();
     let mut drives = Vec::new();
@@ -188,22 +197,48 @@ fn drive(flush: &[bool]) -> String {
             });
         }
     }
-    format!(
-        r#"theorem implementsPolicy (r : Run z) : @NS@.controller (trace z) (decisions (@NS@.arrivals (trace z))) := by
-  let x := trace z
-  let a := @NS@.arrivals x
-  let select := fun i => decisions a (rank a i)
-  have run := connected r
-  have first : ∀ k, @NS@.kill0 (x (k+1)) = ((@NS@.enter0 (x (k+1))).valid && select k) := by
-    intro k
-    have h := (pins _ (invariant r k).1).1
+    // The policy reads accepted words. With a computing transport those
+    // differ from the pipeline arrivals, which carry results.
+    let (words, first) = if computed {
+        (
+            "(raw z)",
+            r#"    obtain ⟨h,_⟩ := pins _ (invariant r k).1
+    rw [(invariant r k).2] at h
+    change @NS@.kill0 (pipe (z (k+1))) = ((a k).valid && decisions (raw z) (rank a k))
+    rw [h,ranks r k]
+    change ((a k).valid && _) = _
+    cases v : (a k).valid
+    · simp
+    · rw [decision_at (raw z) k ((enters r k).1.symm.trans v)]
+      rfl"#,
+        )
+    } else {
+        (
+            "a",
+            r#"    have h := (pins _ (invariant r k).1).1
     rw [(invariant r k).2] at h
     change @NS@.kill0 _ = ((a k).valid && dropAt (fold (Equiv.stream a k)) (a k).data) at h
     change @NS@.kill0 (pipe (z (k+1))) = ((a k).valid && decisions a (rank a k))
     rw [h]
     cases v : (a k).valid
     · simp
-    · rw [decision_at a k v]
+    · rw [decision_at a k v]"#,
+        )
+    };
+    let subject = if computed {
+        "raw z"
+    } else {
+        "@NS@.arrivals (trace z)"
+    };
+    format!(
+        r#"theorem implementsPolicy (r : Run z) : @NS@.controller (trace z) (decisions ({subject})) := by
+  let x := trace z
+  let a := @NS@.arrivals x
+  let select := fun i => decisions {words} (rank a i)
+  have run := connected r
+  have first : ∀ k, @NS@.kill0 (x (k+1)) = ((@NS@.enter0 (x (k+1))).valid && select k) := by
+    intro k
+{first}
   have rest : ∀ k, inactive (z (k+1)) := fun k => (pins _ (invariant r k).1).2.1
   obtain ⟨{},_⟩ := @NS@.clear (run.step 0) run.start
 {}  exact ⟨{},trivial⟩

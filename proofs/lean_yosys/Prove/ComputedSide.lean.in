@@ -1,0 +1,31 @@
+
+-- The words this pipeline accepts, before it computes on them. Every word
+-- the transport proof tracks is the result `compute` of one of these.
+namespace @NS@
+open YosysLean.Pipeline
+open YosysLean.Fifo (history)
+
+def rawAccepted (s : State) := words (send (rawSource s) (stop0 s))
+def rawInputs (x : Nat → State) := history (fun k => rawAccepted (x (k+1)))
+
+theorem accepted_computed (s : State) : accepted s = (rawAccepted s).map compute := by
+  change words (send ⟨(rawSource s).valid, compute (rawSource s).data⟩ (stop0 s)) =
+    (words (send ⟨(rawSource s).valid, (rawSource s).data⟩ (stop0 s))).map compute
+  cases (rawSource s).valid <;> cases stop0 s <;> rfl
+
+theorem inputs_computed (x : Nat → State) (n : Nat) :
+    inputs x n = (rawInputs x n).map compute := by
+  induction n with
+  | zero => rfl
+  | succ k ih =>
+    change inputs x k ++ accepted (x (k+1)) = (rawInputs x k ++ rawAccepted (x (k+1))).map compute
+    rw [List.map_append, ih, accepted_computed]
+
+-- Retired and pending words are results of accepted words, in order.
+theorem computed_payloads {x : Nat → State} (r : Run x) (n : Nat) :
+    (outputs x n ++ pending (x (n+1))).Sublist ((rawInputs x n).map compute) := by
+  rw [← inputs_computed]
+  exact ordered_payloads r n
+
+#print axioms computed_payloads
+end @NS@

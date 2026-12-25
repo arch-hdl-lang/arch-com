@@ -294,6 +294,9 @@ fn staged_fma_matches_five_cycle_reference_and_detects_corruption() {
 
 const STALLED: &str = "tests/pipeline_stalled.arch";
 const CONTROL: &str = "tests/pipeline_wait_control.arch";
+// Both compute ((w + 3) & 0x0FF0) ^ 0x00A5, split differently across stages.
+const COMPUTE_STALLED: &str = "tests/prove_equiv/ComputeStalled.arch";
+const COMPUTE_WAIT: &str = "tests/prove_equiv/ComputeWait.arch";
 const CHAIN: &str = "tests/pipeline_wait_chain.arch";
 
 fn transactions(gold: &str, gate: &Path) -> Command {
@@ -947,6 +950,14 @@ fn check_periodic_intent(dir: &Path) -> Output {
     check_intent(dir, include_str!("prove_equiv/PeriodicCorrect.lean"))
 }
 
+// The policy lemmas are shared. The output theorem depends on the transport.
+fn duplicate_spec(output: &str) -> String {
+    format!(
+        "{}{output}",
+        include_str!("prove_equiv/DuplicateCorrect.lean")
+    )
+}
+
 // The duplicate filter depends on payloads, so its specification quantifies
 // over arbitrary accepted histories instead of counting them.
 #[test]
@@ -964,7 +975,12 @@ fn transaction_controller_duplicate_intent() {
             .output()
             .unwrap()
     };
-    let intent = |dir: &Path| check_intent(dir, include_str!("prove_equiv/DuplicateCorrect.lean"));
+    let intent = |dir: &Path| {
+        check_intent(
+            dir,
+            &duplicate_spec(include_str!("prove_equiv/DuplicateOutput.lean")),
+        )
+    };
     fs::write(&gold, &golden).unwrap();
     fs::write(&gate, &gated).unwrap();
     let dir = tmp.path().join("proof");
@@ -999,7 +1015,7 @@ fn transaction_controller_duplicate_intent() {
 
     // The output specification must be checked against the actual streams.
     // An unrelated list function is rejected even though the tops are correct.
-    let spec = include_str!("prove_equiv/DuplicateCorrect.lean");
+    let spec = duplicate_spec(include_str!("prove_equiv/DuplicateOutput.lean"));
     let from = "if prev = some w then keepFirst (some w) ws else";
     assert_eq!(spec.matches(from).count(), 1);
     let out = check_intent(&dir, &spec.replace(from, "if prev = some 0 then ws else"));
@@ -1556,6 +1572,150 @@ fn transaction_controller_power_up_mutations() {
     power_up_rejected(out, &["GoldPower.settle_seen"]);
     let (out, _) = run(&delayed, &["--reset-cycles", "2"]);
     power_up_proved(out, "2 reset edges\n");
+}
+
+// Pipelines that compute are compared on the words presented to them. A
+// history of results alone would accept two different functions.
+#[test]
+#[ignore = "requires Yosys and the pinned Lean toolchain"]
+fn transaction_computed_results() {
+    let out = transactions(COMPUTE_STALLED, COMPUTE_WAIT.as_ref())
+        .output()
+        .unwrap();
+    let report = log(&out);
+    assert!(
+        out.status.success()
+            && report.contains("PROVED transaction equivalence")
+            && report.contains("compute the same function")
+            && report.contains("Equiv.compute_eq")
+            && report.contains("Equiv.computed_equivalence")
+            && report.contains("Gold.computed_payloads")
+            && !report.contains("sorryAx"),
+        "{report}"
+    );
+
+    let tmp = tempfile::tempdir().unwrap();
+    let gate = tmp.path().join("gate.arch");
+    let source = fs::read_to_string(COMPUTE_WAIT).unwrap();
+    let rejects = |gold: &str, text: String| {
+        fs::write(&gate, text).unwrap();
+        let out = transactions(gold, &gate).output().unwrap();
+        let report = log(&out);
+        assert!(
+            !out.status.success()
+                && !report.contains("PROVED")
+                && report.contains("The prover found a counterexample"),
+            "{report}"
+        );
+    };
+    // Most words still agree, because the mask discards the low bits.
+    assert_eq!(source.matches("+% 3").count(), 1);
+    rejects(COMPUTE_STALLED, source.replace("+% 3", "+% 4"));
+    // A plain copy and a computation retire different words.
+    rejects(STALLED, source.clone());
+
+    // A stage may read only the word handed to it.
+    let from = "word <= ((data_in +% 3) & 4080) ^ 165;";
+    assert_eq!(source.matches(from).count(), 1);
+    fs::write(&gate, source.replace(from, "word <= data_in *% 3;")).unwrap();
+    let out = transactions(COMPUTE_STALLED, &gate).output().unwrap();
+    assert!(
+        !out.status.success() && log(&out).contains("unsupported pipeline stage operator"),
+        "{}",
+        log(&out)
+    );
+
+    // A waiting stage holds its word across cycles and must copy it.
+    let waiting = source.replace(from, "word <= data_in +% 3;").replace(
+        "word <= Capture.word;",
+        "word <= (Capture.word & 4080) ^ 165;",
+    );
+    assert_ne!(waiting, source);
+    fs::write(&gate, waiting).unwrap();
+    let out = transactions(COMPUTE_STALLED, &gate).output().unwrap();
+    assert!(
+        !out.status.success() && log(&out).contains("unsupported wait-stage assignment"),
+        "{}",
+        log(&out)
+    );
+}
+
+// The policy reads accepted words and the transport retires their results.
+// The function is not injective, so the two cannot be conflated.
+#[test]
+#[ignore = "requires Yosys and the pinned Lean toolchain"]
+fn transaction_controller_computed_output() {
+    let tmp = tempfile::tempdir().unwrap();
+    let gold = tmp.path().join("gold.arch");
+    let gate = tmp.path().join("gate.arch");
+    let golden = duplicate_parent(COMPUTE_STALLED, GOLD_TOP);
+    let gated = duplicate_parent(COMPUTE_WAIT, GATE_TOP);
+    let run = |dir: &Path| {
+        pipelines(gold.to_str().unwrap(), &gate)
+            .arg("--out-dir")
+            .arg(dir)
+            .output()
+            .unwrap()
+    };
+    let intent = |dir: &Path| {
+        check_intent(
+            dir,
+            &duplicate_spec(include_str!("prove_equiv/DuplicateComputed.lean")),
+        )
+    };
+    fs::write(&gold, &golden).unwrap();
+    fs::write(&gate, &gated).unwrap();
+    let dir = tmp.path().join("proof");
+    check_policy(run(&dir));
+    let out = intent(&dir);
+    let report = log(&out);
+    assert!(
+        out.status.success()
+            && report.contains("Duplicate.policy_correct")
+            && report.contains("Duplicate.survivors_correct")
+            && report.contains("Duplicate.gold_output")
+            && report.contains("Duplicate.gate_output")
+            && !report.contains("sorryAx"),
+        "{report}"
+    );
+
+    // One parent computes a different function.
+    assert_eq!(gated.matches("+% 3").count(), 1);
+    fs::write(&gate, gated.replace("+% 3", "+% 4")).unwrap();
+    rejects_policy(run(&tmp.path().join("one_function")));
+
+    // Both parents compute the same wrong function. Equivalence must pass
+    // while the handwritten result must produce a real counterexample.
+    assert_eq!(golden.matches("4080").count(), 1);
+    assert_eq!(gated.matches("4080").count(), 1);
+    fs::write(&gold, golden.replace("4080", "4064")).unwrap();
+    fs::write(&gate, gated.replace("4080", "4064")).unwrap();
+    let both = tmp.path().join("both_function");
+    check_policy(run(&both));
+    rejects_policy(intent(&both));
+
+    // Both parents cancel a first word of zero. The computation is correct.
+    let from = "seen and (previous == data_in)";
+    let to = "(seen or (data_in == 0)) and (previous == data_in)";
+    fs::write(&gold, golden.replace(from, to)).unwrap();
+    fs::write(&gate, gated.replace(from, to)).unwrap();
+    let both = tmp.path().join("both_policy");
+    check_policy(run(&both));
+    rejects_policy(intent(&both));
+
+    // Both parents deduplicate results instead of accepted words. Words 0
+    // and 1 share a result, so this cancels a word the specification keeps.
+    let to = "seen and (((previous +% 3) & 4080) == ((data_in +% 3) & 4080))";
+    fs::write(&gold, golden.replace(from, to)).unwrap();
+    fs::write(&gate, gated.replace(from, to)).unwrap();
+    let both = tmp.path().join("both_order");
+    check_policy(run(&both));
+    rejects_policy(intent(&both));
+
+    // A parent over a plain copy retires words, not results.
+    fs::write(&gold, duplicate_parent(STALLED, GOLD_TOP)).unwrap();
+    fs::write(&gate, &gated).unwrap();
+    rejects_policy(run(&tmp.path().join("one_copy")));
 }
 
 #[test]

@@ -1,0 +1,55 @@
+
+namespace Controlled
+open Equiv Ingress
+variable {x : Nat → GoldTop.State} {y : Nat → GateTop.State}
+
+-- Both parents retire the same result for each surviving word.
+theorem results (xs : List Gold.Word) : xs.map Gold.compute = xs.map Gate.compute :=
+  List.map_congr_left (fun w _ => compute_eq w)
+
+theorem prefix_equivalence (g : GoldTop.Run x) (d : GateTop.Run y)
+    (m n : Nat) (same : GoldTop.inputs x m = GateTop.inputs y n) :
+    GoldTop.outputs x m <+: (survivorsOf (GoldTop.inputs x m)).map Gold.compute ∧
+    GateTop.outputs y n <+: (survivorsOf (GoldTop.inputs x m)).map Gold.compute :=
+  ⟨(GoldTop.refines g m).1, by rw [same,results]; exact (GateTop.refines d n).1⟩
+
+-- For stateful policies the preceding words and current word must match.
+-- An ordinal alone cannot identify the expected cancellation decision.
+theorem outcome (g : GoldTop.Run x) (d : GateTop.Run y)
+    (fg : Gold.@GoldFair@ (GoldTop.trace x)) (fd : Gate.@GateFair@ (GateTop.trace y))
+    (i j : Nat) (gi : (GoldTop.incoming (x (i+1))).valid = true)
+    (dj : (GateTop.incoming (y (j+1))).valid = true)
+    (same : GoldTop.inputs x i = GateTop.inputs y j)
+    (word : GoldTop.n_data_in (x (i+1)) = GateTop.n_data_in (y (j+1))) :
+    ∃ b, ∀ m n, b ≤ m → b ≤ n →
+      (YosysLean.Fifo.history (Gold.ghost (GoldTop.trace x)).lost m).count i =
+        (dropAt (fold (GoldTop.inputs x i)) (GoldTop.n_data_in (x (i+1)))).toNat ∧
+      (YosysLean.Fifo.history (Gate.ghost (GateTop.trace y)).lost n).count j =
+        (dropAt (fold (GoldTop.inputs x i)) (GoldTop.n_data_in (x (i+1)))).toNat := by
+  obtain ⟨l,left⟩ := GoldTop.outcome g fg i gi
+  obtain ⟨r,right⟩ := GateTop.outcome d fd j dj
+  exact ⟨max l r,fun m n hm hn =>
+    ⟨left m (by omega),by rw [same,word]; exact right n (by omega)⟩⟩
+
+theorem equivalence (g : GoldTop.Run x) (d : GateTop.Run y)
+    (fg : Gold.@GoldFair@ (GoldTop.trace x)) (fd : Gate.@GateFair@ (GateTop.trace y))
+    (u v : Nat) (same : GoldTop.inputs x u = GateTop.inputs y v)
+    (stopG : ∀ i, u ≤ i → (GoldTop.incoming (x (i+1))).valid = false)
+    (stopD : ∀ i, v ≤ i → (GateTop.incoming (y (i+1))).valid = false) :
+    ∃ b, ∀ m n, b ≤ m → b ≤ n →
+      (kills (Gold.arrivals (GoldTop.trace x)) (Gold.ghost (GoldTop.trace x)) m).Perm
+        (kills (Gate.arrivals (GateTop.trace y)) (Gate.ghost (GateTop.trace y)) n) ∧
+      GoldTop.outputs x m = GateTop.outputs y n := by
+  obtain ⟨i,l⟩ := GoldTop.complete g fg u stopG
+  obtain ⟨j,r⟩ := GateTop.complete d fd v stopD
+  refine ⟨max i j,?_⟩
+  intro m n hm hn
+  obtain ⟨a,b⟩ := l m (by omega)
+  obtain ⟨c,e⟩ := r n (by omega)
+  rw [same] at a b
+  exact ⟨a.symm.trans c,b.trans ((results _).trans e.symm)⟩
+
+#print axioms prefix_equivalence
+#print axioms outcome
+#print axioms equivalence
+end Controlled

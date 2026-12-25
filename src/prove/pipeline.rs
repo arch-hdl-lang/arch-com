@@ -107,11 +107,58 @@ mod chain;
 pub(super) mod top;
 mod wait;
 
-// Infer an identity transport contract from a chain of registered copies.
-fn transport(p: &PipelineDecl, waiting: &[bool]) -> Result<String> {
+// Translate one stage update into a Lean function of the incoming word `v`.
+// The stage may combine it with literals but no other signal, so the result
+// of a transaction is a function of its input word alone.
+fn word_expr(
+    e: &Expr,
+    base: &dyn Fn(&Expr) -> Result<bool>,
+    width: u32,
+    used: &mut bool,
+) -> Result<String> {
+    if base(e)? {
+        *used = true;
+        return Ok("v".into());
+    }
+    Ok(match &e.kind {
+        ExprKind::Literal(_) => {
+            let n = super::literal(e)
+                .filter(|n| width >= 32 || u64::from(*n) < 1u64 << width)
+                .ok_or_else(|| miette!("expected a decimal literal that fits the pipeline word"))?;
+            format!("(BitVec.ofNat {width} {n})")
+        }
+        ExprKind::Unary(UnaryOp::BitNot, a) => {
+            format!("(~~~{})", word_expr(a, base, width, used)?)
+        }
+        ExprKind::Binary(op, a, b) => {
+            let op = match op {
+                BinOp::AddWrap => "+",
+                BinOp::SubWrap => "-",
+                BinOp::BitAnd => "&&&",
+                BinOp::BitOr => "|||",
+                BinOp::BitXor => "^^^",
+                _ => bail!("unsupported pipeline stage operator, expected +%, -%, &, |, ^ or ~"),
+            };
+            format!(
+                "({} {op} {})",
+                word_expr(a, base, width, used)?,
+                word_expr(b, base, width, used)?
+            )
+        }
+        _ => bail!("expected pipeline copy from preceding stage, or its combination with literals using +%, -%, &, |, ^ or ~"),
+    })
+}
+
+// Infer the transport contract from one registered update per stage. Each
+// stage projection gives the final result of the word it holds, so a chain
+// of plain copies is the identity transport and its text is unchanged.
+fn transport(p: &PipelineDecl, waiting: &[bool]) -> Result<(String, bool)> {
     let mut data = String::new();
-    let mut previous = None;
+    let mut previous: Option<(&str, &str)> = None;
     let mut checks = String::new();
+    let mut source = None;
+    let mut steps = vec![];
+    let mut signals = vec![];
     for (i, stage) in p.stages.iter().enumerate() {
         let mut stmts = sequential(stage);
         // A waiting slot captures its payload on dispatch and must retain
@@ -142,40 +189,113 @@ fn transport(p: &PipelineDecl, waiting: &[bool]) -> Result<String> {
         if reg == "valid_r" {
             bail!("expected pipeline data register")
         }
-        if let Some((name, field)) = previous {
-            let ExprKind::FieldAccess(base, f) = &a.value.kind else {
-                bail!("expected pipeline stage reference")
+        let mut used = false;
+        let step = if let Some((name, field)) = previous {
+            let (_, _, width) = source.as_ref().unwrap();
+            let base = |e: &Expr| match &e.kind {
+                ExprKind::FieldAccess(base, f) => {
+                    if ident(base)? != name || f.name != field {
+                        bail!("expected pipeline copy from preceding stage")
+                    }
+                    Ok(true)
+                }
+                ExprKind::Ident(_) => bail!("expected pipeline stage reference"),
+                _ => Ok(false),
             };
-            if ident(base)? != name || f.name != field {
-                bail!("expected pipeline copy from preceding stage")
-            }
+            word_expr(&a.value, &base, *width, &mut used)?
         } else {
-            let input = ident(&a.value)?;
-            let width = input_width(p, input)?;
-            writeln!(data, "abbrev Word := BitVec {width}").unwrap();
-            writeln!(
-                data,
-                "def source (s : State) : Packet Word := ⟨{valid}, n_{input} s⟩"
-            )
-            .unwrap();
+            // The single UInt input read by the first stage is the word.
+            let found = std::cell::RefCell::new(None::<String>);
+            let base = |e: &Expr| match &e.kind {
+                ExprKind::Ident(id) => {
+                    let mut found = found.borrow_mut();
+                    if found.as_ref().is_some_and(|f| f != id) {
+                        bail!("expected one pipeline word input")
+                    }
+                    *found = Some(id.clone());
+                    Ok(true)
+                }
+                ExprKind::FieldAccess(..) => bail!("expected direct pipeline signal"),
+                _ => Ok(false),
+            };
+            // The width is needed for literals, so find the input first.
+            let mut probe = false;
+            word_expr(&a.value, &base, 1024, &mut probe)?;
+            let input = found
+                .borrow()
+                .clone()
+                .ok_or_else(|| miette!("expected direct pipeline signal"))?;
+            let width = input_width(p, &input)?;
+            let step = word_expr(&a.value, &base, width, &mut used)?;
+            source = Some((valid, input, width));
+            step
+        };
+        if !used {
+            bail!("expected pipeline copy from preceding stage")
         }
+        steps.push(step);
         previous = Some((stage.name.name.as_str(), reg));
         let prefix = stage.name.name.to_ascii_lowercase();
         let mut signal = format!("{prefix}_{reg}");
         if i + 1 == p.stages.len() {
             (signal, checks) = output_contract(p, stage, reg)?;
         }
-        writeln!(data, "def data{i} (s : State) := n_{signal} s").unwrap();
+        signals.push(signal);
+    }
+    let (valid, input, width) = source.ok_or_else(|| miette!("expected a nonempty pipeline"))?;
+    writeln!(data, "abbrev Word := BitVec {width}").unwrap();
+    let n = steps.len();
+    let computes = steps.iter().any(|step| step != "v");
+    if !computes {
+        writeln!(
+            data,
+            "def source (s : State) : Packet Word := ⟨{valid}, n_{input} s⟩"
+        )
+        .unwrap();
+        for (i, signal) in signals.iter().enumerate() {
+            writeln!(data, "def data{i} (s : State) := n_{signal} s").unwrap();
+        }
+    } else {
+        // `after i` applies the stages following stage i, so a word held in
+        // stage i already denotes the result it will retire with.
+        for (i, step) in steps.iter().enumerate() {
+            writeln!(data, "def step{i} (v : Word) : Word := {step}").unwrap();
+        }
+        writeln!(data, "def after{} (v : Word) : Word := v", n - 1).unwrap();
+        for i in (0..n - 1).rev() {
+            writeln!(
+                data,
+                "def after{i} (v : Word) : Word := after{} (step{} v)",
+                i + 1,
+                i + 1
+            )
+            .unwrap();
+        }
+        writeln!(data, "def compute (v : Word) : Word := after0 (step0 v)").unwrap();
+        writeln!(
+            data,
+            "def rawSource (s : State) : Packet Word := ⟨{valid}, n_{input} s⟩"
+        )
+        .unwrap();
+        writeln!(
+            data,
+            "def source (s : State) : Packet Word := ⟨{valid}, compute (n_{input} s)⟩"
+        )
+        .unwrap();
+        for (i, signal) in signals.iter().enumerate() {
+            writeln!(data, "def data{i} (s : State) := after{i} (n_{signal} s)").unwrap();
+        }
     }
     writeln!(data, "def datapath (s _t : State) : Prop := {}", checks).unwrap();
-    Ok(data)
+    Ok((data, computes))
 }
 
 pub(super) fn prepare(
     p: &PipelineDecl,
     memory: Option<&super::ram::Memory>,
 ) -> Result<(String, String)> {
-    prepare_inner(p, memory, false)
+    let (proof, description, _) = prepare_inner(p, memory, false)?;
+    Ok((proof, description))
 }
 
 // A single wait can also implement a transport, rather than the
@@ -184,7 +304,7 @@ pub(super) fn prepare_transport(
     p: &PipelineDecl,
     input: &str,
     valid_out: &str,
-) -> Result<(String, bool)> {
+) -> Result<(String, bool, bool)> {
     let first = p
         .stages
         .first()
@@ -211,7 +331,7 @@ pub(super) fn prepare_transport(
                             && matches!(port.ty, TypeExpr::Bool)
                     });
             } else {
-                data = ident(&a.value)? == input;
+                data = mentions(&a.value, input);
             }
         }
     }
@@ -238,8 +358,17 @@ pub(super) fn prepare_transport(
     if !drives_valid {
         bail!("last stage must drive {valid_out} directly from valid_r")
     }
-    let (proof, _) = prepare_inner(p, None, true)?;
-    Ok((proof, p.stages.iter().any(has_wait)))
+    let (proof, _, computes) = prepare_inner(p, None, true)?;
+    Ok((proof, p.stages.iter().any(has_wait), computes))
+}
+
+fn mentions(e: &Expr, name: &str) -> bool {
+    match &e.kind {
+        ExprKind::Ident(id) => id == name,
+        ExprKind::Unary(_, a) => mentions(a, name),
+        ExprKind::Binary(_, a, b) => mentions(a, name) || mentions(b, name),
+        _ => false,
+    }
 }
 
 fn has_wait(stage: &StageDecl) -> bool {
@@ -252,7 +381,7 @@ fn prepare_inner(
     p: &PipelineDecl,
     memory: Option<&super::ram::Memory>,
     transport_only: bool,
-) -> Result<(String, String)> {
+) -> Result<(String, String, bool)> {
     let n = p.stages.len();
     let clocks: Vec<_> = p
         .ports
@@ -292,7 +421,8 @@ fn prepare_inner(
     let waiting: Vec<_> = p.stages.iter().map(has_wait).collect();
     let count = waiting.iter().filter(|w| **w).count();
     if count == 1 && !transport_only {
-        return wait::prepare(p, &reset, memory);
+        let (proof, description) = wait::prepare(p, &reset, memory)?;
+        return Ok((proof, description, false));
     }
     if memory.is_some() {
         bail!("--ram requires a request/wait/writeback pipeline")
@@ -303,10 +433,11 @@ fn prepare_inner(
         && !multi
         && p.name.name == "CpuPipe"
         && names == ["Fetch", "Decode", "Execute", "Writeback"];
-    let (payload, desc) = if cpu {
+    let (payload, desc, computes) = if cpu {
         (
             include_str!("../../proofs/lean_yosys/Prove/CpuPayload.lean.in").to_owned(),
             "PC, rd, write enable and local ALU equations",
+            false,
         )
     } else if !transport_only
         && !multi
@@ -316,9 +447,16 @@ fn prepare_inner(
         (
             include_str!("../../proofs/lean_yosys/Prove/AdderPayload.lean.in").to_owned(),
             "33-bit sum",
+            false,
         )
     } else {
-        (transport(p, &waiting)?, "registered UInt copies")
+        let (contract, computes) = transport(p, &waiting)?;
+        let desc = if computes {
+            "result of the registered UInt stage updates"
+        } else {
+            "registered UInt copies"
+        };
+        (contract, desc, computes)
     };
     let mut proof = if multi {
         chain::Chain::build(p, &waiting)?
@@ -492,6 +630,12 @@ def canceled (s : State) := {canceled}"
                 "fair"
             },
         );
+    // State the standalone result over the words presented to the pipeline.
+    let raw = if !transport_only && computes {
+        include_str!("../../proofs/lean_yosys/Prove/ComputedSide.lean.in").replace("@NS@", "Pipe")
+    } else {
+        String::new()
+    };
     Ok((
         proof.finish(
             [HEADER, TEMPLATE]
@@ -515,11 +659,12 @@ def canceled (s : State) := {canceled}"
                 .replace("@FAIR@", &fair.join(" ∧\n  "))
                 .replace("@FLOWS@", flows.trim_end())
                 .replace("@COMPOSE@", &compose),
-        ),
+        ) + &raw,
         if multi {
             format!("{count} waiting stages, conservation, ordered payloads and eventual delivery under per-phase guard fairness{}",proof_conditions)
         } else {
             format!("conservation, order and payload integrity ({desc}), eventual delivery with fair stage advances and no cancellations")
         },
+        computes,
     ))
 }

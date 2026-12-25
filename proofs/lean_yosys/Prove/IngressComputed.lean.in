@@ -1,0 +1,74 @@
+
+-- Separate the words the policy reads from the results the transport carries.
+namespace Ingress
+open Equiv YosysLean.Pipeline
+open YosysLean.Fifo (history)
+
+-- `refines` for an arbitrary ordinal policy.
+theorem refines_policy {a : Nat → Packet Gold.Word} {p : Ghost.Path Gold.Word} {fair : Prop}
+    {policy : Nat → Bool}
+    (t : Ghost.Tracks (fun i => (a i).data) a id p fair)
+    (r : Routes p (fun i => policy (rank a i)) true)
+    (out : Nat → List Gold.Word) (eraseOut : ∀ k, (p.sent k).map (fun i => (a i).data) = out k)
+    (n : Nat) :
+    history out n <+: expected policy (stream a n) ∧
+    (p.pending n = [] →
+      (requested policy (stream a n)).Perm (kills a p n) ∧
+      history out n = expected policy (stream a n)) := by
+  refine ⟨output_prefix t r out eraseOut n,?_⟩
+  intro empty
+  have gone := List.map_eq_nil_iff.mp ((t.held n).trans empty)
+  have cancelled := flush_account t r n
+  simp only [outstanding,gone,List.map_nil,List.filter_nil,List.nil_append] at cancelled
+  refine ⟨cancelled,?_⟩
+  have h := erase (a := a) (p := p) (out := out) (held := p.pending)
+    (fun k => ⟨eraseOut k,t.held k⟩) n
+  rw [empty,List.append_nil,survivors t] at h
+  rw [← h]
+  apply congrArg (List.map Prod.fst)
+  apply List.filter_congr
+  rintro ⟨w,i⟩ hi
+  have lt : i < (stream a n).length := by simpa using (List.mem_zipIdx hi).2.1
+  have mem : i ∈ kills a p n ↔ policy i = true := by
+    rw [← cancelled.mem_iff]
+    simp [requested,lt]
+  simp [mem]
+
+theorem stream_map (f : Gold.Word → Gold.Word) {a b : Nat → Packet Gold.Word}
+    (v : ∀ k, (a k).valid = (b k).valid) (d : ∀ k, (a k).data = f (b k).data) (n : Nat) :
+    stream a n = (stream b n).map f := by
+  induction n with
+  | zero => rfl
+  | succ k ih =>
+    change stream a k ++ words (a k) = (stream b k ++ words (b k)).map f
+    rw [List.map_append,ih]
+    congr 1
+    simp only [words,v k,d k]
+    cases (b k).valid <;> rfl
+
+theorem expected_map (policy : Nat → Bool) (f : Gold.Word → Gold.Word) (xs : List Gold.Word) :
+    expected policy (xs.map f) = (expected policy xs).map f := by
+  simp [expected,List.zipIdx_map,List.filter_map,Function.comp_def]
+
+theorem refines_computed (f : Gold.Word → Gold.Word)
+    {a b : Nat → Packet Gold.Word} {p : Ghost.Path Gold.Word} {fair : Prop}
+    (v : ∀ k, (a k).valid = (b k).valid) (d : ∀ k, (a k).data = f (b k).data)
+    (t : Ghost.Tracks (fun i => (a i).data) a id p fair)
+    (r : Routes p (fun i => decisions b (rank a i)) true)
+    (out : Nat → List Gold.Word) (eraseOut : ∀ k, (p.sent k).map (fun i => (a i).data) = out k)
+    (n : Nat) :
+    history out n <+: (survivorsOf (stream b n)).map f ∧
+    (p.pending n = [] →
+      (cancellations (stream b n)).Perm (kills a p n) ∧
+      history out n = (survivorsOf (stream b n)).map f) := by
+  have h := refines_policy t r out eraseOut n
+  have s := stream_map f v d n
+  have req : requested (decisions b) (stream a n) = requested (decisions b) (stream b n) := by
+    simp [requested,s]
+  rw [req,s,expected_map] at h
+  unfold survivorsOf cancellations
+  rw [← sameExpected,← sameRequests]
+  exact h
+
+#print axioms refines_computed
+end Ingress
