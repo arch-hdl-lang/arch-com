@@ -1,0 +1,8 @@
+module CountBits
+  port in: in UInt<3>;
+  port out: out UInt<2>;
+  comb
+    out[0] = in[0] ^ in[1] ^ in[2];
+    out[1] = (in[0] & in[1]) | (in[2] & (in[0] | in[1]));
+  end comb
+end module CountBits

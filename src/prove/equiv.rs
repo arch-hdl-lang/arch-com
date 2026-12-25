@@ -1,4 +1,5 @@
-//! Relate independent transition systems by transaction history or fixed latency.
+//! Compare combinational functions, fixed-rate pipelines or transaction histories.
+mod comb;
 mod extract;
 mod fixed;
 mod policy;
@@ -16,10 +17,10 @@ use std::{
 
 #[derive(clap::Args)]
 pub struct Args {
-    /// Gold pipeline, optionally followed by its controller, or read-first BufMgr directory.
+    /// Gold module, pipeline with optional controller, or read-first BufMgr directory.
     #[arg(long)]
     gold: PathBuf,
-    /// Gate pipeline, optionally followed by its controller, or pending-write BufMgr directory.
+    /// Gate module, pipeline with optional controller, or pending-write BufMgr directory.
     #[arg(long)]
     gate: PathBuf,
     /// Common top name. By default each file supplies one top, directories select BufMgr.
@@ -28,6 +29,9 @@ pub struct Args {
     /// Emit the gate file with arch build --staged-ops and require a staged operator.
     #[arg(long)]
     gate_staged_ops: bool,
+    /// Require combinational equivalence (automatic for clockless modules).
+    #[arg(long, conflicts_with_all = ["gate_staged_ops","transactions","policy","gold_top","gate_top"])]
+    comb: bool,
     /// Compare UInt transports under a shared flush policy using each pipeline’s flush directives.
     #[arg(long, conflicts_with = "gate_staged_ops")]
     transactions: bool,
@@ -40,7 +44,7 @@ pub struct Args {
     /// Override extraction from the gold top with an ARCH reference controller. Each reference step consumes one accepted word.
     #[arg(long, conflicts_with = "gate_staged_ops")]
     policy: Option<PathBuf>,
-    /// Sequential equivalence backend.
+    /// Equivalence proof backend.
     #[arg(long, default_value="lean", value_parser=["lean"])]
     backend: String,
     /// YosysLean Lake project.
@@ -114,14 +118,21 @@ fn compile(dir: &Path, profile: ram::Profile) -> Result<(String, String)> {
 }
 
 pub fn run(args: Args) -> Result<()> {
+    if args.comb {
+        return comb::run(args);
+    }
     if args.gold_top.is_some() || args.policy.is_some() {
         let combined = args.gold_top.is_none();
         return transaction::run(args, combined);
     }
     if args.gold.is_file() && args.gate.is_file() {
         let ms = MultiSource::from_files(std::slice::from_ref(&args.gold))?;
+        let source = crate::parse_source_ast(&ms)?;
+        if !args.transactions && !args.gate_staged_ops && comb::candidate(&source.items) {
+            return comb::run(args);
+        }
         let combined = matches!(
-            crate::parse_source_ast(&ms)?.items.as_slice(),
+            source.items.as_slice(),
             [Item::Pipeline(_), Item::Module(_)]
         );
         if args.transactions || combined {

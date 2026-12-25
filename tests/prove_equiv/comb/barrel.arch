@@ -1,0 +1,9 @@
+module ShiftStages
+  port left_right: in Bool;
+  port data_in: in UInt<8>;
+  port shift_bits: in UInt<3>;
+  port data_out: out UInt<8>;
+  let a: UInt<8> = shift_bits[0] ? (left_right ? (data_in << 1) : (data_in >> 1)) : data_in;
+  let b: UInt<8> = shift_bits[1] ? (left_right ? (a << 2) : (a >> 2)) : a;
+  let data_out = shift_bits[2] ? (left_right ? (b << 4) : (b >> 4)) : b;
+end module ShiftStages
