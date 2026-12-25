@@ -27,7 +27,8 @@ parent whose cancellation depends on an unreset register is rejected with a
 counterexample. They also require all policy state to equal one initial value
 after reset. They therefore reject an unreset policy register even when no
 output can observe it, and policy extraction reports it as an unsupported
-transition.
+transition. Use `--power-up` to prove separately that
+[no output depends on power-up state](#power-up-independence-of-the-controllers).
 
 ## Combinational equivalence
 
@@ -357,6 +358,93 @@ with the following commands. Regenerate the proof after ARCH source changes.
 (cd controller-proof && yosys -qs gold.ys && yosys -qs gate.ys && \
   yosys -qs gold_top.ys && yosys -qs gate_top.ys && yosys -qs policy.ys)
 (cd proofs/lean_yosys && lake env lean -s131072 ../../controller-proof/Equiv.lean)
+```
+
+### Power-up independence of the controllers
+
+`--power-up` runs a separate check on the two controller tops and nothing
+else. It asks whether any register value from before reset can reach an
+output. It does not compare gold with gate and needs no policy.
+
+```sh
+target/debug/arch prove-equiv --power-up \
+  --gold tests/pipeline_stalled.arch --gate tests/pipeline_wait_control.arch \
+  --gold-top tests/prove_equiv/StalledController.arch \
+  --gate-top tests/prove_equiv/WaitController.arch --out-dir power-up-proof
+```
+
+**Theorem.** For each top, `GoldPower.independent` and `GatePower.independent`
+take two runs `x` and `y` of the same flattened model. `Pair x y` requires
+only that both follow the transition relation, that every input pin including
+`rst` has the same value in both runs on every cycle, and that `rst` is high
+on the first N cycles. The states at cycle 0 are unrelated and arbitrary.
+The conclusion holds on every cycle from N on: `in_ready`, `out_valid` and
+the first-stage flush pin of the pipeline instance are equal, and `data_out`
+is equal whenever `out_valid` is high. There is no fairness premise, and
+reset may be asserted again later.
+
+**Reset length.** `--reset-cycles N` (default 1, at most 8) sets N. A design
+whose state settles only on the second edge fails with the default and passes
+with `--reset-cycles 2`. The refinement theorems of the previous section are
+unchanged. Their `Run` leaves the state before its single reset edge free, so
+they already cover longer resets, but they still require the policy state to
+reach its reset value on one edge.
+
+**Generated relation.** Lean proves the theorem by induction with a relation
+between the register states of the two runs. The compiler lists every
+register Yosys kept in the flattened top, including those of the pipeline
+instance, and requires each to be equal. The one exception is a parent
+register declared with `guard`:
+
+```arch
+reg seen: Bool reset rst => false;
+reg previous: UInt<16> guard seen reset none;
+```
+
+Here `previous` only has to be equal while `seen` is set in either run. The
+annotation is read from the ARCH source; it does not appear in the emitted
+SystemVerilog. A `reset none` register without `guard` must be equal
+outright, so it is rejected unless reset happens to overwrite it. Pipeline
+stage registers cannot carry a guard. The pipelines in the regression reset all of them.
+
+The relation is only a proof device. `Pair`, `independent` and the output
+clauses never mention it, so a wrong or missing `guard` can make the check
+fail but cannot make it pass. Three groups of `bv_decide` lemmas carry the
+proof, and a failure names the group and register:
+
+| Lemma | Meaning of a failure |
+|---|---|
+| `settle_<reg>` | the register can still differ after N reset edges |
+| `keep_<reg>` | a later step can make it differ, so the relation is not inductive |
+| `observe` | an output reads state the relation leaves free, for example a guarded register while its guard is clear |
+
+A failed lemma refutes the generated relation. Lean prints the two states
+involved. It is not always a real dependence on power-up state:
+an unreset register that is masked before use, or that nothing reads, is
+rejected until it carries a `guard` that the proof can check.
+The command exits nonzero and lists every failed lemma of both tops, for
+example `NOT PROVED GatePower.settle_seen_n`.
+
+**With the refinement proof.** The two checks are independent, and a design
+should pass both. Refinement still requires the projected policy state to
+equal its reset value after one edge, so it rejects a guarded policy register
+as written. Decode it through its guard to satisfy both proofs:
+
+```arch
+let policy_previous: UInt<16> = seen ? previous : 0;
+```
+
+The regression covers an unreset `seen` flag in both tops and in inverted
+form (rejected), a guarded and an unguarded unreset `previous`, a guard that
+does not cover the read, an unreset flag under a two-edge reset, a free register that corrupts `data_out` only while
+it is valid or only while it is invalid, and a two-edge reset. It also
+replays saved proofs with the `data_out` clause removed, with its
+`out_valid` qualification removed and with the guard mask removed, and
+checks that each change flips the result.
+
+```sh
+cargo test --test prove_equiv_cli power_up -- --include-ignored
+(cd proofs/lean_yosys && lake env lean -s131072 ../../power-up-proof/PowerUp.lean)
 ```
 
 ## Latency-aligned FP32 pipelines
