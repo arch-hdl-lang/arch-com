@@ -825,6 +825,35 @@ fn transaction_controller_failure_reports_trace() {
             .unwrap_or_else(|| panic!("no trace verdict:\n{}", log(out)))
             .to_owned()
     };
+    // The printed run: reset in cycle 0 only, and one column per cycle.
+    let printed = |out: &std::process::Output, theorem: &str, cycles: &[&str], phase: &[&str]| {
+        let text = log(out);
+        let rows: Vec<Vec<&str>> = text
+            .lines()
+            .skip_while(|l| !l.starts_with(&format!("TRACE GateTop.{theorem}:")))
+            .skip(1)
+            .take_while(|l| !l.starts_with("TRACE "))
+            .skip_while(|l| !l.contains("The run up to that cycle, one column per cycle"))
+            .skip(1)
+            .take_while(|l| l.starts_with("    "))
+            .map(|l| l.split_whitespace().collect())
+            .collect();
+        let row = |name: &str| {
+            rows.iter()
+                .find(|r| r[0] == name)
+                .unwrap_or_else(|| panic!("no {name} row:\n{text}"))
+                .clone()
+        };
+        assert_eq!(row("cycle")[1..], *cycles, "{text}");
+        let mut reset = vec!["1"];
+        reset.resize(cycles.len(), "0");
+        assert_eq!(row("rst")[1..], reset, "{text}");
+        // Cycle 0 holds arbitrary power-on values.
+        assert_eq!(row("phase")[2..], *phase, "{text}");
+        // State inside the worker instance is printed by its path.
+        assert!(rows.iter().any(|r| r[0].starts_with("worker.")), "{text}");
+        assert!(!text.contains("no name in the design"), "{text}");
+    };
     let waveform = |line: &str| {
         let path = line.split("waveform ").nth(1).expect(line);
         let vcd = fs::read_to_string(path.trim()).unwrap();
@@ -839,6 +868,7 @@ fn transaction_controller_failure_reports_trace() {
         "{line}"
     );
     waveform(&line);
+    printed(&out, "pins", &["0", "1", "2"], &["0", "1"]);
     rejects_policy(out);
 
     // Counting by two is a real defect, but the state Lean reports for the
@@ -851,6 +881,8 @@ fn transaction_controller_failure_reports_trace() {
         "{line}"
     );
     waveform(&line);
+    // The count leaves reset at 0 and steps by two.
+    printed(&out, "advance", &["0", "1", "2"], &["0", "2"]);
 
     // A register that never leaves reset can break the pins only in a state
     // no run reaches. The obligation then holds along every run.

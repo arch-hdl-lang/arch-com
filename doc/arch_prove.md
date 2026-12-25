@@ -528,6 +528,35 @@ unreachable. Changing a counter increment from 1 to 2 fails `GateTop.advance`
 with a reported state holding an odd count, which that design never
 produces. The check from reset finds the failure two cycles in.
 
+Whenever a waveform is written, the run up to the failing cycle is also
+printed under the verdict, one row per signal and one column per cycle. The
+inputs of the top module come first, without its clock. Below the `--` line
+are the signals Lean named in its counterexample, then the other signals at
+the top of the design. The last column is the cycle the verdict names:
+
+```text
+TRACE GateTop.advance: the obligation fails 2 cycles after reset, waveform .../trace0.vcd
+  ...
+  The run up to that cycle, one column per cycle, inputs first:
+    cycle                     0       1       2
+    in_valid                  1       1       1
+    pause                     1       0       1
+    rst                       1       0       0
+    --
+    phase                     3       0       2
+    worker.capture_valid_r    0       0       1
+    worker.capture_word     0x0     0x0  0xffff
+    out_valid                 0       0       0
+```
+
+The values are read from the waveform. Cycle 0 holds arbitrary power-on
+values, and an input the failure does not depend on holds whatever the solver
+chose. A value of at most four bits is decimal, a wider one hexadecimal. A
+signal inside an instance is named by its path. The table shows the last 12
+cycles and at most 32 signals, and its last line says what was left to the
+waveform. A register that a Yosys pass keeps under a generated name, as in a
+dual-clock FIFO, shows under its own net name among the other signals.
+
 Only a step obligation is restated: a theorem that destructures a state `s`,
 or `s` and its successor `t`. For any other failed theorem, or when Lean
 cannot decide the restated one, the reported state itself is searched for

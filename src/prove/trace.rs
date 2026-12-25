@@ -10,6 +10,7 @@
 //! A counterexample that cannot be mapped completely is reported as not
 //! searched, never searched for in a weaker form.
 mod bounded;
+mod table;
 
 use std::{
     collections::HashMap,
@@ -839,6 +840,13 @@ fn search(
     Ok(Verdict::NotReached(depth))
 }
 
+/// The run of a waveform as text, when both it and the model can be read.
+fn printed(dir: &Path, site: &Site, vcd: &Path, assigns: &[Assign], cycle: u32) -> Option<String> {
+    let smt = fs::read_to_string(dir.join(&site.model)).ok()?;
+    let model = nets(&smt).ok()?;
+    table::table(&fs::read_to_string(vcd).ok()?, &smt, &model, assigns, cycle)
+}
+
 fn describe(label: &str, verdict: &Verdict) -> String {
     match verdict {
         Verdict::Reached { cycle, vcd } => format!(
@@ -946,16 +954,31 @@ pub fn report(project: &Path, proof: &Path, log: &str, plan: &Plan) -> Vec<Strin
             continue;
         }
         let stem = format!("trace{i}");
+        let mut named: Vec<Assign> = Vec::new();
         let verdict = match (decided.remove(&i), place, &failure.cube) {
             (Some(bounded::Outcome::Holds(depth)), _, _) => Verdict::Holds(depth),
-            (Some(bounded::Outcome::Violated { cycle, assigns }), Ok(s), _) => Verdict::Violated {
-                cycle,
-                vcd: bounded::replay(dir, s, &assigns, cycle, &stem),
-            },
+            (Some(bounded::Outcome::Violated { cycle, assigns }), Ok(s), _) => {
+                let vcd = bounded::replay(dir, s, &assigns, cycle, &stem);
+                named = assigns;
+                Verdict::Violated { cycle, vcd }
+            }
             (_, Err(e), _) | (_, _, Err(e)) => Verdict::NotRun(e.clone()),
             (_, Ok(s), Ok(c)) => {
+                named.clone_from(c);
                 search(dir, s, c, plan.depth, &stem).unwrap_or_else(Verdict::NotRun)
             }
+        };
+        // Read the run before the waveform moves.
+        let run = match (&verdict, place) {
+            (
+                Verdict::Reached { vcd, cycle }
+                | Verdict::Violated {
+                    vcd: Ok(vcd),
+                    cycle,
+                },
+                Ok(s),
+            ) => printed(dir, s, vcd, &named, *cycle),
+            _ => None,
         };
         // A temporary proof directory disappears with the failed command.
         let mut save = |vcd: PathBuf| {
@@ -988,7 +1011,13 @@ pub fn report(project: &Path, proof: &Path, log: &str, plan: &Plan) -> Vec<Strin
             },
             v => v,
         };
-        lines.push(describe(&label, &verdict));
+        let mut text = describe(&label, &verdict);
+        if let Some(run) = run {
+            text += &format!(
+                "\n  The run up to that cycle, one column per cycle, inputs first:\n{run}"
+            );
+        }
+        lines.push(text);
     }
     for line in &lines {
         println!("{line}");
