@@ -111,6 +111,7 @@ pub(super) fn run(args: Args, combined: bool) -> Result<()> {
             ],
             gold.width,
             args.reset_cycles,
+            &plan,
         );
     }
     let spec = if let Some(file) = &args.policy {
