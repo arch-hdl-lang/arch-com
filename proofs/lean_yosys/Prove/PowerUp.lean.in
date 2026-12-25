@@ -28,7 +28,7 @@ structure Pair (x y : Nat → State) : Prop where
   left : ∀ k, s_t (x k) (x (k+1))
   right : ∀ k, s_t (y k) (y (k+1))
   inputs : ∀ k, driven (x k) (y k)
-  reset : ∀ k, k < @N@ → n_rst (x k) = true
+  reset : ∀ k, k < @N@ → n_rst (x k) = @ON@
 
 theorem independent {x y : Nat → State} (p : Pair x y) (k : Nat) :
     observed (x (@N@ + k)) (y (@N@ + k)) := by

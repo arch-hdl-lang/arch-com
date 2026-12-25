@@ -543,8 +543,8 @@ target/debug/arch prove-equiv --power-up \
 **Theorem.** For each top, `GoldPower.independent` and `GatePower.independent`
 take two runs `x` and `y` of the same flattened model. `Pair x y` requires
 only that both follow the transition relation, that every input pin including
-`rst` has the same value in both runs on every cycle, and that `rst` is high
-on the first N cycles. The states at cycle 0 are unrelated and arbitrary.
+`rst` has the same value in both runs on every cycle, and that `rst` is at
+its asserted level on the first N cycles. The states at cycle 0 are unrelated and arbitrary.
 The conclusion holds on every cycle from N on: `in_ready`, `out_valid` and
 the first-stage flush pin of the pipeline instance are equal, and `data_out`
 is equal whenever `out_valid` is high. There is no fairness premise, and
@@ -556,6 +556,19 @@ with `--reset-cycles 2`. The refinement theorems of the previous section are
 unchanged. Their `Run` leaves the state before its single reset edge free, so
 they already cover longer resets, but they still require the policy state to
 reach its reset value on one edge.
+
+**Reset kind and level.** The `rst` port of the top may be any
+`Reset<Sync|Async, High|Low>`. The declared level sets the value the premise
+holds `rst` at, so an active-low top is held at 0. For `Reset<Async, ...>` the
+proof is over the clocked model that Yosys `async2sync` builds: `rst` is
+sampled once per cycle and a register under reset shows its reset value in
+that same cycle. Assertion between clock edges, glitches on `rst` and release
+timing (recovery and removal) are not modelled. Yosys moves each
+asynchronously reset register to a generated net; the lemmas and reports
+still use the source name, read back from the reset mux that drives it.
+Only `--power-up` accepts these tops. The refinement proof of the previous
+section still requires `Reset<Sync>`, so such a top can pass this check and
+still be refused there.
 
 **Generated relation.** Lean proves the theorem by induction with a relation
 between the register states of the two runs. The compiler lists every
