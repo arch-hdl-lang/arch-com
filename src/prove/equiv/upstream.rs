@@ -98,24 +98,7 @@ pub(super) fn verify(
         .with_suppress_auto_sva(true)
         .generate_items(std::slice::from_ref(item));
     fs::write(dir.join(format!("{top}.sv")), rtl).into_diagnostic()?;
-    let script = format!(
-        "read_verilog -sv {stem}.sv {top}.sv
-hierarchy -check -top {name}
-select -assert-count 1 {name}/c:{inst} {name}/t:{} %i
-setattr -set keep 1 w:*
-prep -flatten -top {name}
-check -assert
-memory_map
-async2sync
-opt -keepdc
-dffunmap
-write_smt2 -wires {top}.smt2
-",
-        p.name.name
-    );
-    let ys = format!("{top}.ys");
-    fs::write(dir.join(&ys), script).into_diagnostic()?;
-    execute(dir, "yosys", &["-qs", &ys])?;
+    flatten(dir, &stem, name, inst, &p.name.name)?;
     let mut tail = Vec::new();
     for i in 1..flush.len() {
         tail.push(format!("{ns}.kill{i} (pipe s) = false"));
@@ -133,6 +116,29 @@ write_smt2 -wires {top}.smt2
             .replace("@NS@", ns)
             .replace("@STEM@", &stem),
     )
+}
+
+// Flatten the parent with its pipeline and keep every named net. Registers
+// without reset must stay free state, so `opt` keeps don't-care values.
+pub(super) fn flatten(dir: &Path, stem: &str, name: &str, inst: &str, pipe: &str) -> Result<()> {
+    let top = format!("{stem}_top");
+    let script = format!(
+        "read_verilog -sv {stem}.sv {top}.sv
+hierarchy -check -top {name}
+select -assert-count 1 {name}/c:{inst} {name}/t:{pipe} %i
+setattr -set keep 1 w:*
+prep -flatten -top {name}
+check -assert
+memory_map
+async2sync
+opt -keepdc
+dffunmap
+write_smt2 -wires {top}.smt2
+"
+    );
+    let ys = format!("{top}.ys");
+    fs::write(dir.join(&ys), script).into_diagnostic()?;
+    execute(dir, "yosys", &["-qs", &ys])
 }
 
 // Prove the stronger rule that no selected word leaves stage zero.

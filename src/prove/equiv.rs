@@ -3,6 +3,7 @@ mod comb;
 mod extract;
 mod fixed;
 mod policy;
+mod powerup;
 mod transaction;
 mod upstream;
 use super::{
@@ -53,6 +54,12 @@ pub struct Args {
     /// Override extraction from the gold top with an ARCH reference controller. Each reference step consumes one accepted word.
     #[arg(long, conflicts_with = "gate_staged_ops")]
     policy: Option<PathBuf>,
+    /// Only check that each controller top behaves the same from every power-up state.
+    #[arg(long, conflicts_with_all = ["gate_staged_ops", "policy", "transactions"])]
+    power_up: bool,
+    /// Reset edges held before the power-up comparison starts.
+    #[arg(long, default_value_t = 1, requires = "power_up", value_parser = clap::value_parser!(u32).range(1..=8))]
+    reset_cycles: u32,
     /// Equivalence proof backend.
     #[arg(long, default_value="lean", value_parser=["lean"])]
     backend: String,
@@ -139,17 +146,24 @@ pub fn run(args: Args) -> Result<()> {
     if args.gold.is_file() && args.gate.is_file() {
         let ms = MultiSource::from_files(std::slice::from_ref(&args.gold))?;
         let source = crate::parse_source_ast(&ms)?;
-        if !args.transactions && !args.gate_staged_ops && comb::candidate(&source.items) {
+        if !args.transactions
+            && !args.gate_staged_ops
+            && !args.power_up
+            && comb::candidate(&source.items)
+        {
             return comb::run(args);
         }
         let combined = matches!(
             source.items.as_slice(),
             [Item::Pipeline(_), Item::Module(_)]
         );
-        if args.transactions || combined {
+        if args.transactions || combined || args.power_up {
             return transaction::run(args, combined);
         }
         return fixed::run(args);
+    }
+    if args.power_up {
+        bail!("--power-up needs pipeline files with their controller tops")
     }
     if args.transactions {
         bail!("--transactions requires ARCH pipeline files")
