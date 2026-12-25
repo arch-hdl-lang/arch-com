@@ -31,7 +31,11 @@ check_model() {
   awk -v top="$top" -v tail=query.tail -v only="$only" -f "$here/threads.awk" "$inventory" "$rtl" > probes.sv
   sv2v probes.sv > probes.v
   yosys -qp "read_verilog probes.v; hierarchy -top $top; proc; check -assert"
-  yosys -qp "read_verilog probes.v; prep -flatten -top $top; delete -output */o:*; async2sync; opt -full; opt_clean -purge; dffunmap; write_smt2 -stbv -wires model.smt2"
+  # opt -keepdc keeps undefined power-up registers as free state (see #1233).
+  # opt_expr -full first strength-reduces the constant power-of-two divide in
+  # Nic400Axi3ToAxi4 (num_sub_r = (ar_len + MAX_BURST) / MAX_BURST); -keepdc
+  # alone leaves it as a $div the YosysLean importer cannot read.
+  yosys -qp "read_verilog probes.v; prep -flatten -top $top; delete -output */o:*; async2sync; opt_expr -full; opt -full -keepdc; opt_clean -purge; dffunmap; write_smt2 -stbv -wires model.smt2"
   if [ "$top" = Nic400SlavePort ]; then grep -q '(bvsrem ' model.smt2; fi
   {
     echo '(set-logic QF_BV)'

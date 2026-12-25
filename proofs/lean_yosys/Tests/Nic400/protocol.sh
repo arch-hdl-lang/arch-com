@@ -30,7 +30,7 @@ build_model() {
   fi
   "$arch_bin" build "$@" -o "$top.sv"
   sv2v "$top.sv" > "$top.v"
-  yosys -qp "read_verilog $top.v; hierarchy -top $top; proc; check -assert; prep -flatten -top $top; memory_map; async2sync; opt -full; dffunmap; write_smt2 -stbv -wires $top.model"
+  yosys -qp "read_verilog $top.v; hierarchy -top $top; proc; check -assert; prep -flatten -top $top; memory_map; async2sync; opt -full -keepdc; dffunmap; write_smt2 -stbv -wires $top.model"
 }
 for top in Nic400Read2x2 Nic400DefaultSlave IncrHwdataFifo Nic400SlavePort; do
   cp "$root/examples/nic400/$top.arch" .
@@ -138,7 +138,7 @@ for top in Nic400Fabric Nic400MasterPort Nic400SlavePort Nic400DefaultSlave BusA
 done
 "$arch_bin" build Nic400Fabric.arch Nic400MasterPort.arch Nic400SlavePort.arch Nic400DefaultSlave.arch BusAxi4.arch -o fabric.sv
 sv2v fabric.sv >fabric.v
-yosys -qp 'read_verilog fabric.v; hierarchy -top Nic400Fabric; proc; check -assert; prep -flatten -top Nic400Fabric; memory_map; async2sync; opt -full; dffunmap; write_smt2 -stbv -wires fabric.model'
+yosys -qp 'read_verilog fabric.v; hierarchy -top Nic400Fabric; proc; check -assert; prep -flatten -top Nic400Fabric; memory_map; async2sync; opt -full -keepdc; dffunmap; write_smt2 -stbv -wires fabric.model'
 "$lean_bin" --run "$here/FabricQuery.lean"
 result=$(z3 -T:120 Fabric.smt2)
 if [ "$result" != unsat ]; then
