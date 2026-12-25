@@ -4,7 +4,7 @@
 //! and imply equal outputs. Lean checks all three for arbitrary states.
 use super::{literal, run_check_multi, Codegen, Direction, Item, MultiSource, TypeExpr};
 use crate::prove::trace::{violation, Found, Plan};
-use arch::ast::{ExprKind, ModuleBodyItem, ResetKind, ResetLevel};
+use arch::ast::{ExprKind, ModuleBodyItem, ResetLevel};
 use miette::{bail, miette, IntoDiagnostic, Result};
 use std::{collections::BTreeMap, fmt::Write, fs, path::Path};
 
@@ -30,6 +30,8 @@ pub(super) struct Pair {
     /// Input pins with their widths. A width that is not a literal is `None`.
     inputs: Vec<(String, Option<u32>)>,
     observed: Vec<Observable>,
+    /// `rst` holds the controller in reset while it is 0.
+    low: bool,
 }
 
 fn quoted(net: &str) -> Result<String> {
@@ -37,6 +39,57 @@ fn quoted(net: &str) -> Result<String> {
         bail!("unsupported net name {net}")
     }
     Ok(format!("«n_{net}»"))
+}
+
+/// Source names of the registers Yosys renames for an asynchronous reset.
+/// `async2sync` moves the state to a fresh net and drives the named wire
+/// from it through a reset mux. The names only label lemmas and reports.
+fn sources(smt: &str) -> BTreeMap<&str, &str> {
+    let mut ids = BTreeMap::new();
+    let mut found: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for line in smt.lines() {
+        let Some((body, note)) = line.rsplit_once(" ; ") else {
+            continue;
+        };
+        if body.starts_with("(declare-fun |") && note.starts_with("$auto$async2sync") {
+            if let Some(id) = body.split('|').nth(1) {
+                ids.insert(id, note);
+            }
+            continue;
+        }
+        let Some(wire) = note.strip_prefix('\\') else {
+            continue;
+        };
+        if !body.starts_with("(define-fun |") || !body.contains(" (ite ") {
+            continue;
+        }
+        // One branch is the moved state, the other the constant reset value.
+        let Some(tail) = body.strip_suffix("))") else {
+            continue;
+        };
+        let words: Vec<&str> = tail.rsplitn(4, ' ').collect();
+        let [c, b, a, _] = words.as_slice() else {
+            continue;
+        };
+        let state = |x: &str, y: &str| {
+            let id = x.strip_prefix("(|")?.strip_suffix('|')?;
+            (y == "state)").then(|| ids.get(id).copied()).flatten()
+        };
+        let constant = |x: &str| x.starts_with("#b") || x.starts_with("#x");
+        // `(ite c (|id| state) #b0))` or `(ite c #b0 (|id| state)))`.
+        let net = match (state(a, b), constant(c), constant(a)) {
+            (Some(net), true, _) => Some(net),
+            (None, _, true) => state(b, c),
+            _ => None,
+        };
+        if let Some(net) = net {
+            found.entry(net).or_default().push(wire);
+        }
+    }
+    found
+        .into_iter()
+        .filter_map(|(net, wires)| (wires.len() == 1).then(|| (net, wires[0])))
+        .collect()
 }
 
 pub(super) fn verify(
@@ -86,14 +139,14 @@ pub(super) fn verify(
 
     // Any output that is not compared would be an unchecked observable.
     let mut inputs = Vec::new();
+    let mut low = false;
     let mut needed = vec!["clk", "rst", "in_ready", "out_valid", "data_out"];
     for port in &m.ports {
         use Direction::{In, Out};
         let pin = port.name.name.as_str();
         match (pin, port.direction, &port.ty) {
-            ("clk", In, TypeExpr::Clock(_))
-            | ("rst", In, TypeExpr::Reset(ResetKind::Sync, ResetLevel::High))
-            | ("in_ready" | "out_valid", Out, TypeExpr::Bool) => (),
+            ("clk", In, TypeExpr::Clock(_)) | ("in_ready" | "out_valid", Out, TypeExpr::Bool) => (),
+            ("rst", In, TypeExpr::Reset(_, level)) => low = *level == ResetLevel::Low,
             ("data_out", Out, TypeExpr::UInt(n)) if literal(n) == Some(width) => (),
             (_, In, TypeExpr::Bool | TypeExpr::Bit | TypeExpr::UInt(_))
                 if !needed.contains(&pin) => {}
@@ -133,6 +186,7 @@ pub(super) fn verify(
     let smt = fs::read_to_string(dir.join(format!("{top}.smt2"))).into_diagnostic()?;
     // (lemma suffix, relation as a function of the two state names, description)
     let mut regs: Vec<(String, Box<dyn Fn(&str, &str) -> String>, String)> = Vec::new();
+    let sources = sources(&smt);
     for line in smt
         .lines()
         .filter_map(|l| l.strip_prefix("; yosys-smt2-register "))
@@ -141,12 +195,26 @@ pub(super) fn verify(
             .split_once(' ')
             .ok_or_else(|| miette!("invalid register metadata"))?;
         let reg = quoted(net)?;
-        let label: String = net
-            .chars()
-            .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
-            .collect();
+        let clean = |s: &str| -> String {
+            s.chars()
+                .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+                .collect()
+        };
+        // Report an asynchronously reset register under its source name.
+        let source = sources
+            .get(net)
+            .filter(|s| !regs.iter().any(|(l, ..)| *l == clean(s)));
+        let label = clean(source.map_or(net, |s| s));
         if regs.iter().any(|(l, ..)| *l == label) {
             bail!("ambiguous register name {net} in {name}")
+        }
+        if let Some(source) = source {
+            regs.push((
+                label,
+                Box::new(move |a, b| format!("({reg} {a} = {reg} {b})")),
+                format!("asynchronously reset register {source} of {name}"),
+            ));
+            continue;
         }
         match guards.remove(net) {
             Some(g) => {
@@ -191,10 +259,12 @@ pub(super) fn verify(
         states("b").join(" ")
     );
     let mut cases = String::new();
+    // The level of `rst` that holds the controller in reset.
+    let on = !low;
     for i in 0..n {
         write!(
             binders,
-            "\n    (l{i} : s_t a{i} a{j}) (r{i} : s_t b{i} b{j}) (on{i} : n_rst a{i} = true)",
+            "\n    (l{i} : s_t a{i} a{j}) (r{i} : s_t b{i} b{j}) (on{i} : n_rst a{i} = {on})",
             j = i + 1
         )
         .unwrap();
@@ -295,6 +365,7 @@ pub(super) fn verify(
                 valid: Some("out_valid".to_owned()),
             },
         ],
+        low,
     };
     let mut observed = Vec::new();
     // Port names are plain Lean identifiers. Only the instance pin needs quoting.
@@ -341,6 +412,7 @@ pub(super) fn verify(
             )
             .replace("@OBSERVED@", &conj(observed.clone()))
             .replace("@SETTLE@", settle.trim_end())
+            .replace("@ON@", &on.to_string())
             .replace("@N@", &n.to_string())
             .replace("@NS@", ns)
             .replace("@STEM@", &stem)
@@ -362,6 +434,7 @@ fn impact(dir: &Path, pair: &Pair, cycles: u32, plan: &Plan) -> Option<String> {
         name,
         inputs,
         observed,
+        low,
     } = pair;
     let label = format!("IMPACT {ns}");
     let build = || -> std::result::Result<(), String> {
@@ -404,12 +477,22 @@ write_smt2 -wires {stem}_pair.smt2
         }
         Ok(())
     };
-    // Reset holds on the first edges and stays low afterwards. Each compared
-    // output is one assertion, so the failed line names it.
+    // Reset holds on the first edges and stays released afterwards. Each
+    // compared output is one assertion, so the failed line names it.
+    let (held, released) = if *low {
+        ("(not [rst])", "[rst]")
+    } else {
+        ("[rst]", "(not [rst])")
+    };
     let head = format!(
-        "state 0:{}\nassume [rst]\nalways {cycles}\nassume (not [rst])\n",
+        "state 0:{}\nassume {held}\nalways {cycles}\nassume {released}\n",
         cycles - 1
     );
+    let (on, off) = if *low {
+        ("low", "high")
+    } else {
+        ("high", "low")
+    };
     let first = head.lines().count() + 1;
     let search = |chosen: &[&Observable], suffix: &str| {
         let mut smtc = head.clone();
@@ -461,7 +544,7 @@ write_smt2 -wires {stem}_pair.smt2
             let mut text = format!(
                 "{label}: {} of {name} differs in cycle {cycle}, waveform {}\n  \
                  Copies a and b receive the same inputs from different power-up states. \
-                 Reset is high in the first {cycles} cycle(s), counted from 0, and low afterwards.",
+                 Reset is {on} in the first {cycles} cycle(s), counted from 0, and {off} afterwards.",
                 describe(pin),
                 vcd.display()
             );

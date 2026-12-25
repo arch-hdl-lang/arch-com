@@ -1323,6 +1323,80 @@ fn transaction_controller_power_up_independence() {
 }
 
 // Each clause of the property and each proof step must decide an outcome.
+// The reset premise follows the declared level, and an asynchronous reset is
+// checked on the clocked model that Yosys builds for it.
+#[test]
+#[ignore = "requires Yosys and the pinned Lean toolchain"]
+fn transaction_controller_power_up_reset_kinds() {
+    let tmp = tempfile::tempdir().unwrap();
+    let gold = tmp.path().join("gold.arch");
+    let gate = tmp.path().join("gate.arch");
+    let unreset = "reg seen: Bool reset none;";
+    for (case, (kind, held)) in [
+        ("Reset<Async>", "true"),
+        ("Reset<Sync, Low>", "false"),
+        ("Reset<Async, Low>", "false"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let golden = duplicate_parent(STALLED, GOLD_TOP).replace("Reset<Sync>", kind);
+        let gated = duplicate_parent(CONTROL, GATE_TOP).replace("Reset<Sync>", kind);
+        assert!(golden.matches(kind).count() == 2 && gated.matches(kind).count() == 2);
+        let run = |name: &str, from: &str, to: &str, edges: &str| {
+            fs::write(&gold, golden.replace(from, to)).unwrap();
+            fs::write(&gate, gated.replace(from, to)).unwrap();
+            let dir = tmp.path().join(format!("{name}{case}"));
+            let out = power_up(&gold, &gate, &dir)
+                .args(["--reset-cycles", edges])
+                .output()
+                .unwrap();
+            (out, dir)
+        };
+
+        // The guard is itself a reset register and the stored word is not.
+        let (out, dir) = run("guarded", PREVIOUS, GUARDED, "1");
+        power_up_proved(out, "1 reset edge\n");
+        let proof = fs::read_to_string(dir.join("PowerUp.lean")).unwrap();
+        assert!(proof.contains(&format!("reset : ∀ k, k < 1 → n_rst (x k) = {held}")));
+        // Registers that Yosys moves for an asynchronous reset keep their names.
+        assert!(proof.contains("theorem settle_seen ") && !proof.contains("theorem settle__auto"));
+        // Holding `rst` at the other level resets nothing.
+        let level = format!("(on0 : n_rst a0 = {held})");
+        let other = level.replace(held, if held == "true" { "false" } else { "true" });
+        let released = replay_power_up(&dir, &level, &other);
+        assert!(
+            !released.status.success() && log(&released).contains("counterexample"),
+            "{}",
+            log(&released)
+        );
+
+        let (out, _) = run("seen", SEEN, unreset, "1");
+        // The search for an output difference holds `rst` at the same level.
+        let (on, off) = if held == "true" {
+            ("high", "low")
+        } else {
+            ("low", "high")
+        };
+        let report = log(&out);
+        for line in [
+            "IMPACT Gate: worker.kill_a of WaitController differs in cycle 1".to_owned(),
+            format!("Reset is {on} in the first 1 cycle(s), counted from 0, and {off} afterwards."),
+        ] {
+            assert!(report.contains(&line), "missing {line}: {report}");
+        }
+        power_up_rejected(out, &["GoldPower.settle_seen", "GatePower.settle_seen"]);
+        if kind == "Reset<Async, Low>" {
+            power_up_proved(run("clean", "", "", "2").0, "2 reset edges\n");
+            let (out, _) = run("plain", PREVIOUS, "reg previous: UInt<16> reset none;", "1");
+            power_up_rejected(
+                out,
+                &["GoldPower.settle_previous", "GatePower.settle_previous"],
+            );
+        }
+    }
+}
+
 #[test]
 #[ignore = "requires Yosys and the pinned Lean toolchain"]
 fn transaction_controller_power_up_mutations() {
