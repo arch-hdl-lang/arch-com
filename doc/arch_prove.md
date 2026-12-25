@@ -477,9 +477,27 @@ its interface clock from an input pin, which is meant to change behaviour,
 so the comparison without a reference fails `Gating.step` with a
 counterexample. The E203 clock controller and the RDC fixtures have no
 register behind a gate or no reset input, and the two example cells have no
-module, so they are refused. The multi-channel and thread forms of the DMA
-have not been proved: with the single-channel invariant their proofs did
-not finish within twenty minutes.
+module, so they are refused.
+
+**The other two forms of the DMA.** In the
+[multi-channel form](../tests/axi_dma_multi/AxiDmaTop.arch) both
+controllers report not halted in every named state, so on a run from reset
+neither clock ever stops. The read controller keeps three states in two
+bits, and the unused encoding is the only one that reports halted. The
+[invariant](../tests/prove_equiv/AxiDmaMultiGating.lean) excludes it. With
+it the design is proved over 567 gated register cells. Both enables include
+`rst`, as in the single-channel form. With `rst` taken out, `Gating.reset`
+fails with a counterexample and the other three theorems pass: a read controller that
+powers up in the unused encoding keeps its clock off, and reset cannot reach
+it. Without the invariant `Gating.step` fails.
+
+In the [thread form](../tests/axi_dma_thread/AxiDmaTop.arch) the
+controllers never report halted, so both enables are constant and the
+design is proved with no invariant, over 597 gated register cells.
+
+In both forms the FIFO storage sits on the gated clocks, which makes the
+step about six hundred register equalities. Each run takes twenty to
+thirty minutes.
 
 **Limits.** The top needs one clock and one reset input. The result starts
 from equal register contents. It does not show that reset drives the two

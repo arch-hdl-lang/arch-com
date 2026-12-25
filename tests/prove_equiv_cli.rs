@@ -2106,8 +2106,13 @@ fn gating_reference_and_mutations() {
 }
 
 fn dma_with(file: &str, from: &str, to: &str) -> tempfile::TempDir {
+    design_with(DMA, file, from, to, 1)
+}
+
+// A copy of a design directory with `from` replaced `count` times in one file.
+fn design_with(src: &str, file: &str, from: &str, to: &str, count: usize) -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
-    for entry in fs::read_dir(DMA).unwrap() {
+    for entry in fs::read_dir(src).unwrap() {
         let path = entry.unwrap().path();
         if path.extension().is_some_and(|e| e == "arch") {
             fs::copy(&path, dir.path().join(path.file_name().unwrap())).unwrap();
@@ -2115,7 +2120,7 @@ fn dma_with(file: &str, from: &str, to: &str) -> tempfile::TempDir {
     }
     let path = dir.path().join(file);
     let text = fs::read_to_string(&path).unwrap();
-    assert_eq!(text.matches(from).count(), 1, "{from}");
+    assert_eq!(text.matches(from).count(), count, "{from}");
     fs::write(path, text.replace(from, to)).unwrap();
     dir
 }
@@ -2207,6 +2212,75 @@ fn gating_axi_dma_mutations() {
             );
         });
     });
+}
+
+const DMA_MULTI: &str = "tests/axi_dma_multi";
+const DMA_MULTI_INVARIANT: &str = "tests/prove_equiv/AxiDmaMultiGating.lean";
+
+// The multi-channel controllers report not halted in every named state, so
+// their clocks never stop on a run from reset. The read controller has an
+// unused encoding that reports halted, which the invariant excludes. Each run
+// takes twenty to thirty minutes.
+#[test]
+#[ignore = "requires Yosys and the pinned Lean toolchain"]
+fn gating_axi_dma_multi() {
+    let multi = |gate: &Path| {
+        let mut cmd = gating(gate);
+        cmd.args(["--top", "AxiDmaTop"]);
+        cmd
+    };
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            let mut cmd = multi(DMA_MULTI.as_ref());
+            cmd.args(["--invariant", DMA_MULTI_INVARIANT]);
+            let out = cmd.output().unwrap();
+            let report = log(&out);
+            assert!(
+                out.status.success()
+                    && report.contains(
+                        "PROVED clock gating via Lean for AxiDmaTop: 567 gated register cells"
+                    )
+                    && report.contains("Gating.reset")
+                    && !report.contains("sorryAx"),
+                "{report}"
+            );
+        });
+        // Without the invariant the step must cover the unused encoding.
+        s.spawn(|| gating_counterexample(multi(DMA_MULTI.as_ref()).output().unwrap(), &["step"]));
+        // Without reset in the enables, a read controller that powers up in
+        // the unused encoding keeps its clock off and reset cannot reach it.
+        s.spawn(|| {
+            let dir = design_with(
+                DMA_MULTI,
+                "AxiDmaTop.arch",
+                "_clk_en_w = rst | ~",
+                "_clk_en_w = ~",
+                2,
+            );
+            let mut cmd = multi(dir.path());
+            cmd.args(["--invariant", DMA_MULTI_INVARIANT]);
+            gating_counterexample(cmd.output().unwrap(), &["reset"]);
+        });
+    });
+}
+
+// The thread controllers never report halted, so both enables are constant
+// and no invariant is needed. The run takes about thirty minutes.
+#[test]
+#[ignore = "requires Yosys and the pinned Lean toolchain"]
+fn gating_axi_dma_thread() {
+    let out = gating("tests/axi_dma_thread".as_ref())
+        .args(["--top", "AxiDmaTop"])
+        .output()
+        .unwrap();
+    let report = log(&out);
+    assert!(
+        out.status.success()
+            && report
+                .contains("PROVED clock gating via Lean for AxiDmaTop: 597 gated register cells")
+            && !report.contains("sorryAx"),
+        "{report}"
+    );
 }
 
 const GPV_INVARIANT: &str = "tests/prove_equiv/Nic400GatedGpv.lean";
