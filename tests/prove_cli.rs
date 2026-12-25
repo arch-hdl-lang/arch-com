@@ -104,6 +104,7 @@ fn fifo_rtl_proofs_and_mutation() {
     // Keep the same proof and regenerate the transition relation with inverted writes.
     let dir = tmp.path().join("Mm2sFifo");
     reject_mutation(&dir, "<= push_data;", "<= ~push_data;");
+    reject_unreset_flag(&dir, "fifo", "Fifo.lean", "clk", "pop_valid  ", "!empty");
 }
 
 fn reject_mutation(dir: &std::path::Path, original: &str, replacement: &str) {
@@ -115,6 +116,40 @@ fn reject_mutation(dir: &std::path::Path, original: &str, replacement: &str) {
         ("fifo", "Fifo.lean")
     };
     reject_rtl_mutation(dir, stem, proof, original, replacement);
+}
+
+// Gate an output with a flag that has no reset and is only ever set. Plain
+// Yosys `opt` treats its power-up value as a don't-care and replaces the flag
+// with constant one, which hides the gate. The flag must stay a state bit in
+// the exported model and the proof must fail.
+fn reject_unreset_flag(
+    dir: &std::path::Path,
+    stem: &str,
+    proof: &str,
+    clock: &str,
+    output: &str,
+    source: &str,
+) {
+    let original = format!("  assign {output} = {source};");
+    let flagged = format!(
+        "  logic armed;\n  always_ff @(posedge {clock}) if (!rst && {source}) armed <= 1'b1;\n  \
+         assign {output} = {source} && armed;"
+    );
+    reject_rtl_mutation(dir, stem, proof, &original, &flagged);
+    assert_flag_is_state(dir, stem);
+}
+
+// reject_rtl_mutation leaves the mutant's transition system on disk.
+fn assert_flag_is_state(dir: &std::path::Path, stem: &str) {
+    let model = std::fs::read_to_string(dir.join(format!("{stem}.smt2"))).unwrap();
+    let line = model
+        .lines()
+        .find(|l| l.starts_with("(define-fun") && l.contains("_n armed|"))
+        .expect("armed missing from the exported model");
+    assert!(
+        !line.ends_with("Bool true)") && !line.ends_with("Bool false)"),
+        "armed was folded to a constant: {line}"
+    );
 }
 
 fn reject_rtl_mutation(
@@ -209,6 +244,8 @@ fn dual_clock_fifo_proofs_and_mutations() {
     );
     reject_mutation(&dir, "posedge rd_clk", "posedge wr_clk");
     reject_mutation(&dir, "<= push_data;", "<= ~push_data;");
+    // This path lowers through clk2fflogic and never ran `opt`.
+    reject_unreset_flag(&dir, "fifo", "Fifo.lean", "rd_clk", "pop_valid", "!empty_r");
 }
 
 fn prove_arbiter(root: &std::path::Path, sources: &[&str], name: &str, rotates: bool, lock: bool) {
@@ -272,6 +309,25 @@ fn arbiter_proofs_and_mutations() {
         "grant_requester + 1'b1",
         "grant_requester + 1'b0",
     );
+    // Arbiter outputs are driven from always_comb, so declare the flag first
+    // and let the helper swap the grant assignment.
+    let bus = root.join("BusArbiter");
+    let rtl = std::fs::read_to_string(bus.join("arbiter.sv")).unwrap();
+    let declared = rtl.replacen(
+        "  always_ff @(posedge clk) begin",
+        "  logic armed;\n  always_ff @(posedge clk) if (!rst && |request_valid) armed <= 1'b1;\n  \
+         always_ff @(posedge clk) begin",
+        1,
+    );
+    assert_ne!(rtl, declared);
+    std::fs::write(bus.join("arbiter.sv"), declared).unwrap();
+    reject_mutation(
+        &bus,
+        "        grant_valid = 1'b1;",
+        "        grant_valid = armed;",
+    );
+    std::fs::write(bus.join("arbiter.sv"), rtl).unwrap();
+    assert_flag_is_state(&bus, "arbiter");
 }
 
 #[test]
@@ -386,6 +442,14 @@ fn pipeline_rtl_proofs_and_mutations() {
         &tmp.path().join("pipelined_adder_32bit"),
         "assign Co = add3_c3;",
         "assign Co = ~add3_c3;",
+    );
+    reject_unreset_flag(
+        &stalled,
+        "pipeline",
+        "Pipeline.lean",
+        "clk",
+        "out_valid",
+        "commit_valid_r",
     );
 }
 
@@ -746,6 +810,14 @@ fn pipeline_wait_control_and_mutations() {
     );
     reject_mutation(&dir, "if (kill_b) begin", "if (kill_a) begin");
     reject_mutation(&dir, "if (kill_c) begin", "if (1'b0) begin");
+    reject_unreset_flag(
+        &dir,
+        "pipeline",
+        "Pipeline.lean",
+        "clk",
+        "out_valid",
+        "commit_valid_r",
+    );
 
     // The existing chain has a do-until phase and a resettable counter.
     let global = include_str!("pipeline_wait_chain.arch")
@@ -1162,6 +1234,14 @@ fn buf_mgr_sm_shared_queues_and_mutations() {
     ] {
         reject_rtl_mutation(&dir, "buf", "BufMgrSm.lean", from, to);
     }
+    reject_unreset_flag(
+        &dir,
+        "buf",
+        "BufMgrSm.lean",
+        "clk",
+        "dequeue_resp_valid",
+        "dq2_valid",
+    );
 }
 
 fn banked_buffer_manager_with(links: &str, data: &str) -> Command {
