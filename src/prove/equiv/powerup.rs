@@ -3,6 +3,7 @@
 //! between their registers must hold after reset, be preserved by every step
 //! and imply equal outputs. Lean checks all three for arbitrary states.
 use super::{literal, run_check_multi, Codegen, Direction, Item, MultiSource, TypeExpr};
+use crate::prove::trace::{violation, Found, Plan};
 use arch::ast::{ExprKind, ModuleBodyItem, ResetKind, ResetLevel};
 use miette::{bail, miette, IntoDiagnostic, Result};
 use std::{collections::BTreeMap, fmt::Write, fs, path::Path};
@@ -12,6 +13,23 @@ pub(super) struct Lemma {
     pub name: String,
     pub lines: std::ops::RangeInclusive<usize>,
     pub meaning: String,
+}
+
+/// One compared output: `pin` must agree in both runs, always or only while
+/// `valid` is high. The Lean statement and the search are generated from it.
+struct Observable {
+    pin: String,
+    valid: Option<String>,
+}
+
+/// What the bounded search for an output difference needs about one top.
+pub(super) struct Pair {
+    ns: String,
+    stem: String,
+    name: String,
+    /// Input pins with their widths. A width that is not a literal is `None`.
+    inputs: Vec<(String, Option<u32>)>,
+    observed: Vec<Observable>,
 }
 
 fn quoted(net: &str) -> Result<String> {
@@ -29,7 +47,7 @@ pub(super) fn verify(
     width: u32,
     cycles: u32,
     first_line: usize,
-) -> Result<(String, Vec<Lemma>)> {
+) -> Result<(String, Vec<Lemma>, Pair)> {
     let mut files = vec![file.to_owned()];
     if parent != file {
         files.push(parent.to_owned());
@@ -82,7 +100,11 @@ pub(super) fn verify(
             _ => bail!("unexpected controller port {pin} in {name}"),
         }
         if port.direction == In {
-            inputs.push(pin);
+            let bits = match &port.ty {
+                TypeExpr::UInt(n) => literal(n),
+                _ => Some(1),
+            };
+            inputs.push((pin, bits));
         }
         needed.retain(|&s| s != pin);
     }
@@ -251,17 +273,45 @@ pub(super) fn verify(
             .join(" ∧\n  ")
     };
     let mut driven = Vec::new();
-    for pin in inputs {
+    for (pin, _) in &inputs {
         let pin = quoted(pin)?;
         driven.push(format!("{pin} a = {pin} b"));
     }
-    let kill = quoted(&format!("{}.{kill}", inst.name.name))?;
-    let observed = vec![
-        "n_in_ready a = n_in_ready b".to_owned(),
-        "n_out_valid a = n_out_valid b".to_owned(),
-        format!("{kill} a = {kill} b"),
-        "(n_out_valid a = true → n_data_out a = n_data_out b)".to_owned(),
-    ];
+    let always = |pin: &str| Observable {
+        pin: pin.to_owned(),
+        valid: None,
+    };
+    let pair = Pair {
+        ns: ns.to_owned(),
+        stem: stem.clone(),
+        name: name.clone(),
+        inputs: inputs.iter().map(|(p, w)| ((*p).to_owned(), *w)).collect(),
+        observed: vec![
+            always("in_ready"),
+            always("out_valid"),
+            always(&format!("{}.{kill}", inst.name.name)),
+            Observable {
+                pin: "data_out".to_owned(),
+                valid: Some("out_valid".to_owned()),
+            },
+        ],
+    };
+    let mut observed = Vec::new();
+    // Port names are plain Lean identifiers. Only the instance pin needs quoting.
+    let field = |net: &str| {
+        if net.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+            Ok(format!("n_{net}"))
+        } else {
+            quoted(net)
+        }
+    };
+    for o in &pair.observed {
+        let pin = field(&o.pin)?;
+        observed.push(match &o.valid {
+            None => format!("{pin} a = {pin} b"),
+            Some(v) => format!("({} a = true → {pin} a = {pin} b)", field(v)?),
+        });
+    }
     let mut settle = String::new();
     for i in 0..=n {
         write!(settle, "(x {i}) ").unwrap();
@@ -300,7 +350,147 @@ pub(super) fn verify(
     for lemma in &mut lemmas {
         lemma.lines = lemma.lines.start() + offset..=lemma.lines.end() + offset;
     }
-    Ok((fill(&template.replace("@LEMMAS@", &text)), lemmas))
+    Ok((fill(&template.replace("@LEMMAS@", &text)), lemmas, pair))
+}
+
+/// Run two copies of one top on shared inputs from unrelated power-up states
+/// and search for the first cycle after reset in which a compared output differs.
+fn impact(dir: &Path, pair: &Pair, cycles: u32, plan: &Plan) -> Option<String> {
+    let Pair {
+        ns,
+        stem,
+        name,
+        inputs,
+        observed,
+    } = pair;
+    let label = format!("IMPACT {ns}");
+    let build = || -> std::result::Result<(), String> {
+        let mut ports = Vec::new();
+        let mut pins = Vec::new();
+        for (pin, bits) in inputs {
+            let bits = bits.ok_or_else(|| format!("input {pin} has no literal width"))?;
+            ports.push(format!("input [{}:0] {pin}", bits - 1));
+            pins.push(format!(".{pin}({pin})"));
+        }
+        let both = format!("{name}__pair");
+        let pins = pins.join(", ");
+        let wrapper = format!(
+            "module {both}({});\n  {name} a({pins});\n  {name} b({pins});\nendmodule\n",
+            ports.join(", ")
+        );
+        fs::write(dir.join(format!("{stem}_pair.sv")), wrapper).map_err(|e| e.to_string())?;
+        let script = format!(
+            "read_verilog -sv {stem}.sv {stem}_top.sv {stem}_pair.sv
+hierarchy -check -top {both}
+setattr -set keep 1 w:*
+prep -flatten -top {both}
+check -assert
+memory_map
+async2sync
+opt -keepdc
+dffunmap
+write_smt2 -wires {stem}_pair.smt2
+"
+        );
+        let ys = format!("{stem}_pair.ys");
+        fs::write(dir.join(&ys), script).map_err(|e| e.to_string())?;
+        let made = std::process::Command::new("yosys")
+            .args(["-qs", &ys])
+            .current_dir(dir)
+            .output()
+            .map_err(|e| format!("cannot run yosys ({e})"))?;
+        if !made.status.success() {
+            return Err("yosys could not build the two-copy model".to_owned());
+        }
+        Ok(())
+    };
+    // Reset holds on the first edges and stays low afterwards. Each compared
+    // output is one assertion, so the failed line names it.
+    let head = format!(
+        "state 0:{}\nassume [rst]\nalways {cycles}\nassume (not [rst])\n",
+        cycles - 1
+    );
+    let first = head.lines().count() + 1;
+    let search = |chosen: &[&Observable], suffix: &str| {
+        let mut smtc = head.clone();
+        for o in chosen {
+            let same = format!("(= [a.{0}] [b.{0}])", o.pin);
+            match &o.valid {
+                None => smtc.push_str(&format!("assert {same}\n")),
+                Some(v) => smtc.push_str(&format!("assert (or (not [a.{v}]) {same})\n")),
+            }
+        }
+        let model = format!("{stem}_pair.smt2");
+        let found = violation(
+            dir,
+            &model,
+            &format!("{stem}_{suffix}"),
+            &smtc,
+            cycles,
+            plan,
+        )?;
+        Some(found.map(|found| match found {
+            Found::Clean(depth) => Err(depth),
+            Found::Hit { cycle, vcd, line } => {
+                let pin = line.and_then(|l| l.checked_sub(first));
+                Ok((cycle, vcd, pin))
+            }
+        }))
+    };
+    let describe = |o: Option<&Observable>| match o {
+        None => "a compared output".to_owned(),
+        Some(Observable { pin, valid: None }) => pin.clone(),
+        Some(Observable {
+            pin,
+            valid: Some(v),
+        }) => format!("{pin} while {v} is high"),
+    };
+    if let Err(reason) = build() {
+        return Some(format!("{label}: no search, {reason}."));
+    }
+    let all: Vec<&Observable> = observed.iter().collect();
+    Some(match search(&all, "impact")? {
+        Err(reason) => format!("{label}: no search, {reason}."),
+        Ok(Err(depth)) => format!(
+            "{label}: no compared output of {name} differs within {depth} cycles after reset.\n  \
+             This is inconclusive. The generated register relation may be stricter than needed, \
+             or a difference may lie deeper."
+        ),
+        Ok(Ok((cycle, vcd, at))) => {
+            let pin = at.and_then(|i| all.get(i).copied());
+            let mut text = format!(
+                "{label}: {} of {name} differs in cycle {cycle}, waveform {}\n  \
+                 Copies a and b receive the same inputs from different power-up states. \
+                 Reset is high in the first {cycles} cycle(s), counted from 0, and low afterwards.",
+                describe(pin),
+                vcd.display()
+            );
+            // An internal pin differs first. Also look for a difference at a port.
+            let ports: Vec<&Observable> =
+                observed.iter().filter(|o| !o.pin.contains('.')).collect();
+            if pin.is_some_and(|o| o.pin.contains('.')) {
+                match search(&ports, "impact_port") {
+                    Some(Ok(Ok((cycle, vcd, at)))) => write!(
+                        text,
+                        "\n{label}: at the ports, {} differs in cycle {cycle}, waveform {}",
+                        describe(at.and_then(|i| ports.get(i).copied())),
+                        vcd.display()
+                    )
+                    .unwrap(),
+                    Some(Ok(Err(depth))) => write!(
+                        text,
+                        "\n{label}: no port differs within {depth} cycles after reset."
+                    )
+                    .unwrap(),
+                    Some(Err(reason)) => {
+                        write!(text, "\n{label}: no port search, {reason}.").unwrap()
+                    }
+                    None => (),
+                }
+            }
+            text
+        }
+    })
 }
 
 /// Check both tops in one Lean file and explain each failed lemma.
@@ -310,13 +500,17 @@ pub(super) fn run(
     tops: [(&Path, &Path, &str); 2],
     width: u32,
     cycles: u32,
+    plan: &Plan,
 ) -> Result<()> {
     let mut lean = "import YosysLean\n".to_owned();
     let mut lemmas = Vec::new();
+    let mut pairs = Vec::new();
     for (file, parent, ns) in tops {
-        let (text, found) = verify(dir, file, parent, ns, width, cycles, lean.lines().count())?;
+        let (text, found, pair) =
+            verify(dir, file, parent, ns, width, cycles, lean.lines().count())?;
         lean.push_str(&text);
         lemmas.extend(found);
+        pairs.push(pair);
     }
     let file = dir.join("PowerUp.lean");
     fs::write(&file, lean).into_diagnostic()?;
@@ -343,6 +537,17 @@ pub(super) fn run(
             }
             Some(_) => (),
             None => failed.push(line.to_owned()),
+        }
+    }
+    // A failed step refutes the relation, which is stricter than the theorem.
+    // Look for a run where an output really differs. This never changes the verdict.
+    let unplaced = failed.iter().any(|f| !f.contains("Power."));
+    for pair in &pairs {
+        let prefix = format!("{}Power.", pair.ns);
+        if unplaced || failed.iter().any(|f| f.starts_with(&prefix)) {
+            if let Some(line) = impact(dir, pair, cycles, plan) {
+                println!("{line}");
+            }
         }
     }
     if !failed.is_empty() || !out.status.success() {

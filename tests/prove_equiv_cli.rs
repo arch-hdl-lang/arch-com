@@ -1113,6 +1113,38 @@ fn power_up_rejected(out: Output, steps: &[&str]) {
     assert_eq!(failed, steps, "{report}");
 }
 
+// The search after a failed check prints one line per top and finding.
+// Every waveform it names must exist.
+fn impact(out: &Output, top: &str) -> Vec<String> {
+    let prefix = format!("IMPACT {top}: ");
+    let lines: Vec<String> = log(out)
+        .lines()
+        .filter_map(|l| l.strip_prefix(&prefix))
+        .map(str::to_owned)
+        .collect();
+    for line in &lines {
+        if let Some((_, vcd)) = line.split_once("waveform ") {
+            assert!(Path::new(vcd).is_file(), "missing {vcd}");
+        }
+    }
+    lines
+}
+
+// Both tops reach a cycle where the internal kill and then a port differ.
+fn impact_differs(out: &Output) {
+    for top in ["Gold", "Gate"] {
+        let lines = impact(out, top);
+        assert!(
+            lines.len() == 2
+                && lines[0].contains("kill_a of ")
+                && lines[0].contains(" differs in cycle ")
+                && lines[1].starts_with("at the ports, ")
+                && lines[1].contains(" differs in cycle "),
+            "{top}: {lines:?}"
+        );
+    }
+}
+
 // Replay a saved power-up proof after weakening or strengthening one clause.
 fn replay_power_up(dir: &Path, from: &str, to: &str) -> Output {
     let proof = fs::read_to_string(dir.join("PowerUp.lean")).unwrap();
@@ -1209,17 +1241,31 @@ fn transaction_controller_power_up_independence() {
         &golden.replace(SEEN, unreset),
         &gated.replace(SEEN, unreset),
     );
+    // Both tops have a run in which the kill and then a port differ.
+    impact_differs(&out);
     power_up_rejected(out, &["GoldPower.settle_seen", "GatePower.settle_seen"]);
     // A longer reset does not help a register that reset never writes.
     fs::write(&gold, golden.replace(SEEN, unreset)).unwrap();
     fs::write(&gate, gated.replace(SEEN, unreset)).unwrap();
-    power_up_rejected(
-        power_up(&gold, &gate, &tmp.path().join("long"))
-            .args(["--reset-cycles", "2"])
-            .output()
-            .unwrap(),
-        &["GoldPower.settle_seen", "GatePower.settle_seen"],
-    );
+    let long = power_up(&gold, &gate, &tmp.path().join("long"))
+        .args(["--reset-cycles", "2"])
+        .output()
+        .unwrap();
+    impact_differs(&long);
+    // Nothing is compared while reset is still high.
+    for line in impact(&long, "Gold") {
+        let cycle = line.split(" differs in cycle ").nth(1).unwrap();
+        let cycle: u32 = cycle.split(',').next().unwrap().parse().unwrap();
+        assert!(cycle >= 2, "{line}");
+    }
+    power_up_rejected(long, &["GoldPower.settle_seen", "GatePower.settle_seen"]);
+    // The search is a diagnostic and can be switched off.
+    let quiet = power_up(&gold, &gate, &tmp.path().join("quiet"))
+        .arg("--no-trace")
+        .output()
+        .unwrap();
+    assert!(!log(&quiet).contains("IMPACT"), "{}", log(&quiet));
+    power_up_rejected(quiet, &["GoldPower.settle_seen", "GatePower.settle_seen"]);
 
     // The same holds for an inverted flag. Both tops are always reported.
     let inverted = gated
@@ -1250,6 +1296,14 @@ fn transaction_controller_power_up_independence() {
         &golden.replace(PREVIOUS, plain),
         &gated.replace(PREVIOUS, plain),
     );
+    // The relation is stricter than the property: no output ever differs.
+    for top in ["Gold", "Gate"] {
+        let lines = impact(&out, top);
+        assert!(
+            lines.len() == 1 && lines[0].starts_with("no compared output of "),
+            "{top}: {lines:?}"
+        );
+    }
     power_up_rejected(
         out,
         &["GoldPower.settle_previous", "GatePower.settle_previous"],
@@ -1346,6 +1400,12 @@ fn transaction_controller_power_up_mutations() {
     let payload = "  (n_out_valid a = true → n_data_out a = n_data_out b) ∧\n";
     // It corrupts valid payloads. Only the data_out clause sees that.
     let (out, dir) = run(&junk("pipe_data ^ junk"), &[]);
+    let lines = impact(&out, "Gold");
+    assert!(
+        lines.len() == 1 && lines[0].starts_with("data_out while out_valid is high of "),
+        "{lines:?}"
+    );
+    assert!(impact(&out, "Gate").is_empty());
     power_up_rejected(out, &["GoldPower.observe"]);
     let blind = replay_power_up(&dir, payload, "");
     assert!(
@@ -1356,6 +1416,17 @@ fn transaction_controller_power_up_mutations() {
     // It is visible only while out_valid is low, which the property permits.
     let (out, dir) = run(&junk("pipe_valid ? pipe_data : junk"), &[]);
     power_up_proved(out, "1 reset edge\n");
+    // Without its guard the relation rejects the register, and the search
+    // must still honor the out_valid qualification and stay silent.
+    let bare = junk("pipe_valid ? pipe_data : junk").replace(" guard never", "");
+    assert!(bare.contains("reg junk: UInt<16> reset none;"));
+    let (out, _) = run(&bare, &[]);
+    let lines = impact(&out, "Gold");
+    assert!(
+        lines.len() == 1 && lines[0].starts_with("no compared output of "),
+        "{lines:?}"
+    );
+    power_up_rejected(out, &["GoldPower.settle_junk"]);
     let unqualified = replay_power_up(&dir, payload, "  (n_data_out a = n_data_out b) ∧\n");
     assert!(
         !unqualified.status.success() && log(&unqualified).contains("counterexample"),

@@ -654,6 +654,66 @@ fn bmc(dir: &Path, model: &str, stem: &str, script: &str, depth: u32) -> Result<
     Ok(Bmc::Hit(step))
 }
 
+/// Result of a bounded search for a run that breaks an assertion.
+pub(crate) enum Found {
+    /// The step of the first violation, its waveform and the constraint line that failed.
+    Hit {
+        cycle: u32,
+        vcd: PathBuf,
+        line: Option<usize>,
+    },
+    Clean(u32),
+}
+
+/// Search `model` for a run that violates an assertion of the constraint
+/// `script`, `extra` steps beyond the configured depth. Returns `None` when
+/// the search is disabled.
+pub(crate) fn violation(
+    dir: &Path,
+    model: &str,
+    stem: &str,
+    script: &str,
+    extra: u32,
+    plan: &Plan,
+) -> Option<Result<Found, String>> {
+    if plan.depth == 0 {
+        return None;
+    }
+    let depth = plan.depth + extra;
+    Some(
+        bmc(dir, model, stem, script, depth).map(|found| match found {
+            Bmc::Clean => Found::Clean(plan.depth),
+            Bmc::Hit(cycle) => {
+                let log = fs::read_to_string(dir.join(format!("{stem}.log"))).unwrap_or_default();
+                let mark = format!("{stem}.smtc:");
+                let line = log
+                    .lines()
+                    .filter(|l| l.contains("Assert ") && l.contains(" failed"))
+                    .find_map(|l| {
+                        let rest = l.split(&mark).nth(1)?;
+                        let digits: String =
+                            rest.chars().take_while(char::is_ascii_digit).collect();
+                        digits.parse().ok()
+                    });
+                let vcd = dir.join(format!("{stem}.vcd"));
+                // A temporary proof directory disappears with the failed command.
+                let vcd = if plan.keep {
+                    vcd
+                } else {
+                    tempfile::Builder::new()
+                        .prefix("arch-trace-")
+                        .tempdir()
+                        .ok()
+                        .map(|d| d.keep().join(format!("{stem}.vcd")))
+                        .filter(|saved| fs::copy(&vcd, saved).is_ok())
+                        .unwrap_or(vcd)
+                };
+                Found::Hit { cycle, vcd, line }
+            }
+        }),
+    )
+}
+
 /// Search for the counterexample of one failed obligation.
 fn search(
     dir: &Path,
