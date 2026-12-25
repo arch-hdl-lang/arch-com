@@ -1,3 +1,4 @@
+`default_nettype none
 // Latch-based ICG for AXI DMA channel clock gating.
 // enable=1 → clock passes; enable=0 → clock gated (DMA channel halted).
 // Emits: always_latch if (!clk_in) en_latched = enable;
@@ -14,3 +15,4 @@ module ClkGateDma (
 
 endmodule
 
+`default_nettype wire
