@@ -82,6 +82,9 @@ pub(super) fn run(args: Args, combined: bool) -> Result<()> {
     if args.gate_staged_ops {
         bail!("controller proofs do not support --gate-staged-ops")
     }
+    if args.power_up && !combined && args.gold_top.is_none() {
+        bail!("--power-up needs both controller tops")
+    }
     let gold =
         compile(&args.gold, args.top.as_deref(), combined).wrap_err("invalid gold transport")?;
     let gate =
@@ -91,6 +94,25 @@ pub(super) fn run(args: Args, combined: bool) -> Result<()> {
     }
     let plan = args.trace.plan(&args.out_dir);
     let (_tmp, dir) = output(&args.lean_project, args.out_dir)?;
+    if args.power_up {
+        fs::write(dir.join("gold.sv"), &gold.sv).into_diagnostic()?;
+        fs::write(dir.join("gate.sv"), &gate.sv).into_diagnostic()?;
+        let top = |file, parent: &Option<PathBuf>| parent.as_ref().unwrap_or(file).clone();
+        let (gold_top, gate_top) = (
+            top(&args.gold, &args.gold_top),
+            top(&args.gate, &args.gate_top),
+        );
+        return super::powerup::run(
+            &dir,
+            &args.lean_project,
+            [
+                (&args.gold, &gold_top, "Gold"),
+                (&args.gate, &gate_top, "Gate"),
+            ],
+            gold.width,
+            args.reset_cycles,
+        );
+    }
     let spec = if let Some(file) = &args.policy {
         Some(super::policy::compile(file, &dir, gold.width)?)
     } else if combined || args.gold_top.is_some() {

@@ -1,0 +1,45 @@
+
+namespace @NS@Power
+set_option maxHeartbeats 90000000
+set_option maxRecDepth 65536
+#yosys_import "@STEM@_top.smt2"
+
+-- Both runs read the same value on every input pin.
+def driven (a b : State) : Prop := @DRIVEN@
+-- Candidate relation between the register states of the two runs. It is
+-- only a proof device and does not appear in `Pair` or `independent`.
+def related (a b : State) : Prop := @RELATED@
+-- Control outputs agree, and the payload agrees whenever it is valid.
+def observed (a b : State) : Prop := @OBSERVED@
+
+open Lean Elab Tactic in
+elab "unfold_@STEM@_power" : tactic => do
+  let env ← getEnv
+  let names : List Ident := env.constants.map₂.toList.filterMap fun (n, info) =>
+    if n.getPrefix == `@NS@Power && !n.getString!.startsWith "_" && info.isDefinition
+      then some (mkIdent n) else none
+  let ids := names.toArray
+  evalTactic (← `(tactic| simp only [$[$ids:ident],*, YosysLean.equalBits, YosysLean.equalBool] at *))
+
+@LEMMAS@
+-- Two runs of the same top with equal inputs and unrelated power-up states.
+-- Reset is only required on the first @N@ edge(s) and may return later.
+structure Pair (x y : Nat → State) : Prop where
+  left : ∀ k, s_t (x k) (x (k+1))
+  right : ∀ k, s_t (y k) (y (k+1))
+  inputs : ∀ k, driven (x k) (y k)
+  reset : ∀ k, k < @N@ → n_rst (x k) = true
+
+theorem independent {x y : Nat → State} (p : Pair x y) (k : Nat) :
+    observed (x (@N@ + k)) (y (@N@ + k)) := by
+  have rel : ∀ k, related (x (@N@ + k)) (y (@N@ + k)) := by
+    intro k
+    induction k with
+    | zero => exact settle @SETTLE@
+    | succ k ih =>
+      exact keep _ _ _ _ (p.left _) (p.right _) (p.inputs _) (p.inputs (@N@ + k + 1)) ih
+  exact observe _ _ (p.inputs _) (rel k)
+
+#print axioms independent
+
+end @NS@Power

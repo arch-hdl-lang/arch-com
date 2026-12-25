@@ -1075,6 +1075,312 @@ fn transaction_controller_unreset_state_stays_free() {
     unsupported(run(&tmp.path().join("shared_extract"), false));
 }
 
+fn power_up(gold: &Path, gate: &Path, dir: &Path) -> Command {
+    let mut cmd = pipelines(gold.to_str().unwrap(), gate);
+    cmd.arg("--power-up").arg("--out-dir").arg(dir);
+    cmd
+}
+
+fn power_up_proved(out: Output, edges: &str) {
+    let report = log(&out);
+    assert!(
+        out.status.success() && !report.contains("sorryAx") && !report.contains("NOT PROVED"),
+        "{report}"
+    );
+    for name in [
+        "'GoldPower.independent' depends on axioms",
+        "'GatePower.independent' depends on axioms",
+        &format!("PROVED power-up independence of both controllers via Lean after {edges}"),
+    ] {
+        assert!(report.contains(name), "missing {name}: {report}");
+    }
+}
+
+// Every named step must be reported, and no other step may fail.
+fn power_up_rejected(out: Output, steps: &[&str]) {
+    let report = log(&out);
+    assert!(
+        !out.status.success()
+            && !report.contains("\nPROVED")
+            && report.contains("The prover found a counterexample"),
+        "{report}"
+    );
+    let failed: Vec<&str> = report
+        .lines()
+        .filter_map(|l| l.strip_prefix("NOT PROVED "))
+        .filter_map(|l| l.split(':').next())
+        .collect();
+    assert_eq!(failed, steps, "{report}");
+}
+
+// Replay a saved power-up proof after weakening or strengthening one clause.
+fn replay_power_up(dir: &Path, from: &str, to: &str) -> Output {
+    let proof = fs::read_to_string(dir.join("PowerUp.lean")).unwrap();
+    assert!(proof.contains(from), "missing {from}");
+    let file = dir.join("Mutated.lean");
+    fs::write(&file, proof.replace(from, to)).unwrap();
+    Command::new("lake")
+        .current_dir("proofs/lean_yosys")
+        .args(["env", "lean", "-s131072"])
+        .arg(file)
+        .output()
+        .unwrap()
+}
+
+const SEEN: &str = "reg seen: Bool reset rst => false;";
+const PREVIOUS: &str = "reg previous: UInt<16> reset rst => 0;";
+const GUARDED: &str = "reg previous: UInt<16> guard seen reset none;";
+
+#[test]
+fn power_up_arguments() {
+    let out = parents().args(["--reset-cycles", "2"]).output().unwrap();
+    assert!(
+        !out.status.success() && log(&out).contains("--power-up"),
+        "{}",
+        log(&out)
+    );
+    let out = parents()
+        .args(["--power-up", "--reset-cycles", "0"])
+        .output()
+        .unwrap();
+    assert!(
+        !out.status.success() && log(&out).contains("--reset-cycles"),
+        "{}",
+        log(&out)
+    );
+    let out = parents()
+        .args(["--power-up", "--policy", PERIODIC])
+        .output()
+        .unwrap();
+    assert!(
+        !out.status.success() && log(&out).contains("cannot be used with"),
+        "{}",
+        log(&out)
+    );
+    let out = pipelines(STALLED, CONTROL.as_ref())
+        .arg("--power-up")
+        .output()
+        .unwrap();
+    assert!(
+        !out.status.success() && log(&out).contains("needs both controller tops"),
+        "{}",
+        log(&out)
+    );
+}
+
+// Two runs of one top start from unrelated power-up states and read equal
+// inputs. After reset their control outputs and valid payloads must agree.
+#[test]
+#[ignore = "requires Yosys and the pinned Lean toolchain"]
+fn transaction_controller_power_up_independence() {
+    let tmp = tempfile::tempdir().unwrap();
+    let gold = tmp.path().join("gold.arch");
+    let gate = tmp.path().join("gate.arch");
+    let golden = duplicate_parent(STALLED, GOLD_TOP);
+    let gated = duplicate_parent(CONTROL, GATE_TOP);
+    for text in [&golden, &gated] {
+        assert_eq!(text.matches(SEEN).count(), 1);
+        assert_eq!(text.matches(PREVIOUS).count(), 1);
+    }
+    let mut case = 0;
+    let mut run = |golden: &str, gated: &str| {
+        fs::write(&gold, golden).unwrap();
+        fs::write(&gate, gated).unwrap();
+        case += 1;
+        let dir = tmp.path().join(case.to_string());
+        (power_up(&gold, &gate, &dir).output().unwrap(), dir)
+    };
+
+    // The unmodified counter tops and duplicate filters reset every register.
+    power_up_proved(
+        parents()
+            .arg("--power-up")
+            .arg("--out-dir")
+            .arg(tmp.path().join("periodic"))
+            .output()
+            .unwrap(),
+        "1 reset edge\n",
+    );
+    power_up_proved(run(&golden, &gated).0, "1 reset edge\n");
+
+    // An unreset flag decides whether a first word of zero is canceled.
+    let unreset = "reg seen: Bool reset none;";
+    let (out, _) = run(
+        &golden.replace(SEEN, unreset),
+        &gated.replace(SEEN, unreset),
+    );
+    power_up_rejected(out, &["GoldPower.settle_seen", "GatePower.settle_seen"]);
+    // A longer reset does not help a register that reset never writes.
+    fs::write(&gold, golden.replace(SEEN, unreset)).unwrap();
+    fs::write(&gate, gated.replace(SEEN, unreset)).unwrap();
+    power_up_rejected(
+        power_up(&gold, &gate, &tmp.path().join("long"))
+            .args(["--reset-cycles", "2"])
+            .output()
+            .unwrap(),
+        &["GoldPower.settle_seen", "GatePower.settle_seen"],
+    );
+
+    // The same holds for an inverted flag. Both tops are always reported.
+    let inverted = gated
+        .replace(SEEN, "reg seen_n: Bool reset none;")
+        .replace("seen <= true;", "seen_n <= false;")
+        .replace("seen and (previous", "(not seen_n) and (previous");
+    assert!(inverted.contains("seen_n <= false;") && inverted.contains("(not seen_n) and"));
+    let (out, _) = run(&golden.replace(SEEN, unreset), &inverted);
+    power_up_rejected(out, &["GoldPower.settle_seen", "GatePower.settle_seen_n"]);
+
+    // The stored word has no reset but is only read once `seen` is set.
+    let (out, dir) = run(
+        &golden.replace(PREVIOUS, GUARDED),
+        &gated.replace(PREVIOUS, GUARDED),
+    );
+    power_up_proved(out, "1 reset edge\n");
+    // Comparing the guarded register outright fails: the mask is needed.
+    let mask = "((«n_seen» a1 = true ∨ «n_seen» b1 = true) → «n_previous» a1 = «n_previous» b1)";
+    let strict = replay_power_up(&dir, mask, "(«n_previous» a1 = «n_previous» b1)");
+    assert!(
+        !strict.status.success() && log(&strict).contains("counterexample"),
+        "{}",
+        log(&strict)
+    );
+    // Without the annotation the register must be equal outright.
+    let plain = "reg previous: UInt<16> reset none;";
+    let (out, _) = run(
+        &golden.replace(PREVIOUS, plain),
+        &gated.replace(PREVIOUS, plain),
+    );
+    power_up_rejected(
+        out,
+        &["GoldPower.settle_previous", "GatePower.settle_previous"],
+    );
+
+    // Decoding the stored word through its guard also satisfies the
+    // unchanged refinement proof, whose reset theorem needs fixed state.
+    let view = format!("{GUARDED}\n  let policy_previous: UInt<16> = seen ? previous : 0;");
+    fs::write(&gold, golden.replace(PREVIOUS, &view)).unwrap();
+    fs::write(&gate, gated.replace(PREVIOUS, &view)).unwrap();
+    check_policy(
+        pipelines(gold.to_str().unwrap(), &gate)
+            .args(["--policy", "tests/prove_equiv/DuplicatePolicy.arch"])
+            .output()
+            .unwrap(),
+    );
+}
+
+// Each clause of the property and each proof step must decide an outcome.
+#[test]
+#[ignore = "requires Yosys and the pinned Lean toolchain"]
+fn transaction_controller_power_up_mutations() {
+    let tmp = tempfile::tempdir().unwrap();
+    let gold = tmp.path().join("gold.arch");
+    let gate = tmp.path().join("gate.arch");
+    let golden = duplicate_parent(STALLED, GOLD_TOP);
+    let gated = duplicate_parent(CONTROL, GATE_TOP);
+    fs::write(&gate, &gated).unwrap();
+    let mut case = 0;
+    let mut run = |golden: &str, args: &[&str]| {
+        fs::write(&gold, golden).unwrap();
+        case += 1;
+        let dir = tmp.path().join(case.to_string());
+        (
+            power_up(&gold, &gate, &dir).args(args).output().unwrap(),
+            dir,
+        )
+    };
+
+    // A guard that does not cover the read: the kill depends on power-up
+    // state, and so does the pipeline state on the next edge.
+    let unmasked = golden
+        .replace(PREVIOUS, GUARDED)
+        .replace("seen and (previous == data_in)", "(previous == data_in)");
+    assert!(unmasked.contains("accept and (previous == data_in)"));
+    let (out, dir) = run(&unmasked, &[]);
+    power_up_rejected(
+        out,
+        &[
+            "GoldPower.keep_transport_capture_valid_r",
+            "GoldPower.observe",
+        ],
+    );
+    // Without the kill clause only the later pipeline divergence remains.
+    let kill = "  «n_transport.kill_a» a = «n_transport.kill_a» b ∧\n";
+    assert_eq!(
+        log(&replay_power_up(&dir, "", ""))
+            .matches("counterexample")
+            .count(),
+        2
+    );
+    assert_eq!(
+        log(&replay_power_up(&dir, kill, ""))
+            .matches("counterexample")
+            .count(),
+        1
+    );
+
+    // A never-written register behind a guard that is never set stays free.
+    let junk = |data: &str| {
+        let text = golden
+            .replace("data_out -> data_out;", "data_out -> pipe_data;")
+            .replace("out_valid -> out_valid;", "out_valid -> pipe_valid;")
+            .replace(
+                SEEN,
+                &format!(
+                    "{SEEN}
+  let never: Bool = false;
+  reg junk: UInt<16> guard never reset none;
+  wire pipe_data: UInt<16>;
+  wire pipe_valid: Bool;
+  seq on clk rising
+    junk <= junk;
+  end seq
+  comb
+    out_valid = pipe_valid;
+    data_out = {data};
+  end comb"
+                ),
+            );
+        assert!(text.contains("-> pipe_data;") && text.contains("-> pipe_valid;"));
+        text
+    };
+    let payload = "  (n_out_valid a = true → n_data_out a = n_data_out b) ∧\n";
+    // It corrupts valid payloads. Only the data_out clause sees that.
+    let (out, dir) = run(&junk("pipe_data ^ junk"), &[]);
+    power_up_rejected(out, &["GoldPower.observe"]);
+    let blind = replay_power_up(&dir, payload, "");
+    assert!(
+        blind.status.success() && !log(&blind).contains("sorryAx"),
+        "{}",
+        log(&blind)
+    );
+    // It is visible only while out_valid is low, which the property permits.
+    let (out, dir) = run(&junk("pipe_valid ? pipe_data : junk"), &[]);
+    power_up_proved(out, "1 reset edge\n");
+    let unqualified = replay_power_up(&dir, payload, "  (n_data_out a = n_data_out b) ∧\n");
+    assert!(
+        !unqualified.status.success() && log(&unqualified).contains("counterexample"),
+        "{}",
+        log(&unqualified)
+    );
+
+    // `seen` copies a reset register, so it settles on the second edge.
+    let delayed = golden
+        .replace(
+            SEEN,
+            "reg seen: Bool reset none;
+  reg armed: Bool reset rst => false;
+  seq on clk rising
+    seen <= armed;
+  end seq",
+        )
+        .replace("seen <= true;", "armed <= true;");
+    assert!(delayed.contains("armed <= true;"));
+    let (out, _) = run(&delayed, &[]);
+    power_up_rejected(out, &["GoldPower.settle_seen"]);
+    let (out, _) = run(&delayed, &["--reset-cycles", "2"]);
+    power_up_proved(out, "2 reset edges\n");
+}
+
 #[test]
 #[ignore = "requires Yosys and the pinned Lean toolchain"]
 fn transaction_controller_extract_and_check_intent() {
