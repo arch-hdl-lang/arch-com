@@ -116,6 +116,57 @@ favor native SAT for quick checks. The Lean path also produces a theorem
 that other Lean proofs can use. Startup, file caching and machine load
 matter here, so the ratios do not predict large-design performance.
 
+## When a proof fails: searching for the counterexample state
+
+A failed bit-vector obligation makes Lean print one assignment to the fields
+of an imported RTL state. That state satisfies the theorem's hypotheses but
+need not be reachable. After such a failure `arch prove` and
+`arch prove-equiv` map the assignment back to RTL nets through the same
+Yosys model the proof imported and run `yosys-smtbmc` with z3 to look for a
+run that reaches it. The run asserts reset in cycle 0, releases it afterwards
+and leaves every other input free. This is the `Run` convention of the model
+the theorem is stated over. Check a trace against any interface assumption
+the proof makes elsewhere.
+Each counterexample gets one `TRACE` line:
+
+- **reached N cycles after reset**, with a VCD waveform. The final state, or
+  final two consecutive states for a step obligation, agrees with every
+  signal Lean reported. Without `--out-dir` the waveform is copied to a
+  kept temporary directory, because the proof directory is removed.
+- **matches only cycle 0**. Registers hold arbitrary values before reset
+  takes effect, and no later state matched.
+- **not reached within N cycles**. This is inconclusive. The state may be
+  unreachable, which usually means the proof needs a stronger invariant, or
+  it may lie deeper. The solver picks one witness among many, so a design
+  with a real defect can still get this verdict. Changing a counter
+  increment from 1 to 2 fails `GateTop.advance` with a witness holding an
+  odd count, which that design never produces.
+- **no search**, with the reason.
+
+The search targets exactly the reported state and is skipped when that is
+not possible: the assignment names a value that is not a field of one model,
+the theorem ranges over two models, Lean marks the counterexample as
+potentially spurious, the model holds a memory, or the model's `Run` carries
+premises beyond reset and step. A trace shows that the state occurs. It is
+a violation of the failed obligation as far as that obligation depends only
+on the reported signals.
+
+What the search covers today, measured by mutating each construct's RTL:
+
+| Proof | Result |
+|---|---|
+| Pipelines, wait pipelines, RAM tops | searched |
+| `prove-equiv` controller tops | searched |
+| Round-robin arbiter step obligations | searched |
+| FIFO slot and arbiter lane obligations | no search: Lean also assigns the slot or lane index |
+| Dual-clock FIFOs, asynchronous-reset designs | no search: Yosys adds internal sampling state with no public net |
+| BufMgr and BufMgrSm | no search: memory reads are abstracted |
+| Fixed-rate FP32 equivalence | no search: failure gives no bit-level assignment |
+
+`--trace-depth N` sets the bound (default 20) and `--no-trace` skips the
+search. Each search stops after 60 seconds, and at most four
+counterexamples are searched per run. A passing proof runs no search.
+
 ## Transaction equivalence across stalls, waits and flushes
 
 Use `--transactions` for registered UInt transport pipelines. Each side gets
@@ -416,7 +467,8 @@ The Lean tactic follows register equations backwards from each output,
 proves reset and valid mux selections, and matches arithmetic expressions
 using congruence. It caches proofs for shared subexpressions. Different
 algebraic implementations may require additional lemmas. Failure to align
-does not establish a reachable counterexample. The proof relies on the
+produces no bit-level assignment, so it does not establish a reachable
+counterexample and no [trace search](#when-a-proof-fails-searching-for-the-counterexample-state) runs. The proof relies on the
 compiler, Yosys and SMT import for correspondence to the source. The
 FP32 regression checks for a kernel proof without native evaluation or
 `sorryAx`.
@@ -490,6 +542,8 @@ readiness and the reference free count during setup. Each mutation must
 reach Lean and fail a bit-vector proof. A failed proof may involve an
 unreachable state or an abstract memory read. It does not by itself
 establish a reachable counterexample.
+The [trace search](#when-a-proof-fails-searching-for-the-counterexample-state)
+reports whether the specific state is reached after reset.
 
 ## Banked BufMgr shared queues
 
