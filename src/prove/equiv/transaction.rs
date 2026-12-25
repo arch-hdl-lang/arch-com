@@ -89,6 +89,7 @@ pub(super) fn run(args: Args, combined: bool) -> Result<()> {
     if gold.width != gate.width {
         bail!("transport word widths must match")
     }
+    let plan = args.trace.plan(&args.out_dir);
     let (_tmp, dir) = output(&args.lean_project, args.out_dir)?;
     let spec = if let Some(file) = &args.policy {
         Some(super::policy::compile(file, &dir, gold.width)?)
@@ -179,7 +180,7 @@ pub(super) fn run(args: Args, combined: bool) -> Result<()> {
     lean.push_str(&relation);
     let file = dir.join("Equiv.lean");
     fs::write(&file, lean).into_diagnostic()?;
-    check_lean(&args.lean_project, &file, false, true)?;
+    check_lean(&args.lean_project, &file, false, true, &plan)?;
     if spec.is_some() {
         let description = match args.policy {
             Some(file) => format!("ARCH policy {}", file.display()),

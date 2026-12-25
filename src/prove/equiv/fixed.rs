@@ -169,6 +169,7 @@ pub(super) fn run(args: Args) -> Result<()> {
     if gold.inputs != gate.inputs || !gold.outputs.keys().eq(gate.outputs.keys()) {
         bail!("FP32 input and output names must match on both sides")
     }
+    let plan = args.trace.plan(&args.out_dir);
     let (_tmp, dir) = output(&args.lean_project, args.out_dir)?;
     // Keep the original arithmetic widths across register boundaries.
     // Hide internal aliases so Yosys exports each input as one word even
@@ -183,7 +184,7 @@ pub(super) fn run(args: Args) -> Result<()> {
     }
     let file = dir.join("Equiv.lean");
     fs::write(&file, proof(&gold, &gate)).into_diagnostic()?;
-    check_lean(&args.lean_project, &file, false, false)?;
+    check_lean(&args.lean_project, &file, false, false, &plan)?;
     println!(
         "PROVED latency-aligned equivalence via Lean for {} and {} (continuous inputs, reset inactive)",
         gold.name, gate.name
