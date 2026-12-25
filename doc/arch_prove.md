@@ -175,6 +175,16 @@ both parents treat the reset value of the stored word as an accepted zero,
 equivalence still passes and the check reports the counterexample `w = 0`
 for the first word.
 
+The same file then states the result on the external output stream.
+`Duplicate.dedup` removes each word that repeats its predecessor and is
+defined without reference to the policy. `Duplicate.survivors_correct` proves
+that the survivors used by the generic proof equal `dedup` of the accepted
+history. `Duplicate.gold_output` and `Duplicate.gate_output` conclude that
+every retirement history of either parent is a prefix of the deduplicated
+accepted history under any stall or wait schedule, without fairness, and
+equals it once nothing is pending. The parents instantiate an identity
+transport, so retired words are compared with accepted words directly.
+
 **Optional ARCH reference.** Pass `--policy tests/prove_equiv/PeriodicPolicy.arch`
 to use a separately authored [reference](../tests/prove_equiv/PeriodicPolicy.arch)
 instead of extracting the gold policy. This also supports different handshake
