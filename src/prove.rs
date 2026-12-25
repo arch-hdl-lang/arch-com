@@ -510,7 +510,7 @@ fn check_lean(
     print!("{stdout}");
     eprint!("{}", String::from_utf8_lossy(&out.stderr));
     if !out.status.success() {
-        trace::report(proof, &stdout, plan);
+        trace::report(project, proof, &stdout, plan);
         bail!("lake failed ({}), Lean proof incomplete", out.status);
     }
     Ok(())

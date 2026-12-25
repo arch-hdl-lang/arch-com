@@ -1,11 +1,16 @@
-//! After Lean rejects a bit-vector obligation, search from reset for the state it reported.
+//! After Lean rejects a bit-vector obligation, look for a run from reset that explains it.
 //!
 //! `bv_decide` reports an assignment to the fields of one imported Yosys state
-//! (or of two consecutive states). That state may be unreachable. This module
-//! maps the assignment back to RTL nets through the same `write_smt2` model the
-//! proof imported and asks `yosys-smtbmc` whether a run that follows the proof's
-//! own reset convention reaches it. Any counterexample that cannot be mapped
-//! completely is reported as not searched, never searched for in a weaker form.
+//! (or of two consecutive states). That state may be unreachable. A step
+//! obligation is first restated in Lean over runs from reset (`bounded`), which
+//! decides whether the obligation itself fails on a run. Where that does not
+//! apply, this module maps the assignment back to RTL nets through the same
+//! `write_smt2` model the proof imported and asks `yosys-smtbmc` whether a run
+//! that follows the proof's own reset convention reaches the reported state.
+//! A counterexample that cannot be mapped completely is reported as not
+//! searched, never searched for in a weaker form.
+mod bounded;
+
 use std::{
     collections::HashMap,
     fs,
@@ -19,10 +24,10 @@ const TIMEOUT: Duration = Duration::from_secs(60);
 
 #[derive(clap::Args)]
 pub struct TraceArgs {
-    /// After a failed proof, search this many cycles from reset for the counterexample state.
+    /// After a failed proof, check the failed obligation this many cycles from reset.
     #[arg(long, default_value_t = 20)]
     trace_depth: u32,
-    /// Skip the bounded search for a failed proof's counterexample state.
+    /// Skip the check from reset after a failed proof.
     #[arg(long)]
     no_trace: bool,
 }
@@ -44,10 +49,20 @@ impl TraceArgs {
 
 #[derive(Debug, PartialEq)]
 enum Verdict {
-    Reached { cycle: u32, vcd: PathBuf },
+    Reached {
+        cycle: u32,
+        vcd: PathBuf,
+    },
     PowerOn,
     NotReached(u32),
     NotRun(String),
+    /// The obligation itself fails on a run from reset.
+    Violated {
+        cycle: u32,
+        vcd: Result<PathBuf, String>,
+    },
+    /// The obligation holds at every cycle up to this depth.
+    Holds(u32),
 }
 
 #[derive(Debug, PartialEq, Clone)]
@@ -59,7 +74,8 @@ enum Value {
 #[derive(Debug, PartialEq, Clone)]
 struct Assign {
     field: u32,
-    earlier: bool,
+    /// How many states before the last one the field belongs to.
+    back: u32,
     value: Value,
 }
 
@@ -67,6 +83,8 @@ struct Assign {
 struct Failure {
     line: usize,
     cube: Result<Vec<Assign>, String>,
+    /// Lean abstracted part of the goal, so its answer is not a real state.
+    spurious: bool,
 }
 
 fn value(text: &str) -> Option<Value> {
@@ -109,19 +127,18 @@ fn assignment(line: &str) -> Option<Result<Assign, String>> {
         return reject();
     };
     let digits = rest.chars().take_while(char::is_ascii_digit).count();
-    let earlier = match &rest[digits..] {
-        "✝" => false,
-        "✝¹" => true,
-        _ => return reject(),
+    let Some(back) = rest[digits..].strip_prefix('✝').and_then(|marks| {
+        marks.chars().try_fold(0u32, |n, c| {
+            let digit = "⁰¹²³⁴⁵⁶⁷⁸⁹".chars().position(|d| d == c)?;
+            n.checked_mul(10)?.checked_add(digit as u32)
+        })
+    }) else {
+        return reject();
     };
     let (Ok(field), Some(value)) = (rest[..digits].parse(), value(text.trim())) else {
         return reject();
     };
-    Some(Ok(Assign {
-        field,
-        earlier,
-        value,
-    }))
+    Some(Ok(Assign { field, back, value }))
 }
 
 /// Every `bv_decide` counterexample in Lean's output for the given proof file.
@@ -160,7 +177,11 @@ fn failures(log: &str) -> Vec<Failure> {
                     .to_owned(),
             );
         }
-        found.push(Failure { line, cube });
+        found.push(Failure {
+            line,
+            cube,
+            spurious: text.contains("spurious"),
+        });
     }
     found
 }
@@ -453,7 +474,10 @@ fn term(net: &Net, value: &Value, earlier: bool) -> Result<String, String> {
 
 /// The conjunction that the final state, or final pair of states, must satisfy.
 fn cube(model: &Model, assigns: &[Assign], ordered: bool) -> Result<String, String> {
-    let pair = assigns.iter().any(|a| a.earlier);
+    if assigns.iter().any(|a| a.back > 1) {
+        return Err("the counterexample spans more than two states".to_owned());
+    }
+    let pair = assigns.iter().any(|a| a.back == 1);
     if pair && !ordered {
         return Err(
             "the counterexample spans two states whose order the theorem does not fix".to_owned(),
@@ -465,7 +489,7 @@ fn cube(model: &Model, assigns: &[Assign], ordered: bool) -> Result<String, Stri
             "state field v{} is internal to the Yosys model and has no public net",
             a.field
         ))?;
-        terms.push(term(net, &a.value, a.earlier)?);
+        terms.push(term(net, &a.value, a.back == 1)?);
     }
     Ok(format!("(and true {})", terms.join(" ")))
 }
@@ -505,6 +529,22 @@ fn level(model: &Model, reset: &Reset) -> Result<(String, String), String> {
     Ok((on, off))
 }
 
+/// Start a tool in its own process group, so that `stop` also ends what it spawns.
+fn spawn(command: &mut Command) -> std::io::Result<std::process::Child> {
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(command, 0);
+    command.spawn()
+}
+
+fn stop(child: &mut std::process::Child) {
+    #[cfg(unix)]
+    let _ = Command::new("kill")
+        .args(["-KILL", "--", &format!("-{}", child.id())])
+        .status();
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
 enum Bmc {
     Hit(u32),
     Clean,
@@ -516,7 +556,8 @@ fn bmc(dir: &Path, model: &str, stem: &str, script: &str, depth: u32) -> Result<
     fs::write(&smtc, script).map_err(|e| e.to_string())?;
     let sink = fs::File::create(&log).map_err(|e| e.to_string())?;
     let errors = sink.try_clone().map_err(|e| e.to_string())?;
-    let mut child = Command::new("yosys-smtbmc")
+    let mut command = Command::new("yosys-smtbmc");
+    command
         .args(["-s", "z3", "--noinit", "--noprogress", "-t"])
         .arg(depth.to_string())
         .arg("--smtc")
@@ -527,14 +568,12 @@ fn bmc(dir: &Path, model: &str, stem: &str, script: &str, depth: u32) -> Result<
         .current_dir(dir)
         .stdin(Stdio::null())
         .stdout(sink)
-        .stderr(errors)
-        .spawn()
-        .map_err(|e| format!("cannot run yosys-smtbmc ({e})"))?;
+        .stderr(errors);
+    let mut child = spawn(&mut command).map_err(|e| format!("cannot run yosys-smtbmc ({e})"))?;
     let deadline = Instant::now() + TIMEOUT;
     while child.try_wait().map_err(|e| e.to_string())?.is_none() {
         if Instant::now() > deadline {
-            let _ = child.kill();
-            let _ = child.wait();
+            stop(&mut child);
             return Err(format!("the search exceeded {} seconds", TIMEOUT.as_secs()));
         }
         std::thread::sleep(Duration::from_millis(20));
@@ -592,7 +631,7 @@ fn search(
         });
     }
     // Registers are arbitrary in cycle 0, before reset has taken effect.
-    if !assigns.iter().any(|a| a.earlier) {
+    if !assigns.iter().any(|a| a.back == 1) {
         let script = format!("initial\nassume {on}\ninitial\nassert (not {goal})\n");
         if let Bmc::Hit(_) = bmc(dir, &site.model, &format!("{stem}.poweron"), &script, 1)? {
             return Ok(Verdict::PowerOn);
@@ -620,11 +659,27 @@ fn describe(label: &str, verdict: &Verdict) -> String {
              missing invariant, or lie deeper, and other counterexamples may exist."
         ),
         Verdict::NotRun(reason) => format!("TRACE {label}: no search, {reason}."),
+        Verdict::Violated { cycle, vcd } => format!(
+            "TRACE {label}: the obligation fails {cycle} cycle{} after reset, {}\n  Lean checked \
+             the obligation at the end of every run of that length, with reset asserted in \
+             cycle 0 and every other input free.\n  \
+             Check the run against any interface assumption the proof makes beyond reset.",
+            if *cycle == 1 { "" } else { "s" },
+            match vcd {
+                Ok(path) => format!("waveform {}", path.display()),
+                Err(reason) => format!("no waveform ({reason})"),
+            }
+        ),
+        Verdict::Holds(depth) => format!(
+            "TRACE {label}: the obligation holds at every cycle from 1 to {depth} after reset.\n  \
+             The state Lean reported is therefore not reached within that depth. This points \
+             at a missing invariant, or at a failure deeper than the search."
+        ),
     }
 }
 
 /// Report on each counterexample in a failed Lean run. Returns the lines printed.
-pub fn report(proof: &Path, log: &str, plan: &Plan) -> Vec<String> {
+pub fn report(project: &Path, proof: &Path, log: &str, plan: &Plan) -> Vec<String> {
     let mut lines = Vec::new();
     if plan.depth == 0 {
         return lines;
@@ -633,10 +688,51 @@ pub fn report(proof: &Path, log: &str, plan: &Plan) -> Vec<String> {
     let (Some(dir), Ok(lean)) = (proof.parent(), fs::read_to_string(proof)) else {
         return lines;
     };
+    let source: Vec<&str> = lean.lines().collect();
+    let places: Vec<Result<Site, String>> = found
+        .iter()
+        .take(LIMIT)
+        .map(|f| site(&lean, f.line))
+        .collect();
+    // Restate every failed step obligation over runs from reset, in one Lean run.
+    let targets: Vec<Option<bounded::Target>> = found
+        .iter()
+        .zip(&places)
+        .map(|(f, place)| {
+            // Lean would abstract the same terms again over a run.
+            let usable = place.is_ok() && !f.spurious;
+            usable
+                .then(|| bounded::target(&source, f.line).ok())
+                .flatten()
+        })
+        .collect();
+    // Several counterexamples in one theorem are one obligation.
+    let repeat: Vec<bool> = (0..targets.len())
+        .map(|i| targets[i].is_some() && targets[..i].contains(&targets[i]))
+        .collect();
+    let asked: Vec<(usize, &bounded::Target, &Reset)> = targets
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| !repeat[*i])
+        .filter_map(|(i, t)| Some((i, t.as_ref()?, &places[i].as_ref().ok()?.reset)))
+        .collect();
+    let mut decided: HashMap<usize, bounded::Outcome> = HashMap::new();
+    if !asked.is_empty() {
+        let pairs: Vec<(&bounded::Target, &Reset)> = asked.iter().map(|a| (a.1, a.2)).collect();
+        let outcomes = bounded::check(project, dir, &lean, &pairs, plan.depth);
+        for ((i, _, _), outcome) in asked.iter().zip(outcomes) {
+            if let Ok(outcome) = outcome {
+                decided.insert(*i, outcome);
+            }
+        }
+    }
     let mut keep: Option<PathBuf> = None;
     for (i, failure) in found.iter().enumerate() {
-        let place = site(&lean, failure.line);
-        let label = match &place {
+        let place = match places.get(i) {
+            Some(p) => p,
+            None => &site(&lean, failure.line),
+        };
+        let label = match place {
             Ok(s) => s.theorem.clone(),
             Err(_) => format!("line {}", failure.line),
         };
@@ -647,30 +743,50 @@ pub fn report(proof: &Path, log: &str, plan: &Plan) -> Vec<String> {
             ));
             break;
         }
+        if repeat.get(i) == Some(&true) {
+            continue;
+        }
         let stem = format!("trace{i}");
-        let verdict = match (&place, &failure.cube) {
-            (Err(e), _) | (_, Err(e)) => Verdict::NotRun(e.clone()),
-            (Ok(s), Ok(c)) => search(dir, s, c, plan.depth, &stem).unwrap_or_else(Verdict::NotRun),
+        let verdict = match (decided.remove(&i), place, &failure.cube) {
+            (Some(bounded::Outcome::Holds(depth)), _, _) => Verdict::Holds(depth),
+            (Some(bounded::Outcome::Violated { cycle, assigns }), Ok(s), _) => Verdict::Violated {
+                cycle,
+                vcd: bounded::replay(dir, s, &assigns, cycle, &stem),
+            },
+            (_, Err(e), _) | (_, _, Err(e)) => Verdict::NotRun(e.clone()),
+            (_, Ok(s), Ok(c)) => {
+                search(dir, s, c, plan.depth, &stem).unwrap_or_else(Verdict::NotRun)
+            }
         };
         // A temporary proof directory disappears with the failed command.
-        let verdict = match verdict {
-            Verdict::Reached { cycle, vcd } if !plan.keep => {
-                let saved = keep
-                    .get_or_insert_with(|| {
-                        tempfile::Builder::new()
-                            .prefix("arch-trace-")
-                            .tempdir()
-                            .map(|d| d.keep())
-                            .unwrap_or_else(|_| dir.to_owned())
-                    })
-                    .join(format!("{stem}.vcd"));
-                let vcd = if fs::copy(&vcd, &saved).is_ok() {
-                    saved
-                } else {
-                    vcd
-                };
-                Verdict::Reached { cycle, vcd }
+        let mut save = |vcd: PathBuf| {
+            if plan.keep {
+                return vcd;
             }
+            let saved = keep
+                .get_or_insert_with(|| {
+                    tempfile::Builder::new()
+                        .prefix("arch-trace-")
+                        .tempdir()
+                        .map(|d| d.keep())
+                        .unwrap_or_else(|_| dir.to_owned())
+                })
+                .join(format!("{stem}.vcd"));
+            if fs::copy(&vcd, &saved).is_ok() {
+                saved
+            } else {
+                vcd
+            }
+        };
+        let verdict = match verdict {
+            Verdict::Reached { cycle, vcd } => Verdict::Reached {
+                cycle,
+                vcd: save(vcd),
+            },
+            Verdict::Violated { cycle, vcd } => Verdict::Violated {
+                cycle,
+                vcd: vcd.map(&mut save),
+            },
             v => v,
         };
         lines.push(describe(&label, &verdict));
@@ -711,17 +827,17 @@ v1✝ = 0xff#8
             &vec![
                 Assign {
                     field: 0,
-                    earlier: false,
+                    back: 0,
                     value: bits(2, 2)
                 },
                 Assign {
                     field: 2,
-                    earlier: false,
+                    back: 0,
                     value: Value::Bool(true)
                 },
                 Assign {
                     field: 18,
-                    earlier: true,
+                    back: 1,
                     value: bits(0, 1)
                 },
             ]
@@ -831,7 +947,7 @@ end Both
             &model,
             &[Assign {
                 field: 3,
-                earlier: false,
+                back: 0,
                 value: one
             }],
             true
@@ -892,17 +1008,17 @@ endmodule
             },
             ordered: true,
         };
-        let count = |value: u32, earlier| Assign {
+        let count = |value: u32, earlier: bool| Assign {
             field: n,
-            earlier,
+            back: u32::from(earlier),
             value: Value::Bits {
                 literal: format!("(_ bv{value} 2)"),
                 width: 2,
             },
         };
-        let flag = |field, on, earlier| Assign {
+        let flag = |field, on, earlier: bool| Assign {
             field,
-            earlier,
+            back: u32::from(earlier),
             value: Value::Bool(on),
         };
         let run = |cube: &[Assign], stem: &str| search(dir, &site, cube, 12, stem).unwrap();

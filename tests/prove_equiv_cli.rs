@@ -803,15 +803,11 @@ fn transaction_controller_stateless_filter() {
 #[ignore = "requires Yosys with yosys-smtbmc, z3 and the pinned Lean toolchain"]
 fn transaction_controller_failure_reports_trace() {
     let tmp = tempfile::tempdir().unwrap();
-    let gate = tmp.path().join("gate.arch");
-    fs::write(
-        &gate,
-        fs::read_to_string(GATE_TOP)
-            .unwrap()
-            .replace("phase == 1", "phase == 2"),
-    )
-    .unwrap();
-    let run = |dir: &str, extra: &[&str]| {
+    let parent = fs::read_to_string(GATE_TOP).unwrap();
+    let run = |dir: &str, from: &str, to: &str, extra: &[&str]| {
+        assert!(parent.contains(from));
+        let gate = tmp.path().join(format!("{dir}.arch"));
+        fs::write(&gate, parent.replace(from, to)).unwrap();
         pipelines(STALLED, CONTROL.as_ref())
             .args(["--gold-top", GOLD_TOP, "--gate-top"])
             .arg(&gate)
@@ -821,34 +817,85 @@ fn transaction_controller_failure_reports_trace() {
             .output()
             .unwrap()
     };
-    let out = run("traced", &[]);
-    let report = log(&out);
-    assert!(!out.status.success(), "{report}");
-    let line = report
-        .lines()
-        .find(|l| l.starts_with("TRACE GateTop."))
-        .unwrap_or_else(|| panic!("no trace verdict:\n{report}"));
-    if let Some(path) = line.split("waveform ").nth(1) {
-        assert!(line.contains("cycles after reset"), "{line}");
+    let verdict = |out: &std::process::Output, theorem: &str| {
+        assert!(!out.status.success(), "{}", log(out));
+        log(out)
+            .lines()
+            .find(|l| l.starts_with(&format!("TRACE GateTop.{theorem}:")))
+            .unwrap_or_else(|| panic!("no trace verdict:\n{}", log(out)))
+            .to_owned()
+    };
+    let waveform = |line: &str| {
+        let path = line.split("waveform ").nth(1).expect(line);
         let vcd = fs::read_to_string(path.trim()).unwrap();
         assert!(vcd.contains("$enddefinitions") && vcd.contains("phase"));
-    } else {
-        assert!(
-            line.contains("not reached within 20 cycles") || line.contains("only cycle 0"),
-            "{line}"
-        );
-    }
+    };
+
+    // The wrong cancellation phase shows at the pins two cycles after reset.
+    let out = run("pins", "phase == 1", "phase == 2", &[]);
+    let line = verdict(&out, "pins");
+    assert!(
+        line.contains("the obligation fails 2 cycles after reset"),
+        "{line}"
+    );
+    waveform(&line);
     rejects_policy(out);
 
-    // Two cycles are too few to fill the pipeline, so no trace can be found.
-    let shallow = log(&run("shallow", &["--trace-depth", "2"]));
+    // Counting by two is a real defect, but the state Lean reports for the
+    // one-step obligation has an odd count, which this design never reaches.
+    // The search still finds a run on which the obligation fails.
+    let out = run("advance", "phase +% 1", "phase +% 2", &[]);
+    let line = verdict(&out, "advance");
     assert!(
-        shallow.contains("TRACE GateTop.") && !shallow.contains("waveform "),
-        "{shallow}"
+        line.contains("the obligation fails 2 cycles after reset"),
+        "{line}"
     );
-    let out = run("silent", &["--no-trace"]);
-    assert!(!log(&out).contains("TRACE"), "{}", log(&out));
-    rejects_policy(out);
+    waveform(&line);
+
+    // A register that never leaves reset can break the pins only in a state
+    // no run reaches. The obligation then holds along every run.
+    let dead = (
+        "reg phase: UInt<2> reset rst => 0;",
+        "reg phase: UInt<2> reset rst => 0;\n  reg dead: Bool reset rst => false;",
+    );
+    let stuck = parent.replace(dead.0, dead.1);
+    let out = {
+        let gate = tmp.path().join("dead.arch");
+        assert!(stuck.contains("(phase == 1)"));
+        fs::write(
+            &gate,
+            stuck.replace("(phase == 1)", "((phase == 1) or dead)"),
+        )
+        .unwrap();
+        pipelines(STALLED, CONTROL.as_ref())
+            .args(["--gold-top", GOLD_TOP, "--gate-top"])
+            .arg(&gate)
+            .args(["--trace-depth", "6", "--out-dir"])
+            .arg(tmp.path().join("dead"))
+            .output()
+            .unwrap()
+    };
+    let line = verdict(&out, "pins");
+    assert!(
+        line.contains("the obligation holds at every cycle from 1 to 6 after reset"),
+        "{line}"
+    );
+
+    // One cycle is too few for the defect to show.
+    let out = run(
+        "shallow",
+        "phase == 1",
+        "phase == 2",
+        &["--trace-depth", "1"],
+    );
+    let line = verdict(&out, "pins");
+    assert!(line.contains("holds at every cycle from 1 to 1"), "{line}");
+    let out = run("silent", "phase == 1", "phase == 2", &["--no-trace"]);
+    assert!(
+        !out.status.success() && !log(&out).contains("TRACE"),
+        "{}",
+        log(&out)
+    );
 }
 
 // Check an independent specification against exactly the model used for equivalence.
