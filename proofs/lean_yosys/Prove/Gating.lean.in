@@ -1,6 +1,8 @@
 import YosysLean
 set_option maxHeartbeats 300000000
-set_option maxRecDepth 65536
+-- The step over a few hundred registers nests deeper than the usual limit
+-- when Lean compiles the checker's input.
+set_option maxRecDepth 4000000
 
 -- Gold is the same RTL with every clock gate replaced by a wire.
 namespace Gold

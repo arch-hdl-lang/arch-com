@@ -70,9 +70,10 @@ module AxiDmaTop
   default seq on clk rising;
 
   // ── Clock gate ──────────────────────────────────────────────────────
+  // Reset opens both gates, so it reaches a controller whose clock is off.
   comb
-    mm2s_clk_en_w = ~mm2s_halted_w | mm2s_fsm_start_w | mm2s_sg_start_w;
-    s2mm_clk_en_w = ~s2mm_halted_w | s2mm_fsm_start_w | s2mm_sg_start_w;
+    mm2s_clk_en_w = rst | ~mm2s_halted_w | mm2s_fsm_start_w | mm2s_sg_start_w;
+    s2mm_clk_en_w = rst | ~s2mm_halted_w | s2mm_fsm_start_w | s2mm_sg_start_w;
   end comb
 
   inst mm2s_icg: ClkGateDma
