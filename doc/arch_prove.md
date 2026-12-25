@@ -211,6 +211,122 @@ on shared logic such as the carry chain. Yosys SAT was faster across
 the suite. Use partitioning for local proof obligations and replayable
 evidence. The earlier unpartitioned table came from a separate run.
 
+## Clock gating
+
+`arch prove-equiv --gating` checks that a design with `clkgate` cells
+behaves like the same design without them. The gated design is `--gate`,
+one file or a directory of ARCH sources.
+
+```sh
+target/debug/arch prove-equiv --gating --gate tests/axi_dma --top AxiDmaTop \
+  --invariant tests/prove_equiv/AxiDmaGating.lean
+target/debug/arch prove-equiv --gating \
+  --gold tests/prove_equiv/UngatedAcc.arch --gate tests/prove_equiv/GatedAcc.arch
+cargo test --test prove_equiv_cli gating -- --include-ignored
+```
+
+**Which reference.** Without `--gold` the reference is the emitted RTL with
+every `clkgate` body replaced by a wire. Use this when gating is meant to be
+invisible, as in the [AXI DMA](../tests/axi_dma/AxiDmaTop.arch), whose two
+channel clocks stop while the channel is halted. With `--gold` the reference
+is a second design with the same top, ports and register names. Use this when
+the gate replaces a clock enable, as in
+[GatedAcc](../tests/prove_equiv/GatedAcc.arch) against
+[UngatedAcc](../tests/prove_equiv/UngatedAcc.arch). Removing that gate would
+change behaviour, and the comparison without `--gold` is rejected.
+
+**Clock model.** Both models are exported with Yosys `clk2fflogic`, as for
+[dual-clock FIFOs](#dual-clock-fifos). The clock is an input sampled like
+any other. Between two samples it may rise, fall or hold, and all other
+inputs may change. The latch in a gate and the net it drives are ordinary
+logic, so an enable that changes while the clock is high and produces an
+extra edge is visible to the proof.
+
+**Theorems.** [Gating.lean.in](../proofs/lean_yosys/Prove/Gating.lean.in)
+proves four bit-level obligations and composes them by induction.
+
+| Theorem | Statement |
+|---|---|
+| `Gating.step` | If inputs and all commonly named registers are equal and the invariant holds, the registers are equal after one sample |
+| `Gating.observe` | Equal inputs and registers give equal outputs |
+| `Gating.holds` | The gated design preserves the invariant |
+| `Gating.reset` | A rising clock edge with reset asserted before and after establishes the invariant from any state |
+| `Gating.equivalence` | From equal register contents that satisfy the invariant, every output agrees at every sample of every run |
+
+Memories are expanded to registers. A register without a reset, such as FIFO
+storage, is never made equal by reset, so the result starts from equal
+register contents instead of from reset. The gate latches are not compared.
+
+**Invariant.** The step covers every state, reachable or not. A design
+usually needs a fact that ties its enable to the state of the gated logic.
+Pass it with `--invariant` as one Lean proposition over `s : Gate.State`,
+naming flattened nets as `Gate.«n_<path>»`. The text is emitted inside
+parentheses it cannot close, so it stays a single term, and `sorry`,
+strings and block comments are refused. An enum state is compared by its
+encoding. For the DMA the
+[invariant](../tests/prove_equiv/AxiDmaGating.lean) says that a
+scatter-gather engine is outside Idle only while its channel is marked
+active. Without it the proof fails, and an invariant that the design does
+not preserve fails `Gating.holds`.
+
+**What is rejected.** The regression changes the DMA enable in four ways and
+each fails `Gating.step` with a counterexample: reset removed from the
+enable, either start term removed (a start pulse fires into a stopped
+clock) and the active flag removed. Removing reset also fails
+`Gating.reset`, and removing the active flag also fails `Gating.holds`.
+The tests assert which theorems fail. The accumulator regression rejects an
+enable without reset, an enable that stops needed updates and `kind and` in
+place of `kind latch`. In the DMA an AND gate whose enable depends on
+registers it clocks is a combinational loop through the clock, and the
+export fails before any proof. A design with no `clkgate`, or one whose
+gates clock no register, is refused, since the comparison would be vacuous.
+
+**Gating by path.** [Nic400GatedGpv](../examples/nic400/Nic400GatedGpv.arch)
+wires the NIC-400 C-channel controller's `clk_en` into the GPV register
+block. The controller puts the whole block to sleep, and the same `clk_en`
+isolates the AXI handshakes so that a request arriving during sleep waits for
+the wake. While the block is awake its read path and write path have
+separate gates, and each clock runs only in a cycle where that path accepts
+a request or releases a response.
+
+```sh
+dir=$(mktemp -d)
+cp examples/nic400/{Nic400GatedGpv,Nic400GpvIcg,Nic400GpvPaths,Nic400GpvRegs,Nic400CChannelClockGate,BusCChannel,BusAxi4}.arch "$dir"
+target/debug/arch prove-equiv --gating --gate "$dir" --top Nic400GatedGpv \
+  --invariant tests/prove_equiv/Nic400GatedGpv.lean
+```
+
+The [invariant](../tests/prove_equiv/Nic400GatedGpv.lean) says that the
+block holds no response while the controller is Gated. The regression
+rejects a read enable that ignores a held response, a write enable that
+ignores the request, an enable without reset, the two enables swapped and
+a request that is not isolated during sleep. Each fails `Gating.step`. A
+controller that may sleep with a write response held fails `Gating.holds`
+instead: the step still follows from the invariant, but the design no
+longer keeps it.
+
+**Other gates in the repository.** The
+[APB history register](../tests/cvdp/APBGlobalHistoryRegister.arch) stops
+its interface clock from an input pin, which is meant to change behaviour,
+so the comparison without a reference fails `Gating.step` with a
+counterexample. The E203 clock controller and the RDC fixtures have no
+register behind a gate or no reset input, and the two example cells have no
+module, so they are refused. The multi-channel and thread forms of the DMA
+have not been proved: with the single-channel invariant their proofs did
+not finish within twenty minutes.
+
+**Limits.** The top needs one clock and one reset input. The result starts
+from equal register contents. It does not show that reset drives the two
+designs to equal contents, so a gated register that reset cannot reach is
+caught only when that changes a later step or the invariant, as it does in
+the regressions. The count of gated register cells is for the whole
+design, not per gate. A clock derived without a `clkgate` is kept in both
+models, and its registers are not counted. A failed step
+prints the solver's assignment to model fields without naming the register
+that differs, and the [reachability search](#when-a-proof-fails-checking-the-obligation-from-reset)
+does not run for this mode. Timing, glitch width and the cell library's own
+gate are outside the model. The DMA proof takes about two minutes.
+
 ## When a proof fails: checking the obligation from reset
 
 A failed bit-vector obligation makes Lean print one assignment to the fields

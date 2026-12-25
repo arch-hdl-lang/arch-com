@@ -86,7 +86,7 @@ pub(super) fn run(args: Args, combined: bool) -> Result<()> {
         bail!("--power-up needs both controller tops")
     }
     let gold =
-        compile(&args.gold, args.top.as_deref(), combined).wrap_err("invalid gold transport")?;
+        compile(args.gold(), args.top.as_deref(), combined).wrap_err("invalid gold transport")?;
     let gate =
         compile(&args.gate, args.top.as_deref(), combined).wrap_err("invalid gate transport")?;
     if gold.width != gate.width {
@@ -99,14 +99,21 @@ pub(super) fn run(args: Args, combined: bool) -> Result<()> {
         fs::write(dir.join("gate.sv"), &gate.sv).into_diagnostic()?;
         let top = |file, parent: &Option<PathBuf>| parent.as_ref().unwrap_or(file).clone();
         let (gold_top, gate_top) = (
-            top(&args.gold, &args.gold_top),
+            top(
+                args.gold.as_ref().expect("clap requires --gold"),
+                &args.gold_top,
+            ),
             top(&args.gate, &args.gate_top),
         );
         return super::powerup::run(
             &dir,
             &args.lean_project,
             [
-                (&args.gold, &gold_top, "Gold"),
+                (
+                    args.gold.as_ref().expect("clap requires --gold"),
+                    &gold_top,
+                    "Gold",
+                ),
                 (&args.gate, &gate_top, "Gate"),
             ],
             gold.width,
@@ -118,8 +125,12 @@ pub(super) fn run(args: Args, combined: bool) -> Result<()> {
         Some(super::policy::compile(file, &dir, gold.width)?)
     } else if combined || args.gold_top.is_some() {
         Some(
-            super::extract::gold(&args.gold, args.gold_top.as_deref(), &dir)
-                .wrap_err("cannot extract a transaction policy from gold, try --policy")?,
+            super::extract::gold(
+                args.gold.as_ref().expect("clap requires --gold"),
+                args.gold_top.as_deref(),
+                &dir,
+            )
+            .wrap_err("cannot extract a transaction policy from gold, try --policy")?,
         )
     } else {
         None
@@ -154,7 +165,10 @@ pub(super) fn run(args: Args, combined: bool) -> Result<()> {
         export_model(&dir, stem, &design.sv, &commands)?;
         if let Some(reference) = &spec {
             let (file, parent) = if ns == "Gold" {
-                (&args.gold, &args.gold_top)
+                (
+                    args.gold.as_ref().expect("clap requires --gold"),
+                    &args.gold_top,
+                )
             } else {
                 (&args.gate, &args.gate_top)
             };

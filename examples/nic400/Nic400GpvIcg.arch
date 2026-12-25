@@ -1,0 +1,9 @@
+//! Latch clock gate for one path of the gated GPV register block
+//! (see Nic400GatedGpv.arch).
+
+clkgate Nic400GpvIcg
+  kind latch;
+  port clk_in:  in Clock<SysDomain>;
+  port enable:  in Bool;
+  port clk_out: out Clock<SysDomain>;
+end clkgate Nic400GpvIcg

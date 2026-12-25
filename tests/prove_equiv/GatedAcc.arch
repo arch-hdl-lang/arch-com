@@ -1,0 +1,30 @@
+//! The same accumulator with its enable moved into a latch clock gate.
+//! Reset is folded into the enable so that it reaches the gated register.
+clkgate Icg
+  kind latch;
+  port clk_in: in Clock<SysDomain>;
+  port enable: in Bool;
+  port clk_out: out Clock<SysDomain>;
+end clkgate Icg
+
+module Acc
+  port clk: in Clock<SysDomain>;
+  port rst: in Reset<Sync>;
+  port en: in Bool;
+  port d: in UInt<8>;
+  port q: out UInt<8>;
+  wire gclk: Clock<SysDomain>;
+  wire gate_en: Bool;
+  comb
+    gate_en = en or rst;
+    q = acc;
+  end comb
+  inst icg: Icg
+    clk_in <- clk; enable <- gate_en;
+    clk_out -> gclk;
+  end inst icg
+  reg acc: UInt<8> reset rst => 0;
+  seq on gclk rising
+    acc <= acc +% d;
+  end seq
+end module Acc

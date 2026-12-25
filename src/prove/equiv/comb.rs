@@ -249,7 +249,7 @@ fn assemble(params: &str, args: &str, goals: &[(&String, String)], mut body: Str
 
 pub(super) fn run(args: Args) -> Result<()> {
     let gold =
-        compile(&args.gold, args.top.as_deref()).wrap_err("invalid gold combinational design")?;
+        compile(args.gold(), args.top.as_deref()).wrap_err("invalid gold combinational design")?;
     let gate =
         compile(&args.gate, args.top.as_deref()).wrap_err("invalid gate combinational design")?;
     if gold.ports != gate.ports {

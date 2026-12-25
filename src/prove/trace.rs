@@ -38,6 +38,16 @@ pub struct Plan {
     keep: bool,
 }
 
+impl Plan {
+    /// For proofs whose model the search does not understand.
+    pub fn none() -> Plan {
+        Plan {
+            depth: 0,
+            keep: false,
+        }
+    }
+}
+
 impl TraceArgs {
     pub fn plan(&self, out_dir: &Option<PathBuf>) -> Plan {
         Plan {
