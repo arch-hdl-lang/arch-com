@@ -116,56 +116,77 @@ favor native SAT for quick checks. The Lean path also produces a theorem
 that other Lean proofs can use. Startup, file caching and machine load
 matter here, so the ratios do not predict large-design performance.
 
-## When a proof fails: searching for the counterexample state
+## When a proof fails: checking the obligation from reset
 
 A failed bit-vector obligation makes Lean print one assignment to the fields
 of an imported RTL state. That state satisfies the theorem's hypotheses but
-need not be reachable. After such a failure `arch prove` and
-`arch prove-equiv` map the assignment back to RTL nets through the same
-Yosys model the proof imported and run `yosys-smtbmc` with z3 to look for a
-run that reaches it. The run asserts reset in cycle 0, releases it afterwards
-and leaves every other input free. This is the `Run` convention of the model
-the theorem is stated over. Check a trace against any interface assumption
-the proof makes elsewhere.
-Each counterexample gets one `TRACE` line:
+need not be reachable, and it is only one of many. After such a failure
+`arch prove` and `arch prove-equiv` ask a sharper question: does the failed
+obligation break on a run from reset?
 
-- **reached N cycles after reset**, with a VCD waveform. The final state, or
-  final two consecutive states for a step obligation, agrees with every
-  signal Lean reported. Without `--out-dir` the waveform is copied to a
-  kept temporary directory, because the proof directory is removed.
-- **matches only cycle 0**. Registers hold arbitrary values before reset
-  takes effect, and no later state matched.
-- **not reached within N cycles**. This is inconclusive. The state may be
-  unreachable, which usually means the proof needs a stronger invariant, or
-  it may lie deeper. The solver picks one witness among many, so a design
-  with a real defect can still get this verdict. Changing a counter
-  increment from 1 to 2 fails `GateTop.advance` with a witness holding an
-  odd count, which that design never produces.
-- **no search**, with the reason.
+The failed theorem is restated in Lean at the end of a run of `k` steps of
+the same imported model, for each `k` up to the search depth. The run asserts
+reset in cycle 0, releases it afterwards and leaves every other input free,
+which is the `Run` convention of the model. Lean instantiates the theorem's
+own statement, hypotheses included, so nothing is translated and no second
+copy of the obligation exists. Depths 1 to 4 are decided first, and deeper
+ones only for an obligation that held so far.
 
-The search targets exactly the reported state and is skipped when that is
-not possible: the assignment names a value that is not a field of one model,
-the theorem ranges over two models, Lean marks the counterexample as
-potentially spurious, the model holds a memory, or the model's `Run` carries
-premises beyond reset and step. A trace shows that the state occurs. It is
-a violation of the failed obligation as far as that obligation depends only
-on the reported signals.
+Each failed obligation gets one `TRACE` line:
 
-What the search covers today, measured by mutating each construct's RTL:
+- **the obligation fails N cycles after reset**, with the smallest such N.
+  The run is replayed through `yosys-smtbmc` with z3 to write a VCD
+  waveform. Without `--out-dir` the waveform is copied to a kept temporary
+  directory, because the proof directory is removed. No waveform is written
+  when the run involves state that Yosys adds without a public net, or a
+  memory. Check a run against any interface assumption the proof makes
+  elsewhere.
+- **the obligation holds at every cycle from 1 to N**. The state Lean
+  reported is not reached within that depth. This usually means the proof
+  needs a stronger invariant. A failure may still lie deeper.
+
+A real defect is found even when the state Lean first reported is
+unreachable. Changing a counter increment from 1 to 2 fails `GateTop.advance`
+with a reported state holding an odd count, which that design never
+produces. The check from reset finds the failure two cycles in.
+
+Only a step obligation is restated: a theorem that destructures a state `s`,
+or `s` and its successor `t`. For any other failed theorem, or when Lean
+cannot decide the restated one, the reported state itself is searched for
+with `yosys-smtbmc`:
+
+- **reached N cycles after reset**, with a waveform.
+- **matches only cycle 0**, where registers hold arbitrary power-on values.
+- **not reached within N cycles**, which is inconclusive.
+- **no search**, with the reason. The assignment must map completely to
+  public nets of one model.
+
+Measured by mutating the RTL of these constructs. Other proof modes were
+not measured with this check:
 
 | Proof | Result |
 |---|---|
-| Pipelines, wait pipelines, RAM tops | searched |
-| `prove-equiv` controller tops | searched |
-| Round-robin arbiter step obligations | searched |
-| FIFO slot and arbiter lane obligations | no search: Lean also assigns the slot or lane index |
-| Dual-clock FIFOs, asynchronous-reset designs | no search: Yosys adds internal sampling state with no public net |
-| BufMgr and BufMgrSm | no search: memory reads are abstracted |
-| Fixed-rate FP32 equivalence | no search: failure gives no bit-level assignment |
+| Stalled and CPU pipelines | fails on a run, with waveform |
+| `prove-equiv` controller tops | fails on a run, with waveform |
+| Round-robin arbiter | fails on a run, with waveform |
+| Single-clock FIFO | fails on a run, no waveform (internal state) |
+| Dual-clock FIFO, QoS arbiter | fails on a run, no waveform (internal sampling state) |
+| BufMgr and BufMgrSm equivalence | no check: Lean marks the failure as potentially spurious |
+| Fixed-rate FP32 equivalence | no check: failure gives no bit-level assignment |
 
 `--trace-depth N` sets the bound (default 20) and `--no-trace` skips the
-search. Each search stops after 60 seconds, and at most four
-counterexamples are searched per run. A passing proof runs no search.
+check. At most four failed obligations are checked per run. Finding a
+failure adds a few seconds. Confirming that an obligation holds for 20
+cycles took about 35 seconds on the controller proof. Each of the two Lean
+runs stops after 120 seconds, so a failed proof can take up to four minutes
+longer. If the deeper run does not finish, the verdict covers cycles 1 to 4
+only. A passing proof runs no check.
+
+A cycle here is one step of the imported model. For a dual-clock or
+asynchronous-reset design the model takes its clocks as free inputs, so a
+step is not one clock period. An obligation about the reset step, such as
+`init`, can only fail at cycle 1, because reset is off afterwards. Several
+counterexamples inside one theorem give one verdict.
 
 ## Transaction equivalence across stalls, waits and flushes
 
@@ -468,7 +489,7 @@ proves reset and valid mux selections, and matches arithmetic expressions
 using congruence. It caches proofs for shared subexpressions. Different
 algebraic implementations may require additional lemmas. Failure to align
 produces no bit-level assignment, so it does not establish a reachable
-counterexample and no [trace search](#when-a-proof-fails-searching-for-the-counterexample-state) runs. The proof relies on the
+counterexample and no [trace search](#when-a-proof-fails-checking-the-obligation-from-reset) runs. The proof relies on the
 compiler, Yosys and SMT import for correspondence to the source. The
 FP32 regression checks for a kernel proof without native evaluation or
 `sorryAx`.
@@ -542,8 +563,8 @@ readiness and the reference free count during setup. Each mutation must
 reach Lean and fail a bit-vector proof. A failed proof may involve an
 unreachable state or an abstract memory read. It does not by itself
 establish a reachable counterexample.
-The [trace search](#when-a-proof-fails-searching-for-the-counterexample-state)
-reports whether the specific state is reached after reset.
+The [check from reset](#when-a-proof-fails-checking-the-obligation-from-reset)
+is not run for these failures, because Lean marks them as potentially spurious.
 
 ## Banked BufMgr shared queues
 
