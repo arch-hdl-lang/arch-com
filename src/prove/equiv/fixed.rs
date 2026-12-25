@@ -163,7 +163,8 @@ fn proof(gold: &Design, gate: &Design) -> String {
 }
 
 pub(super) fn run(args: Args) -> Result<()> {
-    let gold = compile(&args.gold, args.top.as_deref(), false).wrap_err("invalid gold pipeline")?;
+    let gold =
+        compile(args.gold(), args.top.as_deref(), false).wrap_err("invalid gold pipeline")?;
     let gate = compile(&args.gate, args.top.as_deref(), args.gate_staged_ops)
         .wrap_err("invalid gate pipeline")?;
     if gold.inputs != gate.inputs || !gold.outputs.keys().eq(gate.outputs.keys()) {

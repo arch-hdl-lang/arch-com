@@ -1,0 +1,84 @@
+//! Clock-gated GPV register block.
+//!
+//! `Nic400CChannelClockGate` runs on the always-on clock and decides when the
+//! block may sleep. Within an awake block the read path and the write path
+//! have separate latch clock gates, and each clock runs only in a cycle where
+//! its path has a request to accept or a response to hand over.
+//!
+//! The controller's `clk_en` also isolates the AXI handshakes, so a request
+//! that arrives while the block sleeps waits one cycle for the wake instead
+//! of being lost.
+//!
+//! `arch prove-equiv --gating` proves that removing both clock gates changes
+//! no output, with the invariant in tests/prove_equiv/Nic400GatedGpv.lean.
+
+module Nic400GatedGpv
+  port clk: in Clock<SysDomain>;
+  port rst: in Reset<Sync>;
+
+  port cc: target BusCChannel;
+  port s:  target BusAxi4<ADDR_W=12, DATA_W=32, STRB_W=4, ID_W=4, READ=1, WRITE=1>;
+
+  wire clk_en: Bool;
+  wire busy:   Bool;
+  wire rd_en:  Bool;
+  wire wr_en:  Bool;
+  wire rd_clk: Clock<SysDomain>;
+  wire wr_clk: Clock<SysDomain>;
+
+  wire ar_ready_w: Bool;
+  wire r_valid_w:  Bool;
+  wire b_valid_w:  Bool;
+
+  comb
+    // Work is pending while a request is offered or a response is held.
+    busy = s.ar_valid or s.aw_valid or s.w_valid or r_valid_w or b_valid_w;
+    // A path needs an edge only to accept a request or release a response.
+    // Reset must reach both paths even while their clocks are stopped.
+    rd_en = (clk_en and (s.ar_valid or r_valid_w)) or rst;
+    wr_en = (clk_en and ((s.aw_valid and s.w_valid) or b_valid_w)) or rst;
+    s.ar_ready = ar_ready_w and clk_en;
+    s.r_valid  = r_valid_w;
+    s.b_valid  = b_valid_w;
+  end comb
+
+  inst ctrl: Nic400CChannelClockGate
+    clk <- clk; rst <- rst;
+    cc -> cc;
+    busy <- busy;
+    clk_en -> clk_en;
+  end inst ctrl
+
+  inst rd_icg: Nic400GpvIcg
+    clk_in <- clk; enable <- rd_en;
+    clk_out -> rd_clk;
+  end inst rd_icg
+
+  inst wr_icg: Nic400GpvIcg
+    clk_in <- clk; enable <- wr_en;
+    clk_out -> wr_clk;
+  end inst wr_icg
+
+  inst gpv: Nic400GpvPaths
+    rd_clk <- rd_clk; wr_clk <- wr_clk; rst <- rst;
+    s.ar_valid <- s.ar_valid and clk_en;
+    s.ar_ready -> ar_ready_w;
+    s.ar_addr <- s.ar_addr; s.ar_id <- s.ar_id; s.ar_len <- s.ar_len;
+    s.ar_size <- s.ar_size; s.ar_burst <- s.ar_burst; s.ar_lock <- s.ar_lock;
+    s.ar_cache <- s.ar_cache; s.ar_prot <- s.ar_prot; s.ar_qos <- s.ar_qos;
+    s.ar_region <- s.ar_region;
+    s.r_valid -> r_valid_w; s.r_ready <- s.r_ready;
+    s.r_data -> s.r_data; s.r_id -> s.r_id; s.r_resp -> s.r_resp; s.r_last -> s.r_last;
+    s.aw_valid <- s.aw_valid and clk_en;
+    s.aw_ready -> s.aw_ready;
+    s.aw_addr <- s.aw_addr; s.aw_id <- s.aw_id; s.aw_len <- s.aw_len;
+    s.aw_size <- s.aw_size; s.aw_burst <- s.aw_burst; s.aw_lock <- s.aw_lock;
+    s.aw_cache <- s.aw_cache; s.aw_prot <- s.aw_prot; s.aw_qos <- s.aw_qos;
+    s.aw_region <- s.aw_region;
+    s.w_valid <- s.w_valid and clk_en;
+    s.w_ready -> s.w_ready;
+    s.w_data <- s.w_data; s.w_strb <- s.w_strb; s.w_last <- s.w_last;
+    s.b_valid -> b_valid_w; s.b_ready <- s.b_ready;
+    s.b_id -> s.b_id; s.b_resp -> s.b_resp;
+  end inst gpv
+end module Nic400GatedGpv
