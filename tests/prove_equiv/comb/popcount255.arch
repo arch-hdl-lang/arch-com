@@ -1,0 +1,18 @@
+// Count the even and odd positions separately, from the top down.
+module SplitCount
+  port in: in UInt<255>;
+  port out: out UInt<8>;
+  wire even: UInt<8>;
+  wire odd: UInt<8>;
+  comb
+    even = 0;
+    odd = 0;
+    for i in 0..127
+      even = (even + in[254 - 2 * i].zext<8>()).trunc<8>();
+    end for
+    for i in 0..126
+      odd = (odd + in[253 - 2 * i].zext<8>()).trunc<8>();
+    end for
+    out = (even + odd).trunc<8>();
+  end comb
+end module SplitCount

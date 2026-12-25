@@ -5,6 +5,17 @@ elab "abstract_cut " h:ident : tactic => withMainContext do
   let f ← getFVarId h
   let some (_,a,b) := (← f.getType).eq? | throwError "expected a cut equality"
   let hyps := (← getLocalHyps).map (·.fvarId!)
+  -- Report whether the boundary occurs outside its own equality. The
+  -- message is diagnostic only and never changes the goal.
+  let mut found := false
+  for i in hyps do
+    if i != f then
+      let t ← instantiateMVars (← i.getType)
+      if (t.find? fun e => e == a || e == b).isSome then found := true
+  let t ← instantiateMVars (← getMainTarget)
+  if (t.find? fun e => e == a || e == b).isSome then found := true
+  if found then
+    logInfo m!"Cut {h.getId} occurs in {(← Term.getDeclName?).getD .anonymous}"
   let (_, _, g) ← (← getMainGoal).generalizeHyp #[{expr := a}, {expr := b}] hyps
   replaceMainGoal [g]
 

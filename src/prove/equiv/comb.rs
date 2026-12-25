@@ -1,4 +1,6 @@
 //! Compare the complete observable interface of two stateless RTL models.
+mod auto;
+mod discover;
 mod partition;
 use super::{
     check_lean, output, run_check_multi, Args, Codegen, Direction, Item, MultiSource, TypeExpr,
@@ -247,6 +249,41 @@ fn assemble(params: &str, args: &str, goals: &[(&String, String)], mut body: Str
         .replace("@THEOREMS@", &body)
 }
 
+// Export both models with the given boundaries kept. Port widths must agree.
+// A cut whose two sides differ in width is returned for the caller to judge.
+fn models(
+    dir: &Path,
+    gold: &Design,
+    gate: &Design,
+    cuts: &[partition::Cut],
+) -> Result<(BTreeMap<String, u32>, Vec<usize>)> {
+    let widths = export(
+        dir,
+        "gold",
+        gold,
+        &cuts.iter().map(|c| c.gold.as_str()).collect::<Vec<_>>(),
+    )?;
+    let other = export(
+        dir,
+        "gate",
+        gate,
+        &cuts.iter().map(|c| c.gate.as_str()).collect::<Vec<_>>(),
+    )?;
+    for id in gold.ports.keys() {
+        let w = widths[id];
+        if w != other[id] {
+            bail!(
+                "combinational port width mismatch for {id}: gold {w}, gate {}",
+                other[id]
+            )
+        }
+    }
+    let uneven = (0..cuts.len())
+        .filter(|i| widths[&cuts[*i].gold] != other[&cuts[*i].gate])
+        .collect();
+    Ok((widths, uneven))
+}
+
 pub(super) fn run(args: Args) -> Result<()> {
     let gold =
         compile(args.gold(), args.top.as_deref()).wrap_err("invalid gold combinational design")?;
@@ -258,38 +295,20 @@ pub(super) fn run(args: Args) -> Result<()> {
     let plan = args.trace.plan(&args.out_dir);
     let cuts = partition::cuts(&args.cut, &gold)?;
     let (_tmp, dir) = output(&args.lean_project, args.out_dir.clone())?;
-    let widths = export(
-        &dir,
-        "gold",
-        &gold,
-        &cuts.iter().map(|c| c.gold.as_str()).collect::<Vec<_>>(),
-    )?;
-    let other = export(
-        &dir,
-        "gate",
-        &gate,
-        &cuts.iter().map(|c| c.gate.as_str()).collect::<Vec<_>>(),
-    )?;
-    for cut in &cuts {
-        if widths[&cut.gold] != other[&cut.gate] {
+    if args.auto_cuts {
+        auto::run(&args, &dir, &gold, &gate, &cuts, &plan)?;
+    } else {
+        let (widths, uneven) = models(&dir, &gold, &gate, &cuts)?;
+        if let Some(cut) = uneven.first().map(|i| &cuts[*i]) {
             bail!("cut width mismatch for {}={}", cut.gold, cut.gate)
         }
-    }
-    for id in gold.ports.keys() {
-        let w = widths[id];
-        if w != other[id] {
-            bail!(
-                "combinational port width mismatch for {id}: gold {w}, gate {}",
-                other[id]
-            )
+        if args.partition {
+            partition::verify(&args, &dir, &gold, &widths, &cuts, &plan)?;
+        } else {
+            let file = dir.join("Equiv.lean");
+            fs::write(&file, proof(&gold)).into_diagnostic()?;
+            check_lean(&args.lean_project, &file, false, false, &plan)?;
         }
-    }
-    if args.partition {
-        partition::verify(&args, &dir, &gold, &widths, &cuts, &plan)?;
-    } else {
-        let file = dir.join("Equiv.lean");
-        fs::write(&file, proof(&gold)).into_diagnostic()?;
-        check_lean(&args.lean_project, &file, false, false, &plan)?;
     }
     println!(
         "PROVED combinational equivalence via Lean for {} and {} (all two-state inputs)",

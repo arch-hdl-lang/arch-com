@@ -43,6 +43,9 @@ pub struct Args {
     /// Prove a matched internal boundary (GOLD=GATE or NAME), in dependency order.
     #[arg(long, requires = "partition", value_name = "GOLD=GATE")]
     cut: Vec<String>,
+    /// Discover internal boundaries, keep those Lean proves and fall back when one does not help.
+    #[arg(long, requires = "partition")]
+    auto_cuts: bool,
     /// Compare a clock-gated design, a file or a directory, with --gold or else with itself after every clkgate is replaced by a wire.
     #[arg(long, conflicts_with_all = ["gate_staged_ops","comb","partition","transactions","policy","gold_top","gate_top"])]
     gating: bool,
