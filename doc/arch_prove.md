@@ -591,6 +591,28 @@ rejected until it carries a `guard` that the proof can check.
 The command exits nonzero and lists every failed lemma of both tops, for
 example `NOT PROVED GatePower.settle_seen_n`.
 
+**Searching for a real difference.** For each top with a failed lemma the
+command then looks for a run in which a compared output really differs. It
+instantiates the flattened top twice on shared inputs, leaves both power-up
+states free, holds reset high for the first N cycles and low afterwards, and
+asks `yosys-smtbmc` with z3 for the first later cycle that breaks one clause of
+the property. The clauses are generated from the same list as the Lean
+statement.
+
+```text
+IMPACT Gold: transport.kill_a of StalledController differs in cycle 1, waveform power-up-proof/gold_impact.vcd
+IMPACT Gold: at the ports, out_valid differs in cycle 4, waveform power-up-proof/gold_impact_port.vcd
+```
+
+In the waveform the two copies are `a` and `b`. When the internal kill pin
+differs first, a second search compares only the ports. The other outcomes are
+`no compared output ... differs within D cycles after reset`, which is bounded
+and inconclusive and is what an unguarded but masked register gives, and
+`no search, <reason>`. The search is a diagnostic: it never changes the
+verdict or the exit status. `--trace-depth D` sets the bound after reset
+(default 20) and `--no-trace` skips it. It does not say which register caused
+the difference; the failed lemma names the candidates.
+
 **With the refinement proof.** The two checks are independent, and a design
 should pass both. Refinement still requires the projected policy state to
 equal its reset value after one edge, so it rejects a guarded policy register
