@@ -5,6 +5,6 @@ prep -flatten -top AxiDmaTop
 check -assert
 memory_map
 async2sync
-opt
+opt -keepdc
 dffunmap
 write_smt2 -stbv -wires top.model

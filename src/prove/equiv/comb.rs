@@ -126,7 +126,7 @@ proc
 flatten
 select -assert-none t:*ff* t:*latch* t:$sr t:$any* t:$all* t:$initstate
 memory_map
-opt
+opt -keepdc
 check -assert
 rename -hide",
             design.name

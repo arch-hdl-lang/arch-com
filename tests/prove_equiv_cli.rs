@@ -842,6 +842,9 @@ fn transaction_controller_duplicate_intent() {
             && report.contains("Duplicate.policy_correct")
             && report.contains("Duplicate.gold_correct")
             && report.contains("Duplicate.gate_correct")
+            && report.contains("Duplicate.survivors_correct")
+            && report.contains("Duplicate.gold_output")
+            && report.contains("Duplicate.gate_output")
             && !report.contains("sorryAx"),
         "{report}"
     );
@@ -859,6 +862,115 @@ fn transaction_controller_duplicate_intent() {
     let both = tmp.path().join("both_wrong");
     check_policy(run(&both));
     rejects_policy(intent(&both));
+
+    // The output specification must be checked against the actual streams.
+    // An unrelated list function is rejected even though the tops are correct.
+    let spec = include_str!("prove_equiv/DuplicateCorrect.lean");
+    let from = "if prev = some w then keepFirst (some w) ws else";
+    assert_eq!(spec.matches(from).count(), 1);
+    let out = check_intent(&dir, &spec.replace(from, "if prev = some 0 then ws else"));
+    assert!(
+        !out.status.success() && log(&out).contains("error"),
+        "{}",
+        log(&out)
+    );
+}
+
+// Plain `opt` resolves undefined power-up values: it folds or merges
+// registers that have no reset. Every proof script must pass `-keepdc`.
+// This runs without Yosys, so it also guards the scripts in CI.
+#[test]
+fn proof_scripts_keep_undefined_state() {
+    fn visit(path: &Path, bad: &mut Vec<String>) {
+        if path.is_dir() {
+            for entry in fs::read_dir(path).unwrap() {
+                visit(&entry.unwrap().path(), bad);
+            }
+        } else if path.extension().is_some_and(|e| e == "rs" || e == "ys") {
+            let text = fs::read_to_string(path).unwrap().replace("\\n", "\n");
+            for line in text.lines() {
+                let pass = line.trim().trim_matches(|c| c == '"' || c == ',');
+                if pass == "opt" || (pass.starts_with("opt ") && !pass.contains("-keepdc")) {
+                    bad.push(format!("{}: {line}", path.display()));
+                }
+            }
+        }
+    }
+    let mut bad = Vec::new();
+    for root in ["src/prove.rs", "src/prove", "proofs/lean_yosys"] {
+        visit(Path::new(root), &mut bad);
+    }
+    assert!(bad.is_empty(), "use `opt -keepdc`: {bad:#?}");
+}
+
+// A register without reset powers up with an unknown value. The exported
+// model must keep it as free state. Synthesis-style optimization may instead
+// pick whichever constant removes the register, and can pick differently in
+// each design.
+#[test]
+#[ignore = "requires Yosys and the pinned Lean toolchain"]
+fn transaction_controller_unreset_state_stays_free() {
+    let tmp = tempfile::tempdir().unwrap();
+    let gold = tmp.path().join("gold.arch");
+    let gate = tmp.path().join("gate.arch");
+    let reset = "reg seen: Bool reset rst => false;";
+    let golden = duplicate_parent(STALLED, GOLD_TOP);
+    let gated = duplicate_parent(CONTROL, GATE_TOP);
+    assert_eq!(golden.matches(reset).count(), 1);
+    assert_eq!(gated.matches(reset).count(), 1);
+    let run = |dir: &Path, policy: bool| {
+        let mut cmd = pipelines(gold.to_str().unwrap(), &gate);
+        if policy {
+            cmd.args(["--policy", "tests/prove_equiv/DuplicatePolicy.arch"]);
+        }
+        cmd.arg("--out-dir").arg(dir).output().unwrap()
+    };
+    // Extraction supports only registers with a reset, so it stops early.
+    let unsupported = |out: Output| {
+        let report = log(&out);
+        assert!(
+            !out.status.success() && !report.contains("PROVED"),
+            "{report}"
+        );
+    };
+    // The flag must remain a state bit in the exported transition system.
+    let free = |dir: &Path, top: &str, net: &str| {
+        let model = fs::read_to_string(dir.join(top)).unwrap();
+        let line = model
+            .lines()
+            .find(|l| l.starts_with("(define-fun") && l.contains(&format!("_n {net}|")))
+            .unwrap_or_else(|| panic!("{net} missing from {top}"));
+        assert!(
+            !line.ends_with("Bool true)") && !line.ends_with("Bool false)"),
+            "{net} was folded to a constant: {line}"
+        );
+    };
+
+    // For either common power-up value these parents disagree on a first
+    // word of zero: gold cancels it exactly when the gate keeps it.
+    fs::write(&gold, golden.replace(reset, "reg seen: Bool reset none;")).unwrap();
+    let inverted = gated
+        .replace(
+            reset,
+            "reg seen_n: Bool reset none;\n  let policy_seen: Bool = not seen_n;",
+        )
+        .replace("seen <= true;", "seen_n <= false;")
+        .replace("seen and (previous", "(not seen_n) and (previous");
+    assert!(inverted.contains("seen_n <= false;") && inverted.contains("(not seen_n) and"));
+    fs::write(&gate, &inverted).unwrap();
+    let dir = tmp.path().join("inverted");
+    rejects_policy(run(&dir, true));
+    free(&dir, "gold_top.smt2", "seen");
+    free(&dir, "gate_top.smt2", "seen_n");
+    unsupported(run(&tmp.path().join("inverted_extract"), false));
+
+    // The same unreset flag in both parents still depends on power-up state.
+    fs::write(&gate, gated.replace(reset, "reg seen: Bool reset none;")).unwrap();
+    let dir = tmp.path().join("shared");
+    rejects_policy(run(&dir, true));
+    free(&dir, "gold_top.smt2", "seen");
+    free(&dir, "gate_top.smt2", "seen");
+    unsupported(run(&tmp.path().join("shared_extract"), false));
 }
 
 #[test]

@@ -14,6 +14,21 @@ By default the proof covers the selected construct in isolation. Use
 The trusted path includes ARCH code generation, Yosys, the SMT import and
 Lean's native bit-vector proof evaluation. Replay prints theorem dependencies.
 
+**Registers without a reset.** A `reset none` register powers up with an
+unknown value, and the exported model keeps it as unconstrained state. Every
+Yosys script runs `opt -keepdc`. Plain `opt` treats an undefined power-up
+value as a don't-care, so it can replace such a register with whichever
+constant removes it, or merge two of them, and can choose differently in each
+design under comparison.
+
+The [controller proofs](#proving-the-upstream-controllers) quantify over the
+state before reset, so their results hold for every power-up value, and a
+parent whose cancellation depends on an unreset register is rejected with a
+counterexample. They also require all policy state to equal one initial value
+after reset. They therefore reject an unreset policy register even when no
+output can observe it, and policy extraction reports it as an unsupported
+transition.
+
 ## Combinational equivalence
 
 Compare two clockless ARCH designs with the same external interface. The
@@ -88,14 +103,14 @@ milliseconds, starting from identical SystemVerilog. Lean includes SMT export.
 
 | Existing design | Mutation | Lean | SAT | Lean mutant | SAT mutant |
 |---|---|---:|---:|---:|---:|
-| 3-bit population count | Replace XOR with OR | 1457.75 | 20.27 | 1268.33 | 18.58 |
-| 6-bit Gray encoder | Replace XOR with OR | 1337.22 | 20.28 | 1227.27 | 20.61 |
-| 8-input priority encoder | Return 6 for bit 7 | 1524.3 | 23.17 | 1243.86 | 20.43 |
-| 8-bit barrel shifter | Shift right by 3 instead of 4 | 1056.5 | 20.06 | 1077.29 | 16.74 |
-| 32-bit Brent–Kung adder | Take carry from bit 31 | 2339.49 | 114.38 | 2267.93 | 106.08 |
+| 3-bit population count | Replace XOR with OR | 673.02 | 9.0 | 663.79 | 8.91 |
+| 6-bit Gray encoder | Replace XOR with OR | 675.57 | 9.41 | 661.53 | 9.41 |
+| 8-input priority encoder | Return 6 for bit 7 | 701.28 | 10.87 | 676.42 | 10.77 |
+| 8-bit barrel shifter | Shift right by 3 instead of 4 | 699.38 | 11.92 | 673.4 | 11.01 |
+| 32-bit Brent–Kung adder | Take carry from bit 31 | 1329.07 | 68.5 | 1247.94 | 62.98 |
 
-A fresh Lean process importing only YosysLean took a median 1,184 ms.
-Median peak RSS across individual cases ranged from 1,334 to 1,381 MiB
+A fresh Lean process importing only YosysLean took a median 522 ms.
+Median peak RSS across individual cases ranged from 1,333 to 1,379 MiB
 for the Lean path and 15 to 27 MiB for Yosys SAT. These small designs
 favor native SAT for quick checks. The Lean path also produces a theorem
 that other Lean proofs can use. Startup, file caching and machine load
@@ -261,6 +276,16 @@ extraction may order the policy registers differently between designs. When
 both parents treat the reset value of the stored word as an accepted zero,
 equivalence still passes and the check reports the counterexample `w = 0`
 for the first word.
+
+The same file then states the result on the external output stream.
+`Duplicate.dedup` removes each word that repeats its predecessor and is
+defined without reference to the policy. `Duplicate.survivors_correct` proves
+that the survivors used by the generic proof equal `dedup` of the accepted
+history. `Duplicate.gold_output` and `Duplicate.gate_output` conclude that
+every retirement history of either parent is a prefix of the deduplicated
+accepted history under any stall or wait schedule, without fairness, and
+equals it once nothing is pending. The parents instantiate an identity
+transport, so retired words are compared with accepted words directly.
 
 **Optional ARCH reference.** Pass `--policy tests/prove_equiv/PeriodicPolicy.arch`
 to use a separately authored [reference](../tests/prove_equiv/PeriodicPolicy.arch)

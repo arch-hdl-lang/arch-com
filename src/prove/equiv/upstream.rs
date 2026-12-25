@@ -107,7 +107,7 @@ prep -flatten -top {name}
 check -assert
 memory_map
 async2sync
-opt
+opt -keepdc
 dffunmap
 write_smt2 -wires {top}.smt2
 ",
