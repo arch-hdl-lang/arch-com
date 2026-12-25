@@ -1,0 +1,11 @@
+// Independent bit-by-bit implementation of the default 6-bit encoder.
+module GrayBits
+  port binary_in: in UInt<6>;
+  port gray_out: out UInt<6>;
+  comb
+    gray_out[5] = binary_in[5];
+    for i in 0..4
+      gray_out[i] = binary_in[i] ^ binary_in[i+1];
+    end for
+  end comb
+end module GrayBits

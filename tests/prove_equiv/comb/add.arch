@@ -1,0 +1,10 @@
+module AddWithCarry
+  port a: in UInt<32>;
+  port b: in UInt<32>;
+  port carry_in: in Bool;
+  port sum: out UInt<32>;
+  port carry_out: out Bool;
+  let total: UInt<33> = (a + b) +% (carry_in ? 33'd1 : 33'd0);
+  let sum = total[31:0];
+  let carry_out = total[32];
+end module AddWithCarry

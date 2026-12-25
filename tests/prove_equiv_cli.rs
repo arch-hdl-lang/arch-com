@@ -955,3 +955,141 @@ fn transaction_controller_extract_from_wait_top() {
         .collect();
     assert_eq!(regs, ["phase 2"]);
 }
+
+#[test]
+fn combinational_rejects_missing_ports_state_and_ambiguous_roots() {
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("gate.arch");
+    let gold = "tests/prove_equiv/comb/gray.arch";
+    let src = fs::read_to_string(gold).unwrap();
+    for (mutant, why) in [
+        (
+            src.replace("gray_out", "different"),
+            "combinational port names",
+        ),
+        (
+            format!("{src}\n{}", src.replace("GrayBits", "Other")),
+            "one combinational root",
+        ),
+        (
+            src.replace("  comb", "  port clk: in Clock<SysDomain>;\n  comb"),
+            "cannot have clocks",
+        ),
+    ] {
+        fs::write(&file, mutant).unwrap();
+        let out = pipelines(gold, &file).output().unwrap();
+        assert!(
+            !out.status.success() && log(&out).contains(why),
+            "{}",
+            log(&out)
+        );
+    }
+    let out = pipelines(FP3, FP3.as_ref()).arg("--comb").output().unwrap();
+    assert!(
+        !out.status.success() && log(&out).contains("expected combinational ARCH modules"),
+        "{}",
+        log(&out)
+    );
+}
+
+#[test]
+#[ignore = "requires Yosys and the pinned Lean toolchain"]
+fn combinational_existing_designs_and_mutations() {
+    let cases: Vec<[String; 4]> =
+        serde_json::from_str(include_str!("prove_equiv/comb/cases.json")).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    for [name, gold, old, new] in cases {
+        let gate = Path::new("tests/prove_equiv/comb").join(format!("{name}.arch"));
+        let dir = tmp.path().join(&name);
+        let out = pipelines(&gold, &gate)
+            .arg("--out-dir")
+            .arg(&dir)
+            .output()
+            .unwrap();
+        let report = log(&out);
+        assert!(
+            out.status.success()
+                && report.contains("PROVED combinational equivalence")
+                && report.contains("Equiv.combinational")
+                && !report.contains("sorryAx"),
+            "{name}: {report}"
+        );
+        if name == "add" {
+            let proof = fs::read_to_string(dir.join("Equiv.lean")).unwrap();
+            assert!(proof.contains("output_carry_out") && proof.contains("output_sum"));
+        }
+        let source = fs::read_to_string(&gate).unwrap();
+        assert_eq!(source.matches(&old).count(), 1);
+        let mutant = tmp.path().join("mutant.arch");
+        fs::write(&mutant, source.replace(&old, &new)).unwrap();
+        let out = pipelines(&gold, &mutant).arg("--comb").output().unwrap();
+        let report = log(&out);
+        assert!(
+            !out.status.success()
+                && report.contains("The prover found a counterexample")
+                && !report.contains("PROVED"),
+            "{name}: {report}"
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires Yosys and the pinned Lean toolchain"]
+fn combinational_hierarchy_signed_comparison_and_width_checks() {
+    let tmp = tempfile::tempdir().unwrap();
+    let gold = tmp.path().join("hier.arch");
+    let gate = tmp.path().join("flat.arch");
+    fs::write(
+        &gold,
+        r#"module Less
+  port a: in SInt<8>;
+  port b: in SInt<8>;
+  port lt: out Bool;
+  let lt = a < b;
+end module Less
+module Compare
+  port a: in SInt<8>;
+  port b: in SInt<8>;
+  port lt: out Bool;
+  inst u: Less
+    a <- a;
+    b <- b;
+    lt -> lt;
+  end inst u
+end module Compare
+"#,
+    )
+    .unwrap();
+    let flat = r#"module Compare
+  port b: in SInt<8>;
+  port a: in SInt<8>;
+  port lt: out Bool;
+  let lt = b > a;
+end module Compare
+"#;
+    let run = || {
+        pipelines(gold.to_str().unwrap(), &gate)
+            .args(["--comb", "--top", "Compare"])
+            .output()
+            .unwrap()
+    };
+    fs::write(&gate, flat).unwrap();
+    let out = run();
+    assert!(
+        out.status.success() && log(&out).contains("PROVED combinational"),
+        "{}",
+        log(&out)
+    );
+    for (source, why) in [
+        (flat.replace("SInt", "UInt"), "signedness"),
+        (flat.replace("<8>", "<7>"), "port width mismatch"),
+    ] {
+        fs::write(&gate, source).unwrap();
+        let out = run();
+        assert!(
+            !out.status.success() && log(&out).contains(why),
+            "{}",
+            log(&out)
+        );
+    }
+}

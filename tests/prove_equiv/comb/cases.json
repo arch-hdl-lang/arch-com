@@ -1,0 +1,7 @@
+[
+  ["count", "tests/verilog_eval/Prob009_popcount3.arch", "in[0] ^ in[1]", "in[0] | in[1]"],
+  ["gray", "tests/cvdp/binary_to_gray.arch", "binary_in[i] ^", "binary_in[i] |"],
+  ["priority", "tests/cvdp/priority_encoder_8x3.arch", "out = 7;", "out = 6;"],
+  ["barrel", "tests/cvdp/barrel_shifter_8bit.arch", "b >> 4", "b >> 3"],
+  ["add", "tests/cvdp/brent_kung_adder.arch", "carry_out = total[32]", "carry_out = total[31]"]
+]

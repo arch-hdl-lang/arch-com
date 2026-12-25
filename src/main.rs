@@ -393,7 +393,7 @@ enum Command {
     },
     /// Prove FIFO, pipeline or arbiter correctness from generated RTL using Lean.
     Prove(prove::Args),
-    /// Prove transaction, fixed-rate FP32 or BufMgr equivalence in Lean.
+    /// Prove combinational, transaction, fixed-rate FP32 or BufMgr equivalence in Lean.
     ProveEquiv(prove::equiv::Args),
     /// Formal verification: emit SMT-LIB2 and invoke a bit-vector SMT solver.
     ///
