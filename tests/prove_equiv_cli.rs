@@ -1260,3 +1260,160 @@ end module Compare
         );
     }
 }
+
+const BCD_GOLD: &str = "tests/cvdp/bcd_adder.arch";
+const BCD_GATE: &str = "tests/prove_equiv/comb/bcd.arch";
+
+#[test]
+fn combinational_partition_arguments() {
+    for args in [
+        vec!["--cut", "raw_sum=subtotal"],
+        vec!["--partition", "--partition-bits", "0"],
+        vec!["--partition", "--transactions"],
+        vec!["--partition", "--cut", "a=subtotal"],
+        vec!["--partition", "--cut", "raw_sum=*"],
+        vec![
+            "--partition",
+            "--cut",
+            "raw_sum=subtotal",
+            "--cut",
+            "raw_sum=adjust",
+        ],
+    ] {
+        let out = pipelines(BCD_GOLD, BCD_GATE.as_ref())
+            .args(&args)
+            .output()
+            .unwrap();
+        assert!(
+            !out.status.success() && log(&out).contains("--"),
+            "{args:?}: {}",
+            log(&out)
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires Yosys and the pinned Lean toolchain"]
+fn combinational_partition_composition_and_certificate_replay() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("proof");
+    let run = |gate: &Path| {
+        let mut cmd = pipelines(BCD_GOLD, gate);
+        cmd.args([
+            "--partition",
+            "--partition-bits",
+            "2",
+            "--cut",
+            "raw_sum=subtotal",
+        ]);
+        cmd
+    };
+    let out = run(BCD_GATE.as_ref())
+        .arg("--out-dir")
+        .arg(&dir)
+        .output()
+        .unwrap();
+    let report = log(&out);
+    assert!(
+        out.status.success()
+            && report.contains("4 partitions (1 matched cuts, 4 LRAT certificates)")
+            && !report.contains("sorryAx"),
+        "{report}"
+    );
+    let file = dir.join("Equiv.lean");
+    let proof = fs::read_to_string(&file).unwrap();
+    assert!(!proof.contains("produce_lrat") && !proof.contains("bv_decide"));
+    assert_eq!(proof.matches("bv_check ").count(), 4);
+    assert!(!proof
+        .split_once("theorem combinational ")
+        .unwrap()
+        .1
+        .contains("link0"));
+    let replay = || {
+        Command::new("lake")
+            .current_dir("proofs/lean_yosys")
+            .args(["env", "lean", "-s131072", "-Dsat.solver=/usr/bin/false"])
+            .arg(&file)
+            .output()
+            .unwrap()
+    };
+    let out = replay();
+    assert!(
+        out.status.success() && log(&out).contains("Equiv.combinational"),
+        "{}",
+        log(&out)
+    );
+    // Every local certificate still verifies, but one slice is used twice.
+    fs::write(&file, proof.replace("(cover (part_3 ", "(cover (part_2 ")).unwrap();
+    let out = replay();
+    assert!(
+        !out.status.success() && !log(&out).contains("LRAT certificate"),
+        "{}",
+        log(&out)
+    );
+    fs::write(&file, proof).unwrap();
+    fs::copy(dir.join("part_1.lrat"), dir.join("part_0.lrat")).unwrap();
+    let out = replay();
+    assert!(
+        !out.status.success() && log(&out).contains("LRAT certificate could not be verified"),
+        "{}",
+        log(&out)
+    );
+    fs::remove_file(dir.join("part_0.lrat")).unwrap();
+    assert!(!replay().status.success());
+    let src = fs::read_to_string(BCD_GATE).unwrap();
+    let mutant = tmp.path().join("mutant.arch");
+    for (old, new) in [("5'd1", "5'd0"), ("5'd6", "5'd5")] {
+        fs::write(&mutant, src.replace(old, new)).unwrap();
+        let out = run(&mutant).output().unwrap();
+        assert!(
+            !out.status.success()
+                && log(&out).contains("The prover found a counterexample")
+                && !log(&out).contains("PROVED"),
+            "{}",
+            log(&out)
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires Yosys and the pinned Lean toolchain"]
+fn combinational_partition_chained_cuts_and_partial_slice() {
+    let path = "tests/prove_equiv/comb/barrel.arch";
+    let out = pipelines(path, path.as_ref())
+        .args([
+            "--partition",
+            "--partition-bits",
+            "3",
+            "--cut",
+            "a",
+            "--cut",
+            "b",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success() && log(&out).contains("5 partitions (2 matched cuts"),
+        "{}",
+        log(&out)
+    );
+    // Both RTL files are identical. A bad internal match must still fail.
+    let out = pipelines(path, path.as_ref())
+        .args(["--partition", "--cut", "a=b"])
+        .output()
+        .unwrap();
+    assert!(
+        !out.status.success() && log(&out).contains("The prover found a counterexample"),
+        "{}",
+        log(&out)
+    );
+    let out = pipelines(BCD_GOLD, BCD_GATE.as_ref())
+        .args(["--partition", "--cut", "raw_sum=adjust"])
+        .output()
+        .unwrap();
+    assert!(
+        !out.status.success() && log(&out).contains("cut width mismatch"),
+        "{}",
+        log(&out)
+    );
+}

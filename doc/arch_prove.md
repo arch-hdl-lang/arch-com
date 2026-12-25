@@ -77,6 +77,58 @@ the top. The proof covers the resulting concrete widths.
   inconclusive. A successful proof establishes equality of the two imported
   models, so a shared implementation bug can still pass.
 
+### Partitioned combinational proofs and solver-free replay
+
+Use `--partition` to split every output into contiguous slices of up to
+four bits. Set `--partition-bits N` to choose another positive width.
+For example, compare two BCD adders by proving their uncorrected sums
+equal, then checking the carry and two slices of the corrected sum.
+
+```sh
+target/debug/arch prove-equiv --partition --partition-bits 2 \
+  --gold tests/cvdp/bcd_adder.arch --gate tests/prove_equiv/comb/bcd.arch \
+  --cut raw_sum=subtotal --out-dir bcd-proof
+(cd proofs/lean_yosys && lake env lean -s131072 -Dsat.solver=/usr/bin/false \
+  ../../bcd-proof/Equiv.lean)
+```
+
+This borrows [EQY's matched-point approach](https://yosyshq.readthedocs.io/projects/eqy/en/latest/config.html).
+Output slicing is automatic. Internal matching is explicit and optional.
+Repeat `--cut NAME` or `--cut GOLD=GATE` for distinct, equal-width
+internal wires in dependency order. Use simple names visible at the
+flattened top. No EQY installation or EQY configuration file is needed.
+This mode applies only to the combinational designs described above.
+
+1. Yosys preserves the requested internal wires in the exported models.
+   For each boundary Lean checks a local equality using only equal inputs
+   and earlier boundaries. The generated `cut_i` theorem applies the
+   earlier proofs and needs only input equality.
+2. Downstream obligations generalize occurrences of the two unfolded
+   boundary expressions to arbitrary equal values. Lean checks the
+   implication back to the actual expressions. A boundary that does not
+   occur syntactically may give little reduction. An incorrect match or
+   loss of a correlation can make a local goal fail even for equivalent
+   outputs. Check such counterexamples again without cuts.
+3. The Lean lemma `cover` uses each slice's actual offset and length to
+   prove equality of every bit, including a shorter final slice. The
+   generated `Equiv.combinational` theorem conjoins every output equality.
+   No internal equality is a premise of this theorem.
+
+`Generate.lean` runs Lean's proof-producing bit-vector tactic and saves
+binary LRAT certificates for goals that need SAT. The CLI runs a second
+Lean process on `Equiv.lean` before reporting success. This file uses
+`bv_check` for certificate replay. Goals closed by simplification or
+normalization need no certificate. Keep both SMT files and the
+`part_*.lrat` files beside `Equiv.lean`. The example disables the solver
+during replay. Changing a model or certificate can invalidate replay.
+
+The proof covers the imported two-state RTL models. ARCH emission, Yosys
+lowering, model import and interface selection remain trusted. Lean's
+native evaluation of the certificate checker is also trusted, as shown
+by `#print axioms`. The external SAT solver's answer alone cannot establish
+equivalence. The regression suite corrupts certificates and duplicates
+a slice in the composition while leaving all local proofs intact.
+
 ### Regressions and benchmark
 
 ```sh
@@ -122,6 +174,41 @@ for the Lean path and 15 to 27 MiB for Yosys SAT. These small designs
 favor native SAT for quick checks. The Lean path also produces a theorem
 that other Lean proofs can use. Startup, file caching and machine load
 matter here, so the ratios do not predict large-design performance.
+
+### Partition benchmark
+
+```sh
+cargo build --bin arch
+python3 scripts/bench_comb_equiv.py /tmp/comb-partitions --partition-bits 2 --repeat 3
+```
+
+This adds the BCD pair with `--cut raw_sum=subtotal` and a mutation
+that changes the correction from 6 to 5. The other five pairs use
+automatic output slicing alone. Yosys SAT checks the entire miter
+without assuming any cut. Each successful Lean trial exports the SMT
+models, generates and checks the proofs, then replays them with the
+SAT solver disabled. A failing trial stops at generation. The script
+checks for an actual counterexample from both tools, records per-run
+measurements in `results.json`, and prints CSV.
+
+Median wall time in milliseconds over three runs on arm64 macOS,
+Lean 4.34.1 and Yosys 0.67+post (b8e7da6f). The Lean total includes
+export, generation and replay. Each column has its own median.
+
+| Design | LRAT files | Generate | Replay | Lean total | SAT | Lean mutant incl. export | SAT mutant |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Population count | 1 | 1008 | 982 | 2031 | 14 | 1055 | 14 |
+| Gray encoder | 3 | 1193 | 1034 | 2253 | 15 | 1158 | 12 |
+| Priority encoder | 2 | 1069 | 892 | 1925 | 13 | 969 | 13 |
+| Barrel shifter | 4 | 1361 | 1086 | 2460 | 16 | 1219 | 15 |
+| Brent–Kung adder | 17 | 5957 | 4472 | 10933 | 85 | 6265 | 83 |
+| BCD adder | 4 | 1323 | 1024 | 2371 | 16 | 1276 | 15 |
+
+Both tools accepted all six pairs and rejected all six mutants. Loading
+YosysLean alone took 810 ms in this run. Small slices can repeat work
+on shared logic such as the carry chain. Yosys SAT was faster across
+the suite. Use partitioning for local proof obligations and replayable
+evidence. The earlier unpartitioned table came from a separate run.
 
 ## When a proof fails: searching for the counterexample state
 
