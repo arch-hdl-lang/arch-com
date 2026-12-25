@@ -897,6 +897,9 @@ fn transaction_controller_duplicate_intent() {
             && report.contains("Duplicate.policy_correct")
             && report.contains("Duplicate.gold_correct")
             && report.contains("Duplicate.gate_correct")
+            && report.contains("Duplicate.survivors_correct")
+            && report.contains("Duplicate.gold_output")
+            && report.contains("Duplicate.gate_output")
             && !report.contains("sorryAx"),
         "{report}"
     );
@@ -914,6 +917,115 @@ fn transaction_controller_duplicate_intent() {
     let both = tmp.path().join("both_wrong");
     check_policy(run(&both));
     rejects_policy(intent(&both));
+
+    // The output specification must be checked against the actual streams.
+    // An unrelated list function is rejected even though the tops are correct.
+    let spec = include_str!("prove_equiv/DuplicateCorrect.lean");
+    let from = "if prev = some w then keepFirst (some w) ws else";
+    assert_eq!(spec.matches(from).count(), 1);
+    let out = check_intent(&dir, &spec.replace(from, "if prev = some 0 then ws else"));
+    assert!(
+        !out.status.success() && log(&out).contains("error"),
+        "{}",
+        log(&out)
+    );
+}
+
+// Plain `opt` resolves undefined power-up values: it folds or merges
+// registers that have no reset. Every proof script must pass `-keepdc`.
+// This runs without Yosys, so it also guards the scripts in CI.
+#[test]
+fn proof_scripts_keep_undefined_state() {
+    fn visit(path: &Path, bad: &mut Vec<String>) {
+        if path.is_dir() {
+            for entry in fs::read_dir(path).unwrap() {
+                visit(&entry.unwrap().path(), bad);
+            }
+        } else if path.extension().is_some_and(|e| e == "rs" || e == "ys") {
+            let text = fs::read_to_string(path).unwrap().replace("\\n", "\n");
+            for line in text.lines() {
+                let pass = line.trim().trim_matches(|c| c == '"' || c == ',');
+                if pass == "opt" || (pass.starts_with("opt ") && !pass.contains("-keepdc")) {
+                    bad.push(format!("{}: {line}", path.display()));
+                }
+            }
+        }
+    }
+    let mut bad = Vec::new();
+    for root in ["src/prove.rs", "src/prove", "proofs/lean_yosys"] {
+        visit(Path::new(root), &mut bad);
+    }
+    assert!(bad.is_empty(), "use `opt -keepdc`: {bad:#?}");
+}
+
+// A register without reset powers up with an unknown value. The exported
+// model must keep it as free state. Synthesis-style optimization may instead
+// pick whichever constant removes the register, and can pick differently in
+// each design.
+#[test]
+#[ignore = "requires Yosys and the pinned Lean toolchain"]
+fn transaction_controller_unreset_state_stays_free() {
+    let tmp = tempfile::tempdir().unwrap();
+    let gold = tmp.path().join("gold.arch");
+    let gate = tmp.path().join("gate.arch");
+    let reset = "reg seen: Bool reset rst => false;";
+    let golden = duplicate_parent(STALLED, GOLD_TOP);
+    let gated = duplicate_parent(CONTROL, GATE_TOP);
+    assert_eq!(golden.matches(reset).count(), 1);
+    assert_eq!(gated.matches(reset).count(), 1);
+    let run = |dir: &Path, policy: bool| {
+        let mut cmd = pipelines(gold.to_str().unwrap(), &gate);
+        if policy {
+            cmd.args(["--policy", "tests/prove_equiv/DuplicatePolicy.arch"]);
+        }
+        cmd.arg("--out-dir").arg(dir).output().unwrap()
+    };
+    // Extraction supports only registers with a reset, so it stops early.
+    let unsupported = |out: Output| {
+        let report = log(&out);
+        assert!(
+            !out.status.success() && !report.contains("PROVED"),
+            "{report}"
+        );
+    };
+    // The flag must remain a state bit in the exported transition system.
+    let free = |dir: &Path, top: &str, net: &str| {
+        let model = fs::read_to_string(dir.join(top)).unwrap();
+        let line = model
+            .lines()
+            .find(|l| l.starts_with("(define-fun") && l.contains(&format!("_n {net}|")))
+            .unwrap_or_else(|| panic!("{net} missing from {top}"));
+        assert!(
+            !line.ends_with("Bool true)") && !line.ends_with("Bool false)"),
+            "{net} was folded to a constant: {line}"
+        );
+    };
+
+    // For either common power-up value these parents disagree on a first
+    // word of zero: gold cancels it exactly when the gate keeps it.
+    fs::write(&gold, golden.replace(reset, "reg seen: Bool reset none;")).unwrap();
+    let inverted = gated
+        .replace(
+            reset,
+            "reg seen_n: Bool reset none;\n  let policy_seen: Bool = not seen_n;",
+        )
+        .replace("seen <= true;", "seen_n <= false;")
+        .replace("seen and (previous", "(not seen_n) and (previous");
+    assert!(inverted.contains("seen_n <= false;") && inverted.contains("(not seen_n) and"));
+    fs::write(&gate, &inverted).unwrap();
+    let dir = tmp.path().join("inverted");
+    rejects_policy(run(&dir, true));
+    free(&dir, "gold_top.smt2", "seen");
+    free(&dir, "gate_top.smt2", "seen_n");
+    unsupported(run(&tmp.path().join("inverted_extract"), false));
+
+    // The same unreset flag in both parents still depends on power-up state.
+    fs::write(&gate, gated.replace(reset, "reg seen: Bool reset none;")).unwrap();
+    let dir = tmp.path().join("shared");
+    rejects_policy(run(&dir, true));
+    free(&dir, "gold_top.smt2", "seen");
+    free(&dir, "gate_top.smt2", "seen");
+    unsupported(run(&tmp.path().join("shared_extract"), false));
 }
 
 #[test]
@@ -1009,4 +1121,142 @@ fn transaction_controller_extract_from_wait_top() {
         .filter_map(|s| s.strip_prefix("; yosys-smt2-register "))
         .collect();
     assert_eq!(regs, ["phase 2"]);
+}
+
+#[test]
+fn combinational_rejects_missing_ports_state_and_ambiguous_roots() {
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("gate.arch");
+    let gold = "tests/prove_equiv/comb/gray.arch";
+    let src = fs::read_to_string(gold).unwrap();
+    for (mutant, why) in [
+        (
+            src.replace("gray_out", "different"),
+            "combinational port names",
+        ),
+        (
+            format!("{src}\n{}", src.replace("GrayBits", "Other")),
+            "one combinational root",
+        ),
+        (
+            src.replace("  comb", "  port clk: in Clock<SysDomain>;\n  comb"),
+            "cannot have clocks",
+        ),
+    ] {
+        fs::write(&file, mutant).unwrap();
+        let out = pipelines(gold, &file).output().unwrap();
+        assert!(
+            !out.status.success() && log(&out).contains(why),
+            "{}",
+            log(&out)
+        );
+    }
+    let out = pipelines(FP3, FP3.as_ref()).arg("--comb").output().unwrap();
+    assert!(
+        !out.status.success() && log(&out).contains("expected combinational ARCH modules"),
+        "{}",
+        log(&out)
+    );
+}
+
+#[test]
+#[ignore = "requires Yosys and the pinned Lean toolchain"]
+fn combinational_existing_designs_and_mutations() {
+    let cases: Vec<[String; 4]> =
+        serde_json::from_str(include_str!("prove_equiv/comb/cases.json")).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    for [name, gold, old, new] in cases {
+        let gate = Path::new("tests/prove_equiv/comb").join(format!("{name}.arch"));
+        let dir = tmp.path().join(&name);
+        let out = pipelines(&gold, &gate)
+            .arg("--out-dir")
+            .arg(&dir)
+            .output()
+            .unwrap();
+        let report = log(&out);
+        assert!(
+            out.status.success()
+                && report.contains("PROVED combinational equivalence")
+                && report.contains("Equiv.combinational")
+                && !report.contains("sorryAx"),
+            "{name}: {report}"
+        );
+        if name == "add" {
+            let proof = fs::read_to_string(dir.join("Equiv.lean")).unwrap();
+            assert!(proof.contains("output_carry_out") && proof.contains("output_sum"));
+        }
+        let source = fs::read_to_string(&gate).unwrap();
+        assert_eq!(source.matches(&old).count(), 1);
+        let mutant = tmp.path().join("mutant.arch");
+        fs::write(&mutant, source.replace(&old, &new)).unwrap();
+        let out = pipelines(&gold, &mutant).arg("--comb").output().unwrap();
+        let report = log(&out);
+        assert!(
+            !out.status.success()
+                && report.contains("The prover found a counterexample")
+                && !report.contains("PROVED"),
+            "{name}: {report}"
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires Yosys and the pinned Lean toolchain"]
+fn combinational_hierarchy_signed_comparison_and_width_checks() {
+    let tmp = tempfile::tempdir().unwrap();
+    let gold = tmp.path().join("hier.arch");
+    let gate = tmp.path().join("flat.arch");
+    fs::write(
+        &gold,
+        r#"module Less
+  port a: in SInt<8>;
+  port b: in SInt<8>;
+  port lt: out Bool;
+  let lt = a < b;
+end module Less
+module Compare
+  port a: in SInt<8>;
+  port b: in SInt<8>;
+  port lt: out Bool;
+  inst u: Less
+    a <- a;
+    b <- b;
+    lt -> lt;
+  end inst u
+end module Compare
+"#,
+    )
+    .unwrap();
+    let flat = r#"module Compare
+  port b: in SInt<8>;
+  port a: in SInt<8>;
+  port lt: out Bool;
+  let lt = b > a;
+end module Compare
+"#;
+    let run = || {
+        pipelines(gold.to_str().unwrap(), &gate)
+            .args(["--comb", "--top", "Compare"])
+            .output()
+            .unwrap()
+    };
+    fs::write(&gate, flat).unwrap();
+    let out = run();
+    assert!(
+        out.status.success() && log(&out).contains("PROVED combinational"),
+        "{}",
+        log(&out)
+    );
+    for (source, why) in [
+        (flat.replace("SInt", "UInt"), "signedness"),
+        (flat.replace("<8>", "<7>"), "port width mismatch"),
+    ] {
+        fs::write(&gate, source).unwrap();
+        let out = run();
+        assert!(
+            !out.status.success() && log(&out).contains(why),
+            "{}",
+            log(&out)
+        );
+    }
 }

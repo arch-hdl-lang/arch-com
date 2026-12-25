@@ -369,7 +369,7 @@ pub fn run(args: Args) -> Result<()> {
     let lower = if dual {
         "clk2fflogic\nopt_clean"
     } else {
-        "async2sync\nopt\ndffunmap"
+        "async2sync\nopt -keepdc\ndffunmap"
     };
     // Keep proof signals observable even if faulty RTL bypasses a stage.
     let keep = if dual {
@@ -409,7 +409,7 @@ pub fn run(args: Args) -> Result<()> {
 prep -flatten -top {}
 check -assert
 memory_map
-opt
+opt -keepdc
 dffunmap
 write_smt2 -wires ram.smt2
 ",
@@ -542,7 +542,7 @@ setattr -set keep 1 w:*
 prep -flatten -top BufMgr
 check -assert
 async2sync
-opt
+opt -keepdc
 dffunmap",
     )
 }

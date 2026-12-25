@@ -870,7 +870,7 @@ endmodule
         fs::write(dir.join("c.sv"), COUNTER).unwrap();
         fs::write(
             dir.join("c.ys"),
-            "read_verilog -sv c.sv\nprep -top C\nasync2sync\nopt\ndffunmap\nwrite_smt2 -wires c.smt2\n",
+            "read_verilog -sv c.sv\nprep -top C\nasync2sync\nopt -keepdc\ndffunmap\nwrite_smt2 -wires c.smt2\n",
         )
         .unwrap();
         assert!(Command::new("yosys")

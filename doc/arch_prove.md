@@ -14,6 +14,108 @@ By default the proof covers the selected construct in isolation. Use
 The trusted path includes ARCH code generation, Yosys, the SMT import and
 Lean's native bit-vector proof evaluation. Replay prints theorem dependencies.
 
+**Registers without a reset.** A `reset none` register powers up with an
+unknown value, and the exported model keeps it as unconstrained state. Every
+Yosys script runs `opt -keepdc`. Plain `opt` treats an undefined power-up
+value as a don't-care, so it can replace such a register with whichever
+constant removes it, or merge two of them, and can choose differently in each
+design under comparison.
+
+The [controller proofs](#proving-the-upstream-controllers) quantify over the
+state before reset, so their results hold for every power-up value, and a
+parent whose cancellation depends on an unreset register is rejected with a
+counterexample. They also require all policy state to equal one initial value
+after reset. They therefore reject an unreset policy register even when no
+output can observe it, and policy extraction reports it as an unsupported
+transition.
+
+## Combinational equivalence
+
+Compare two clockless ARCH designs with the same external interface. The
+module names, port order, hierarchy and internal algorithms may differ.
+The following command compares an existing 32-bit parallel prefix adder
+with an independent arithmetic implementation, including carry-in and carry-out.
+
+```sh
+cargo build --bin arch
+target/debug/arch prove-equiv \
+  --gold tests/cvdp/brent_kung_adder.arch \
+  --gate tests/prove_equiv/comb/add.arch --out-dir comb-proof
+(cd proofs/lean_yosys && lake env lean -s131072 ../../comb-proof/Equiv.lean)
+```
+
+Mode selection is automatic for clockless modules. Use `--comb` to require
+this mode. Each file must contain a self-contained design. ARCH infers the
+unique root from module instances. Use `--top Name` if both files have the
+same top name and selection is ambiguous. Parameters use their defaults at
+the top. The proof covers the resulting concrete widths.
+
+- Match all top-level ports by name, direction, signedness and elaborated
+  bit width. Supported ports are Bool, Bit, UInt and SInt. At least one
+  output is required. Internal vectors and combinational submodules are
+  supported when Yosys can flatten and lower them.
+- The compiler rejects clocks, resets, registered outputs and sequential
+  bodies. Yosys checks the flattened design for state and driver problems.
+  The intended inputs are fully driven, deterministic two-state designs.
+  Four-state X/Z semantics, black boxes, buses and unpacked array interfaces
+  are outside this check. The Lean importer must support all emitted operations.
+- Each `Equiv.output_<port>` theorem compares one output for arbitrary gold
+  and gate model states with equal external input values. The aggregate
+  `Equiv.combinational` theorem joins every output. No reset, alignment,
+  fairness or internal signal matching assumptions are needed.
+- A failed proof exits nonzero. Look for `The prover found a counterexample`
+  and the associated output. The assignment uses YosysLean state fields
+  (possibly split into bits). Use the `declare-fun` comments in the saved
+  SMT files to interpret them. An import error or resource limit is
+  inconclusive. A successful proof establishes equality of the two imported
+  models, so a shared implementation bug can still pass.
+
+### Regressions and benchmark
+
+```sh
+cargo test --test prove_equiv_cli combinational -- --include-ignored
+python3 scripts/bench_comb_equiv.py /tmp/comb-results --repeat 5
+```
+
+Use a fresh output directory on macOS or Linux. The [benchmark](../scripts/bench_comb_equiv.py)
+first runs the CLI on every [fixture and mutation](../tests/prove_equiv/comb/cases.json).
+It then starts both measured paths from the same generated SystemVerilog
+with identical Yosys lowering. One path exports both SMT models and checks
+the generated file in a fresh Lean process. The other constructs a flattened
+Yosys equivalence miter and runs `sat -prove trigger 0`. The benchmark checks
+both verdicts against the expected outcome and rejects tool failures.
+Timing excludes ARCH compilation, Lake builds and the initial CLI run.
+Measurements include process startup. The import-only control measures Lean
+loading YosysLean without a circuit. It is never subtracted from timings.
+
+The script prints CSV medians and saves all samples in `results.json`,
+along with scripts, models and diagnostic logs in each case directory.
+The combined Lean time is the median of paired export plus Lean times.
+Peak RSS uses the larger of the two measured child processes for that path.
+It does not sum subprocesses or measure private memory alone.
+
+### Local benchmark results
+
+On an Apple M4 (macOS arm64, Lean 4.34.1, Yosys 0.67+post
+`b8e7da6f40ae`), both engines proved all five pairs and found counterexamples
+for all five single-edit mutants. Times below are medians of five runs in
+milliseconds, starting from identical SystemVerilog. Lean includes SMT export.
+
+| Existing design | Mutation | Lean | SAT | Lean mutant | SAT mutant |
+|---|---|---:|---:|---:|---:|
+| 3-bit population count | Replace XOR with OR | 673.02 | 9.0 | 663.79 | 8.91 |
+| 6-bit Gray encoder | Replace XOR with OR | 675.57 | 9.41 | 661.53 | 9.41 |
+| 8-input priority encoder | Return 6 for bit 7 | 701.28 | 10.87 | 676.42 | 10.77 |
+| 8-bit barrel shifter | Shift right by 3 instead of 4 | 699.38 | 11.92 | 673.4 | 11.01 |
+| 32-bit Brent–Kung adder | Take carry from bit 31 | 1329.07 | 68.5 | 1247.94 | 62.98 |
+
+A fresh Lean process importing only YosysLean took a median 522 ms.
+Median peak RSS across individual cases ranged from 1,333 to 1,379 MiB
+for the Lean path and 15 to 27 MiB for Yosys SAT. These small designs
+favor native SAT for quick checks. The Lean path also produces a theorem
+that other Lean proofs can use. Startup, file caching and machine load
+matter here, so the ratios do not predict large-design performance.
+
 ## When a proof fails: searching for the counterexample state
 
 A failed bit-vector obligation makes Lean print one assignment to the fields
@@ -225,6 +327,16 @@ extraction may order the policy registers differently between designs. When
 both parents treat the reset value of the stored word as an accepted zero,
 equivalence still passes and the check reports the counterexample `w = 0`
 for the first word.
+
+The same file then states the result on the external output stream.
+`Duplicate.dedup` removes each word that repeats its predecessor and is
+defined without reference to the policy. `Duplicate.survivors_correct` proves
+that the survivors used by the generic proof equal `dedup` of the accepted
+history. `Duplicate.gold_output` and `Duplicate.gate_output` conclude that
+every retirement history of either parent is a prefix of the deduplicated
+accepted history under any stall or wait schedule, without fairness, and
+equals it once nothing is pending. The parents instantiate an identity
+transport, so retired words are compared with accepted words directly.
 
 **Optional ARCH reference.** Pass `--policy tests/prove_equiv/PeriodicPolicy.arch`
 to use a separately authored [reference](../tests/prove_equiv/PeriodicPolicy.arch)

@@ -1,0 +1,28 @@
+import YosysLean
+set_option maxHeartbeats 30000000
+set_option maxRecDepth 65536
+
+namespace Gold
+#yosys_import "gold.smt2"
+end Gold
+namespace Gate
+#yosys_import "gate.smt2"
+end Gate
+
+namespace Equiv
+open Lean Elab Tactic
+
+-- Expand the imported combinational functions, including bit-sliced ports.
+-- Only equalities on external inputs are hypotheses. Each output has its
+-- own SAT obligation and can be used independently of the aggregate proof.
+elab "unfold_circuits" : tactic => do
+  let env ← getEnv
+  let defs := env.constants.map₂.toList.filterMap fun (n, info) =>
+    if [`Gold, `Gate].contains n.getPrefix && !n.getString!.startsWith "_" && info.isDefinition
+    then some (mkIdent n) else none
+  let ids := defs.toArray
+  evalTactic (← `(tactic| simp only [$[$ids:ident],*, YosysLean.equalBool, YosysLean.equalBits] at *))
+
+@THEOREMS@
+#print axioms combinational
+end Equiv

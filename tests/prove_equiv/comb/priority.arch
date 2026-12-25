@@ -1,0 +1,29 @@
+// Later assignments override lower priorities.
+module PriorityScan
+  port in: in UInt<8>;
+  port out: out UInt<3>;
+  comb
+    out = 0;
+    if in[1]
+      out = 1;
+    end if
+    if in[2]
+      out = 2;
+    end if
+    if in[3]
+      out = 3;
+    end if
+    if in[4]
+      out = 4;
+    end if
+    if in[5]
+      out = 5;
+    end if
+    if in[6]
+      out = 6;
+    end if
+    if in[7]
+      out = 7;
+    end if
+  end comb
+end module PriorityScan
