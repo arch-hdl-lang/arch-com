@@ -1692,6 +1692,7 @@ const BCD_GATE: &str = "tests/prove_equiv/comb/bcd.arch";
 fn combinational_partition_arguments() {
     for args in [
         vec!["--cut", "raw_sum=subtotal"],
+        vec!["--auto-cuts"],
         vec!["--partition", "--partition-bits", "0"],
         vec!["--partition", "--transactions"],
         vec!["--partition", "--cut", "a=subtotal"],
@@ -2215,4 +2216,276 @@ fn gating_nic400_gpv_and_mutations() {
             });
         }
     });
+}
+
+// Discovery proposes boundaries and never supplies a premise. These helpers
+// read its report, which holds no times and no paths.
+fn auto(gold: &str, gate: &Path, dir: &Path) -> (bool, String, String) {
+    let out = pipelines(gold, gate)
+        .args(["--partition", "--partition-bits", "2", "--auto-cuts"])
+        .arg("--out-dir")
+        .arg(dir)
+        .output()
+        .unwrap();
+    let report = fs::read_to_string(dir.join("auto_cuts.json")).unwrap_or_default();
+    (out.status.success(), log(&out), report)
+}
+
+#[test]
+#[ignore = "requires Yosys and the pinned Lean toolchain"]
+fn combinational_auto_cuts_discovery_and_fallback() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = |name: &str| tmp.path().join(name);
+    // The boundary the manual test names is found without a mapping.
+    let (ok, text, report) = auto(BCD_GOLD, BCD_GATE.as_ref(), &dir("bcd"));
+    assert!(
+        ok && text.contains("1 candidate boundaries raw_sum=subtotal")
+            && text.contains("accepted 1 of 1 candidates (1 used downstream) in 1 attempts")
+            && text.contains("4 partitions (1 matched cuts, 4 LRAT certificates)")
+            && text.contains("PROVED combinational equivalence")
+            && !text.contains("sorryAx"),
+        "{text}"
+    );
+    assert!(report.contains(r#""verdict": "proved""#), "{report}");
+    let (_, _, again) = auto(BCD_GOLD, BCD_GATE.as_ref(), &dir("bcd-again"));
+    assert_eq!(report, again, "discovery must be deterministic");
+    // The public theorem assumes equal inputs only, and replays without a solver.
+    let file = dir("bcd").join("Equiv.lean");
+    let proof = fs::read_to_string(&file).unwrap();
+    assert!(!proof.contains("produce_lrat") && !proof.contains("bv_decide"));
+    assert!(!proof
+        .split_once("theorem combinational ")
+        .unwrap()
+        .1
+        .contains("link"));
+    let out = Command::new("lake")
+        .current_dir("proofs/lean_yosys")
+        .args(["env", "lean", "-s131072", "-Dsat.solver=/usr/bin/false"])
+        .arg(&file)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success() && log(&out).contains("Equiv.combinational"),
+        "{}",
+        log(&out)
+    );
+    // An explicit cut is kept and is not proposed again.
+    let out = pipelines(BCD_GOLD, BCD_GATE.as_ref())
+        .args(["--partition", "--auto-cuts", "--cut", "raw_sum=subtotal"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success()
+            && log(&out).contains("0 candidate boundaries")
+            && log(&out).contains("(1 matched cuts"),
+        "{}",
+        log(&out)
+    );
+    // Give each gate wire the name of a different gold wire. Names are only
+    // a hint, so the same boundary is found under its misleading name.
+    let src = fs::read_to_string(BCD_GATE).unwrap();
+    let misnamed = tmp.path().join("misnamed.arch");
+    fs::write(
+        &misnamed,
+        src.replace("subtotal", "corrected")
+            .replace("adjusted", "raw_sum"),
+    )
+    .unwrap();
+    let (ok, text, report) = auto(BCD_GOLD, &misnamed, &dir("misnamed"));
+    assert!(
+        ok && text.contains("1 candidate boundaries raw_sum=corrected")
+            && text.contains("accepted 1 of 1"),
+        "{text}"
+    );
+    assert!(
+        report.contains("same name, different width or simulation signature"),
+        "{report}"
+    );
+    // A true boundary that loses a correlation downstream. With t replaced by
+    // a free value, (t & a) ^ c and u ^ c differ. The proof must fall back.
+    let pair = |name: &str, body: &str| {
+        let path = tmp.path().join(format!("{name}.arch"));
+        fs::write(
+            &path,
+            format!(
+                "module {name}\n  port a: in UInt<4>;\n  port b: in UInt<4>;\n  port c: in UInt<4>;\n  \
+                 port out: out UInt<4>;\n{body}end module {name}\n"
+            ),
+        )
+        .unwrap();
+        path
+    };
+    let gold = pair(
+        "Narrowed",
+        "  let t: UInt<4> = a & b;\n  let out = (t & a) ^ c;\n",
+    );
+    let gate = pair("Direct", "  let u: UInt<4> = b & a;\n  let out = u ^ c;\n");
+    let (ok, text, report) = auto(gold.to_str().unwrap(), &gate, &dir("correlated"));
+    assert!(
+        ok && text.contains("1 candidate boundaries t=u")
+            && text.contains("dropped t=u: a downstream obligation failed")
+            && text.contains("accepted 0 of 1 candidates (0 used downstream) in 2 attempts")
+            && text.contains("(0 matched cuts"),
+        "{text}"
+    );
+    assert!(
+        report.contains("an output obligation failed under abstraction"),
+        "{report}"
+    );
+    // A boundary that is false in one rare case, on a pair that is still
+    // equivalent. Simulation proposes it, Lean refutes it, and the rejected
+    // candidate must not be reported as a difference.
+    let plain = pair("Plain", "  let t: UInt<4> = a & b;\n  let out = t ^ c;\n");
+    let patched = pair(
+        "Patched",
+        "  let rare: Bool = (a == 9) and (b == 13) and (c == 6);\n  \
+         let u: UInt<4> = rare ? 4'd0 : (b & a);\n  \
+         let out = rare ? ((a & b) ^ c) : (u ^ c);\n",
+    );
+    let (ok, text, report) = auto(plain.to_str().unwrap(), &patched, &dir("patched"));
+    assert!(
+        ok && text.contains("1 candidate boundaries t=u")
+            && text.contains("dropped t=u: Lean refuted the equality")
+            && text.contains("accepted 0 of 1 candidates (0 used downstream) in 2 attempts")
+            && text.contains("PROVED combinational equivalence")
+            && !text.contains("The prover found a counterexample")
+            && !text.contains("NOT EQUIVALENT"),
+        "{text}"
+    );
+    assert!(
+        report.contains("a discovered boundary was not proved"),
+        "{report}"
+    );
+    // The same pair with a real difference in one rare case, which the
+    // fixed simulation vectors miss. The boundary is still proved, and
+    // the difference must be reported on concrete inputs.
+    let rare = pair(
+        "Direct",
+        "  let u: UInt<4> = b & a;\n  let out = ((a == 9) and (b == 13) and (c == 6)) ? 4'd0 : (u ^ c);\n",
+    );
+    let (ok, text, report) = auto(gold.to_str().unwrap(), &rare, &dir("rare"));
+    assert!(
+        !ok && text.contains("1 candidate boundaries t=u")
+            && text
+                .contains("NOT EQUIVALENT: outputs differ on inputs a=4'b1001 b=4'b1101 c=4'b0110")
+            && !text.contains("PROVED"),
+        "{text}"
+    );
+    assert!(report.contains(r#""verdict": "different""#), "{report}");
+    // No internal wire of this pair matches. Slices alone still prove it.
+    let (ok, text, _) = auto(
+        "tests/cvdp/binary_to_gray.arch",
+        "tests/prove_equiv/comb/gray.arch".as_ref(),
+        &dir("gray"),
+    );
+    assert!(
+        ok && text.contains("0 candidate boundaries") && text.contains("(0 matched cuts"),
+        "{text}"
+    );
+    // Both mutants of the manual test, one on each side of the boundary.
+    // Simulation sees the difference, proposes nothing, and Lean still decides.
+    let mutant = tmp.path().join("mutant.arch");
+    for (i, (old, new)) in [("5'd1", "5'd0"), ("5'd6", "5'd5")].iter().enumerate() {
+        fs::write(&mutant, src.replace(old, new)).unwrap();
+        let (ok, text, report) = auto(BCD_GOLD, &mutant, &dir(&format!("mutant{i}")));
+        assert!(
+            !ok && text.contains("The prover found a counterexample")
+                && text.contains("NOT EQUIVALENT: outputs differ on inputs")
+                && !text.contains("PROVED"),
+            "{text}"
+        );
+        assert!(report.contains(r#""simulation_mismatch": {"#), "{report}");
+    }
+}
+
+#[test]
+#[ignore = "requires Yosys and the pinned Lean toolchain"]
+fn combinational_auto_cuts_larger_design_and_mutations() {
+    const GOLD: &str = "tests/cvdp/barrel_shifter.arch";
+    const GATE: &str = "tests/prove_equiv/comb/barrel16.arch";
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = |name: &str| tmp.path().join(name);
+    // The gate swaps the names of its two shift results. Matching by name
+    // would pair wires that differ, so discovery has to ignore the names.
+    let (ok, text, report) = auto(GOLD, GATE.as_ref(), &dir("equal"));
+    assert!(
+        ok && text.contains("accepted 4 of 4 candidates (4 used downstream) in 1 attempts")
+            && text.contains("(4 matched cuts")
+            && text.contains("PROVED combinational equivalence")
+            && !text.contains("sorryAx"),
+        "{text}"
+    );
+    let out = Command::new("lake")
+        .current_dir("proofs/lean_yosys")
+        .args(["env", "lean", "-s131072", "-Dsat.solver=/usr/bin/false"])
+        .arg(dir("equal").join("Equiv.lean"))
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success()
+            && log(&out).contains("Equiv.combinational")
+            && !log(&out).contains("sorryAx"),
+        "{}",
+        log(&out)
+    );
+    for pair in [
+        "shifted_left=shifted_right",
+        "shifted_right=shifted_left",
+        "rotated_left=rol",
+        "rotated_right=ror",
+    ] {
+        assert!(text.contains(pair), "{pair}: {text}");
+    }
+    assert!(
+        report.contains("same name, different width or simulation signature"),
+        "{report}"
+    );
+    let src = fs::read_to_string(GATE).unwrap();
+    let mutant = tmp.path().join("mutant.arch");
+    // (edit, visible to simulation, note expected in the log)
+    for (i, (old, new, seen, note)) in [
+        // Upstream of a boundary: a wrong shift amount in the first stage.
+        ("(data_in << 1)", "(data_in << 2)", true, ""),
+        // Downstream of the boundaries: swapped rotate lanes.
+        ("? rol : ror", "? ror : rol", true, ""),
+        // Upstream, in one input value out of 65536. Simulation misses it,
+        // so both rotate boundaries are proposed and Lean must refute them.
+        (
+            "{data_in, data_in}",
+            "{data_in, (data_in == 16'hBEEF) ? 16'd0 : data_in}",
+            false,
+            "dropped rotated_left=rol: Lean refuted the equality",
+        ),
+        // Downstream, equally rare. Every boundary is proved and the outputs
+        // still differ, so proved boundaries must not hide the mutant.
+        (
+            "(rotate_left_right == 1) ? turned",
+            "((rotate_left_right == 1) and (data_in != 16'hBEEF)) ? turned",
+            false,
+            "a downstream obligation failed with this boundary abstracted",
+        ),
+    ]
+    .iter()
+    .enumerate()
+    {
+        assert_eq!(src.matches(old).count(), 1, "{old}");
+        fs::write(&mutant, src.replace(old, new)).unwrap();
+        let (ok, text, report) = auto(GOLD, &mutant, &dir(&format!("mutant{i}")));
+        assert!(
+            !ok && text.contains("The prover found a counterexample")
+                && text.contains("NOT EQUIVALENT: outputs differ on inputs")
+                && text.contains(note)
+                && !text.contains("PROVED"),
+            "{old}: {text}"
+        );
+        assert_eq!(
+            report.contains(r#""simulation_mismatch": {"#),
+            *seen,
+            "{old}: {report}"
+        );
+        assert!(report.contains(r#""verdict": "different""#), "{report}");
+        if !seen {
+            assert!(text.contains("data_in=16'b1011111011101111"), "{text}");
+        }
+    }
 }

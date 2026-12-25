@@ -196,6 +196,84 @@ fn failures(log: &str) -> Vec<Failure> {
     found
 }
 
+/// Bits of a counterexample value, least significant first.
+fn bits(value: &Value) -> Option<Vec<bool>> {
+    let (literal, width) = match value {
+        Value::Bool(on) => return Some(vec![*on]),
+        Value::Bits { literal, width } => (literal, *width as usize),
+    };
+    let mut out = Vec::with_capacity(width);
+    if let Some(hex) = literal.strip_prefix("#x") {
+        for c in hex.chars().rev() {
+            let d = c.to_digit(16)?;
+            out.extend((0..4).map(|i| d >> i & 1 == 1));
+        }
+    } else {
+        let number = literal.strip_prefix("(_ bv")?.split(' ').next()?;
+        let mut digits: Vec<u8> = number.bytes().map(|b| b - b'0').collect();
+        while digits.iter().any(|d| *d != 0) {
+            let mut carry = 0;
+            for d in &mut digits {
+                let v = carry * 10 + *d;
+                *d = v / 2;
+                carry = v % 2;
+            }
+            out.push(carry == 1);
+        }
+    }
+    out.resize(width, false);
+    Some(out)
+}
+
+/// A net name, a bit position and the value Lean assigned to it.
+pub type NetBit = (String, u32, bool);
+
+/// Named net bits assigned by each `bv_decide` counterexample over two
+/// imported models. The earlier state is the first one the theorem destructs.
+/// Lean marks its field only when the later state has a field of the same
+/// index, so an unmarked field belongs to the later state exactly then.
+/// A counterexample that names anything else is reported, never guessed at.
+pub fn counterexample_nets(
+    log: &str,
+    earlier: &str,
+    later: &str,
+) -> Vec<Result<Vec<NetBit>, String>> {
+    let models = [nets(later), nets(earlier)];
+    failures(log)
+        .into_iter()
+        .map(|failure| {
+            let mut out = Vec::new();
+            for a in failure.cube? {
+                let [second, first] = &models;
+                let (second, first) = (
+                    second.as_ref().map_err(Clone::clone)?,
+                    first.as_ref().map_err(Clone::clone)?,
+                );
+                if a.back > 1 {
+                    return Err("the counterexample spans more than two states".to_owned());
+                }
+                let model = if a.back == 1 || !second.declared.contains(&a.field) {
+                    first
+                } else {
+                    second
+                };
+                let net = model.fields.get(&a.field).ok_or(format!(
+                    "state field v{} is internal to the Yosys model and has no public net",
+                    a.field
+                ))?;
+                let value = bits(&a.value)
+                    .filter(|b| b.len() == net.width as usize)
+                    .ok_or(format!("unexpected value for `{}`", net.name))?;
+                let low = net.slice.map_or(0, |s| s.1);
+                for (i, on) in value.into_iter().enumerate() {
+                    out.push((net.name.clone(), low + i as u32, on));
+                }
+            }
+            Ok(out)
+        })
+        .collect()
+}
+
 #[derive(Debug, PartialEq)]
 struct Reset {
     name: String,
@@ -353,6 +431,8 @@ struct Net {
 #[derive(Debug, Default)]
 struct Model {
     fields: HashMap<u32, Net>,
+    /// Every state field index, named or not.
+    declared: Vec<u32>,
     /// Every name of each field. A flattened design aliases one input under several.
     aliases: Vec<(String, u32)>,
     top: String,
@@ -414,6 +494,7 @@ fn nets(smt: &str) -> Result<Model, String> {
         }
     }
     let mut model = Model {
+        declared: declared.iter().map(|d| d.0).collect(),
         top: top.to_owned(),
         ..Model::default()
     };
@@ -918,6 +999,51 @@ pub fn report(project: &Path, proof: &Path, log: &str, plan: &Plan) -> Vec<Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Two combinational models whose fields are numbered differently. Lean
+    // marks gold's field only where gate has one of the same index.
+    #[test]
+    fn counterexample_fields_map_to_each_model() {
+        let model = |top: &str, fields: &[(u32, &str, u32)]| {
+            let mut smt = format!("; yosys-smt2-module {top}\n");
+            for (i, name, width) in fields {
+                smt += &format!(
+                    "(declare-fun |{top}#{i}| (|{top}_s|) (_ BitVec {width})) ; \\{name}\n\
+                     (define-fun |{top}_n {name}| ((state |{top}_s|)) (_ BitVec {width}) (|{top}#{i}| state))\n"
+                );
+            }
+            smt
+        };
+        let gold = model("G", &[(0, "a", 4), (3, "wide", 70)]);
+        let gate = model("H", &[(0, "b", 4), (1, "a", 4)]);
+        let log = "\
+/tmp/p/Generate.lean:9:2: error: The prover found a counterexample, consider the following assignment:
+v0✝¹ = 9#4
+v0✝ = 3#4
+v3✝ = 590295810358705651713#70
+v1✝ = 0xc#4
+done
+/tmp/p/Generate.lean:20:2: error: The prover found a counterexample, consider the following assignment:
+x✝ = 1#4
+";
+        let found = counterexample_nets(log, &gold, &gate);
+        assert_eq!(found.len(), 2);
+        let value = |name: &str| -> Vec<u32> {
+            found[0]
+                .as_ref()
+                .unwrap()
+                .iter()
+                .filter(|n| n.0 == name && n.2)
+                .map(|n| n.1)
+                .collect()
+        };
+        // 9 for gold a and 12 for gate a, 3 for gate b, 2^69 + 1 for gold wide.
+        assert_eq!(found[0].as_ref().unwrap().len(), 4 + 4 + 70 + 4);
+        assert_eq!(value("a"), [0, 3, 2, 3]);
+        assert_eq!(value("b"), [0, 1]);
+        assert_eq!(value("wide"), [0, 69]);
+        assert!(found[1].is_err());
+    }
 
     const LOG: &str = "\
 /tmp/p/Equiv.lean:12:2: error: The prover found a counterexample, consider the following assignment:

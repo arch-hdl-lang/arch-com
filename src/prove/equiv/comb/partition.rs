@@ -6,6 +6,7 @@ use crate::prove::trace;
 const COMMON: &str = include_str!("../../../../proofs/lean_yosys/Prove/Partition.lean.in");
 const PRODUCE: &str = include_str!("../../../../proofs/lean_yosys/Prove/ProduceLRAT.lean.in");
 
+#[derive(Clone)]
 pub(super) struct Cut {
     pub gold: String,
     pub gate: String,
@@ -63,12 +64,14 @@ struct Builder {
     abstract_links: String,
     body: String,
     count: usize,
+    roles: Vec<Option<usize>>,
 }
 
 impl Builder {
     fn local(&mut self, label: &str, goal: &str) -> String {
         let i = self.count;
         self.count += 1;
+        self.roles.push(None);
         writeln!(
             self.body,
             r#"theorem part_{i} {}{} :
@@ -88,6 +91,7 @@ impl Builder {
     fn cut(&mut self, i: usize, cut: &Cut) {
         let goal = format!("Gold.n_{} x = Gate.n_{} y", cut.gold, cut.gate);
         let term = self.local(&format!("cut {}={}", cut.gold, cut.gate), &goal);
+        *self.roles.last_mut().unwrap() = Some(i);
         writeln!(
             self.body,
             "theorem cut_{i} {} :\n    {goal} :=\n  {term}\n",
@@ -125,14 +129,19 @@ impl Builder {
     }
 }
 
-pub(super) fn verify(
-    args: &Args,
-    dir: &Path,
+/// Local obligations and their composition, before a proof mode is chosen.
+pub(super) struct Script {
+    template: String,
+    /// For each local obligation, the cut it proves, if any.
+    pub roles: Vec<Option<usize>>,
+}
+
+pub(super) fn script(
     design: &Design,
     widths: &BTreeMap<String, u32>,
     cuts: &[Cut],
-    plan: &trace::Plan,
-) -> Result<()> {
+    chunk: u32,
+) -> Script {
     let (params, args_for, goals) = interface(design);
     let mut builder = Builder {
         params,
@@ -142,25 +151,32 @@ pub(super) fn verify(
         abstract_links: String::new(),
         body: String::new(),
         count: 0,
+        roles: Vec::new(),
     };
     for (i, cut) in cuts.iter().enumerate() {
         builder.cut(i, cut);
     }
     for (id, eq) in &goals {
-        builder.output(id, eq, widths[*id], args.partition_bits.unwrap_or(4));
+        builder.output(id, eq, widths[*id], chunk);
     }
+    Script {
+        template: assemble(
+            &builder.params,
+            &builder.args,
+            &goals,
+            format!("{COMMON}\n@PRODUCER@\n{}", builder.body),
+        ),
+        roles: builder.roles,
+    }
+}
+
+impl Script {
     // Generate and replay exactly the same statements and composition proof.
     // The replay file contains neither the solver tactic nor its implementation.
-    let template = assemble(
-        &builder.params,
-        &builder.args,
-        &goals,
-        format!("{COMMON}\n@PRODUCER@\n{}", builder.body),
-    );
-    let render = |generate: bool| {
+    pub(super) fn render(&self, dir: &Path, generate: bool) -> (String, usize) {
         let mut text = String::new();
         let mut count = 0;
-        let mut pieces = template.split("@CERT@");
+        let mut pieces = self.template.split("@CERT@");
         text.push_str(pieces.next().unwrap());
         for (i, tail) in pieces.enumerate() {
             let path = format!("part_{i}.lrat");
@@ -179,16 +195,27 @@ pub(super) fn verify(
             text.replace("@PRODUCER@", if generate { PRODUCE } else { "" }),
             count,
         )
-    };
+    }
+}
+
+pub(super) fn verify(
+    args: &Args,
+    dir: &Path,
+    design: &Design,
+    widths: &BTreeMap<String, u32>,
+    cuts: &[Cut],
+    plan: &trace::Plan,
+) -> Result<()> {
+    let script = script(design, widths, cuts, args.partition_bits.unwrap_or(4));
     let generator = dir.join("Generate.lean");
-    fs::write(&generator, render(true).0).into_diagnostic()?;
+    fs::write(&generator, script.render(dir, true).0).into_diagnostic()?;
     check_lean(&args.lean_project, &generator, false, false, plan).wrap_err(
         "partition proof failed (a cut obligation can be stronger than output equivalence)",
     )?;
-    let (replay, count) = render(false);
+    let (replay, count) = script.render(dir, false);
     let file = dir.join("Equiv.lean");
     fs::write(&file, replay).into_diagnostic()?;
     check_lean(&args.lean_project, &file, false, false, plan)?;
-    println!("Checked {} partitions ({} matched cuts, {count} LRAT certificates), composed by Equiv.combinational",builder.count,cuts.len());
+    println!("Checked {} partitions ({} matched cuts, {count} LRAT certificates), composed by Equiv.combinational",script.roles.len(),cuts.len());
     Ok(())
 }
