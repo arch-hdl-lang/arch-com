@@ -345,6 +345,9 @@ struct Model {
     fields: HashMap<u32, Net>,
     /// Every name of each field. A flattened design aliases one input under several.
     aliases: Vec<(String, u32)>,
+    top: String,
+    /// Width of every state field, and whether Yosys declares it as Bool.
+    sorts: HashMap<u32, (u32, bool)>,
 }
 
 fn nets(smt: &str) -> Result<Model, String> {
@@ -400,8 +403,24 @@ fn nets(smt: &str) -> Result<Model, String> {
             }
         }
     }
-    let mut model = Model::default();
+    let mut model = Model {
+        top: top.to_owned(),
+        ..Model::default()
+    };
+    let sort = format!("| (|{top}_s|) Bool)");
+    for line in smt.lines().filter(|l| l.starts_with(&field)) {
+        if let Some(index) = line[field.len()..]
+            .split('|')
+            .next()
+            .and_then(|i| i.parse::<u32>().ok())
+        {
+            model.sorts.insert(index, (0, line.contains(&sort)));
+        }
+    }
     for (index, width, origin) in declared {
+        if let Some(entry) = model.sorts.get_mut(&index) {
+            entry.0 = width;
+        }
         let whole = format!("(|{top}#{index}| state))");
         let bit = format!("(= ((_ extract 0 0) (|{top}#{index}| state)) #b1))");
         let mut direct: Vec<(&str, bool)> = wrappers
@@ -473,6 +492,35 @@ fn term(net: &Net, value: &Value, earlier: bool) -> Result<String, String> {
 }
 
 /// The conjunction that the final state, or final pair of states, must satisfy.
+/// One state field of the model at an absolute cycle, addressed by its index.
+/// This needs no net name, so it also reaches state that Yosys adds itself.
+fn field_at(model: &Model, field: u32, value: &Value, cycle: u32) -> Result<String, String> {
+    let (width, boolean) = *model
+        .sorts
+        .get(&field)
+        .filter(|(width, _)| *width > 0)
+        .ok_or(format!("the model declares no state field v{field}"))?;
+    let at = format!("(|{}#{field}| s{cycle})", model.top);
+    let bit = |on: bool| match (boolean, on) {
+        (true, true) => at.clone(),
+        (true, false) => format!("(not {at})"),
+        (false, on) => format!("(= {at} #b{})", u8::from(on)),
+    };
+    match value {
+        Value::Bool(on) if width == 1 => Ok(bit(*on)),
+        Value::Bits { literal, width: 1 } if width == 1 => {
+            Ok(bit(literal == "(_ bv1 1)" || literal == "#x1"))
+        }
+        Value::Bits {
+            literal,
+            width: have,
+        } if *have == width && !boolean => Ok(format!("(= {at} {literal})")),
+        _ => Err(format!(
+            "state field v{field} is {width} bits in the model, which differs from the counterexample"
+        )),
+    }
+}
+
 fn cube(model: &Model, assigns: &[Assign], ordered: bool) -> Result<String, String> {
     if assigns.iter().any(|a| a.back > 1) {
         return Err("the counterexample spans more than two states".to_owned());
@@ -941,6 +989,20 @@ end Both
                 "{on} {off}"
             );
         }
+        // A field Yosys added itself is still addressable by index at a given cycle.
+        let byte = Value::Bits {
+            literal: "#x0f".into(),
+            width: 8,
+        };
+        assert_eq!(
+            field_at(&model, 3, &byte, 2).unwrap(),
+            "(= (|M#3| s2) #x0f)"
+        );
+        assert_eq!(
+            field_at(&model, 2, &Value::Bool(false), 0).unwrap(),
+            "(= (|M#2| s0) #b0)"
+        );
+        assert!(field_at(&model, 3, &one, 2).is_err() && field_at(&model, 9, &one, 2).is_err());
         // A field without a public name is never guessed at.
         assert!(!model.fields.contains_key(&3));
         assert!(cube(

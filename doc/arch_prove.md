@@ -232,10 +232,11 @@ Each failed obligation gets one `TRACE` line:
 - **the obligation fails N cycles after reset**, with the smallest such N.
   The run is replayed through `yosys-smtbmc` with z3 to write a VCD
   waveform. Without `--out-dir` the waveform is copied to a kept temporary
-  directory, because the proof directory is removed. No waveform is written
-  when the run involves state that Yosys adds without a public net, or a
-  memory. Check a run against any interface assumption the proof makes
-  elsewhere.
+  directory, because the proof directory is removed. The replay pins each
+  state field Lean assigned by its index in the model, so it also covers
+  state that Yosys adds without a public net. No waveform is written when
+  the model holds a memory. Check a run against any interface assumption
+  the proof makes elsewhere.
 - **the obligation holds at every cycle from 1 to N**. The state Lean
   reported is not reached within that depth. This usually means the proof
   needs a stronger invariant. A failure may still lie deeper.
@@ -264,8 +265,8 @@ not measured with this check:
 | Stalled and CPU pipelines | fails on a run, with waveform |
 | `prove-equiv` controller tops | fails on a run, with waveform |
 | Round-robin arbiter | fails on a run, with waveform |
-| Single-clock FIFO | fails on a run, no waveform (internal state) |
-| Dual-clock FIFO, QoS arbiter | fails on a run, no waveform (internal sampling state) |
+| Single-clock FIFO | fails on a run, with waveform |
+| Dual-clock FIFO, QoS arbiter | fails on a run, with waveform |
 | BufMgr and BufMgrSm equivalence | no check: Lean marks the failure as potentially spurious |
 | Fixed-rate FP32 equivalence | no check: failure gives no bit-level assignment |
 
