@@ -118,7 +118,7 @@ pub(super) fn compile(file: &Path, dir: &Path, width: u32) -> Result<Spec> {
         "policy",
         &sv,
         &format!(
-            "setattr -set keep 1 w:*\nprep -flatten -top {}\ncheck -assert\nopt\ndffunmap",
+            "setattr -set keep 1 w:*\nprep -flatten -top {}\ncheck -assert\nopt -keepdc\ndffunmap",
             m.name.name
         ),
     )?;

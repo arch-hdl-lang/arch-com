@@ -14,6 +14,21 @@ By default the proof covers the selected construct in isolation. Use
 The trusted path includes ARCH code generation, Yosys, the SMT import and
 Lean's native bit-vector proof evaluation. Replay prints theorem dependencies.
 
+**Registers without a reset.** A `reset none` register powers up with an
+unknown value, and the exported model keeps it as unconstrained state. Every
+Yosys script runs `opt -keepdc`. Plain `opt` treats an undefined power-up
+value as a don't-care, so it can replace such a register with whichever
+constant removes it, or merge two of them, and can choose differently in each
+design under comparison.
+
+The [controller proofs](#proving-the-upstream-controllers) quantify over the
+state before reset, so their results hold for every power-up value, and a
+parent whose cancellation depends on an unreset register is rejected with a
+counterexample. They also require all policy state to equal one initial value
+after reset. They therefore reject an unreset policy register even when no
+output can observe it, and policy extraction reports it as an unsupported
+transition.
+
 ## Transaction equivalence across stalls, waits and flushes
 
 Use `--transactions` for registered UInt transport pipelines. Each side gets
