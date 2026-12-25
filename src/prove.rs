@@ -496,24 +496,33 @@ fn check_lean(
         build.push("YosysLean.Ghost");
     }
     execute(project, "lake", &build)?;
+    let (status, stdout, stderr) = lean_output(project, proof)?;
+    print!("{stdout}");
+    eprint!("{stderr}");
+    if !status.success() {
+        trace::report(project, proof, &stdout, plan);
+        bail!("lake failed ({status}), Lean proof incomplete");
+    }
+    Ok(())
+}
+
+// Run Lean on one file and return its verdict and report. The caller decides
+// what a failure means, so a tolerated failure prints nothing.
+fn lean_output(project: &Path, proof: &Path) -> Result<(std::process::ExitStatus, String, String)> {
     let file = proof
         .to_str()
         .ok_or_else(|| miette::miette!("expected UTF-8 proof path"))?;
-    // Lean's report is needed afterwards to look for a counterexample state.
     let out = Command::new("lake")
         .args(["env", "lean", "-s131072", file])
         .current_dir(project)
         .output()
         .into_diagnostic()
         .wrap_err_with(|| format!("cannot run lake in {}", project.display()))?;
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    print!("{stdout}");
-    eprint!("{}", String::from_utf8_lossy(&out.stderr));
-    if !out.status.success() {
-        trace::report(project, proof, &stdout, plan);
-        bail!("lake failed ({}), Lean proof incomplete", out.status);
-    }
-    Ok(())
+    Ok((
+        out.status,
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    ))
 }
 
 fn export_model(dir: &Path, stem: &str, sv: &str, commands: &str) -> Result<()> {

@@ -1,0 +1,16 @@
+[
+  {"name": "bcd", "gold": "tests/cvdp/bcd_adder.arch", "mutants": [
+    ["upstream", "5'd1", "5'd0"],
+    ["downstream", "5'd6", "5'd5"]]},
+  {"name": "barrel16", "gold": "tests/cvdp/barrel_shifter.arch", "mutants": [
+    ["shift-amount", "(data_in << 1)", "(data_in << 2)"],
+    ["swapped-lanes", "? rol : ror", "? ror : rol"],
+    ["rare-upstream", "{data_in, data_in}", "{data_in, (data_in == 16'hBEEF) ? 16'd0 : data_in}"],
+    ["rare-downstream", "(rotate_left_right == 1) ? turned", "((rotate_left_right == 1) and (data_in != 16'hBEEF)) ? turned"]]},
+  {"name": "add", "gold": "tests/cvdp/brent_kung_adder.arch", "mutants": [
+    ["carry", "carry_out = total[32]", "carry_out = total[31]"]]},
+  {"name": "mux256", "gold": "tests/verilog_eval/Prob021_mux256to1v.arch", "mutants": [
+    ["dropped-select", "{sel[3:0], 2'd0}", "{sel[3:1], 3'd0}"]]},
+  {"name": "popcount255", "gold": "tests/verilog_eval/Prob030_popcount255.arch", "mutants": [
+    ["dropped-input", "for i in 0..126", "for i in 0..125"]]}
+]

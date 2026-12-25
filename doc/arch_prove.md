@@ -94,7 +94,8 @@ target/debug/arch prove-equiv --partition --partition-bits 2 \
 ```
 
 This borrows [EQY's matched-point approach](https://yosyshq.readthedocs.io/projects/eqy/en/latest/config.html).
-Output slicing is automatic. Internal matching is explicit and optional.
+Output slicing is automatic. Internal matching is optional: name the pairs
+with `--cut`, or let `--auto-cuts` propose them (see below).
 Repeat `--cut NAME` or `--cut GOLD=GATE` for distinct, equal-width
 internal wires in dependency order. Use simple names visible at the
 flattened top. No EQY installation or EQY configuration file is needed.
@@ -129,6 +130,86 @@ native evaluation of the certificate checker is also trusted, as shown
 by `#print axioms`. The external SAT solver's answer alone cannot establish
 equivalence. The regression suite corrupts certificates and duplicates
 a slice in the composition while leaving all local proofs intact.
+
+### Automatic boundary discovery
+
+Add `--auto-cuts` to `--partition` to let the compiler propose internal
+boundaries. No mapping is needed. Explicit `--cut` pairs are kept, come
+first, and are never proposed again.
+
+```sh
+target/debug/arch prove-equiv --partition --partition-bits 2 --auto-cuts \
+  --gold tests/cvdp/bcd_adder.arch --gate tests/prove_equiv/comb/bcd.arch \
+  --out-dir bcd-auto
+```
+
+This finds and proves `raw_sum=subtotal`, the pair the manual example names.
+Discovery only chooses which equalities Lean is asked to prove. A name, a
+simulation result, a structural match or a solver verdict is never a premise.
+`Equiv.combinational` still assumes equal external inputs and nothing else.
+
+**How candidates are chosen.** Yosys flattens each design before any
+optimization and before names are hidden. The compiler reads that netlist and
+considers every named internal wire that is visible at the flattened top.
+
+1. It drops wires that are constants or input bits, aliases of an output or
+   of another wire, and wires that reach no output.
+2. It evaluates the remaining wires and all outputs with Yosys `eval` on 64
+   fixed input vectors: all zeros, all ones and 62 from a fixed generator.
+   Wires that are constant or undefined on these vectors are dropped.
+3. A gold wire and a gate wire can pair only if they have the same width and
+   the same value on every vector. A shared name breaks ties inside such a
+   class and has no other effect. A same-name pair with different values is
+   recorded as rejected.
+4. Pairs are ranked by equal input support, then by the size of the logic
+   cone they hide, then by fanout. At most 16 pairs are kept, and at most 64
+   wires per design are simulated.
+5. Pairs are ordered so that each one follows every pair in its cone in
+   either design. Overlapping or mutually dependent pairs cannot be ordered,
+   so the lower-ranked one is dropped.
+
+If the outputs differ on a simulated vector, no boundary is proposed and Lean
+checks the full cones.
+
+**How candidates are proved.** Each attempt exports both models again with
+exactly the current boundaries kept, generates the complete partitioned proof
+and runs Lean. At most four attempts are made, and the last never uses a
+discovered boundary.
+
+- A candidate whose equality Lean refutes or does not prove is dropped. This
+  is never reported as a design mismatch.
+- If every boundary is proved and an output obligation still fails, the
+  abstraction may have lost a correlation. The boundaries that occur in the
+  failed obligations are dropped and the proof is retried, ending with the
+  full cones.
+- Success is the final attempt only: a clean `Generate.lean`, then the replay
+  of `Equiv.lean`, both against the final exported models and containing only
+  the boundaries that remain.
+- If the final attempt fails with a counterexample, the compiler maps Lean's
+  assignment to input ports and evaluates both original designs on it. It
+  prints `NOT EQUIVALENT: outputs differ on inputs ...` only when the outputs
+  really differ. Otherwise it prints `INCONCLUSIVE`, which also covers solver
+  timeouts, resource limits and unsupported operations. Both exit nonzero.
+
+`The prover found a counterexample` is printed only for the final attempt.
+Rejected candidates appear as `Auto-cuts: dropped ...` lines, so that string
+still means the designs or an explicit cut failed.
+
+**Files in the output directory.** `auto_cuts.json` lists the candidates in
+proof order, every rejected wire or pair with its reason, each attempt, the
+accepted boundaries and whether each one occurred in a later obligation, and
+the verdict. It holds no times or paths, so two runs give identical bytes.
+`auto_cuts_timing.json` holds discovery, generation and replay times.
+`attempt_N.log` is Lean's report for attempt N. The `discover_*` files are the
+Yosys scripts and netlists used for discovery.
+
+**Limits.** Only wires with a simple name at the flattened top can be
+boundaries. Anonymous nets, such as the partial sums of an unrolled loop, are
+not candidates, so a design without named intermediate values gets no cuts.
+A wire that Yosys `eval` reports with undefined bits is never a candidate.
+Sixty-four vectors can miss a rare difference between two wires. Lean then
+rejects the pair, at the cost of one extra attempt. Each boundary is proved at
+its full width, without slicing.
 
 ### Regressions and benchmark
 
@@ -210,6 +291,91 @@ YosysLean alone took 810 ms in this run. Small slices can repeat work
 on shared logic such as the carry chain. Yosys SAT was faster across
 the suite. Use partitioning for local proof obligations and replayable
 evidence. The earlier unpartitioned table came from a separate run.
+
+### Automatic cut benchmark
+
+```sh
+cargo build --bin arch
+python3 scripts/bench_comb_equiv.py /tmp/comb-auto --auto-cuts --partition-bits 4 --repeat 3 --budget 60
+python3 scripts/bench_comb_equiv.py /tmp/comb-auto-2 --auto-cuts --partition-bits 2 --repeat 3 \
+  --budget 60 --only bcd --only barrel16
+```
+
+With `--auto-cuts` the script times four flows on each pair and mutant in
+[auto_cases.json](../tests/prove_equiv/comb/auto_cases.json). Three are whole
+`arch prove-equiv` commands: discovered cuts, slices alone at the same width,
+and the unpartitioned proof. Each includes ARCH compilation, the Lake
+up-to-date check, discovery, every failed attempt, the final proof and the
+replay. The fourth is Yosys SAT on a miter built from the same generated RTL
+with the unpartitioned lowering. SAT keeps no internal wire and assumes no
+internal equality. Its time excludes ARCH compilation. Each flow runs in its
+own process group and is killed at the budget. Peak RSS is the largest
+process in the flow. The script fails on a wrong verdict and records
+`timeout` or `inconclusive` otherwise.
+
+Median wall time in milliseconds over three runs on arm64 macOS, Lean
+4.34.1 and Yosys 0.67+post (b8e7da6f), with 4-bit slices and a 60 s budget.
+The first five rows are equivalent pairs.
+
+**This run shared the machine with unrelated proof jobs** (load average
+about 60). Loading YosysLean alone took 2.2 to 2.5 s, against about 0.5 s on
+an idle machine, so the Lean times are several times higher than they would
+be alone. The flows of each row are interleaved, so they saw similar load.
+Compare within a row, and rerun the commands above for absolute numbers.
+
+| Case | Cuts proposed / accepted / used | Auto cuts | Slices | Lean | SAT |
+|---|---:|---:|---:|---:|---:|
+| BCD adder | 1 / 1 / 1 | 7400 | 7148 | 4100 | 28 |
+| 16-bit barrel shifter | 4 / 4 / 4 | 9212 | 9505 | 4387 | 85 |
+| 32-bit Brent–Kung adder | 0 | 13772 | 13760 | 3937 | 163 |
+| 256-way 4-bit mux (1024-bit input) | 0 | 46369 | 45112 | 40299 | 1363 |
+| 255-bit population count | 0 | inconclusive, 32046 | inconclusive, 31263 | inconclusive, 19018 | timeout |
+| BCD, wrong carry-in (upstream) | 0 | 2720 | 2578 | 2533 | 28 |
+| BCD, wrong correction (downstream) | 0 | 2621 | 2476 | 2313 | 27 |
+| Shifter, first stage shifts by 2 (upstream) | 0 | 5690 | 4905 | 5131 | 67 |
+| Shifter, rotate lanes swapped (downstream) | 0 | 4978 | 3862 | 3244 | 50 |
+| Shifter, rotate wrong for one input word (upstream) | 4 / 0 / 0, 3 attempts | 10941 | 2816 | 2197 | 51 |
+| Shifter, output select wrong for one input word (downstream) | 4 / 0 / 0, 2 attempts | 6001 | 2722 | 2098 | 51 |
+| Adder, carry from bit 31 | 0 | 8010 | 7489 | 4411 | 138 |
+| Mux, select bit dropped | 0 | 13914 | 13420 | 26968 | 1263 |
+| Population count, input dropped | 0 | 13285 | 11141 | 8390 | 831 |
+
+Every flow gave the expected verdict on every pair it finished, and all four
+rejected all nine mutants. For the mutants, the automatic flow confirmed each
+difference by evaluating both designs on concrete inputs.
+
+- **Where cuts were found.** The BCD pair gives `raw_sum=subtotal`. The
+  shifter pair gives the two shift and two rotate results, although the gate
+  swaps the names `shifted_left` and `shifted_right`. Discovery took 90 to
+  613 ms. For the two pairs with cuts, the equal runs spent 3.7 s and 4.3 s
+  generating proofs and 3.3 s and 4.5 s replaying them, with 3 certificates
+  (20 kB) and 8 certificates (234 kB). Slices alone used 2 certificates
+  (38 kB) and 4 certificates (537 kB).
+- **Zero accepted cuts.** The adder, mux and population-count golds expose no
+  named internal value that the gate also computes, so these rows measure
+  slices alone plus discovery. The population count is inconclusive in every
+  Lean flow because one SAT call exceeds Lean's 10 s solver limit, and Yosys
+  SAT did not finish within 60 s either. No engine proved this pair, so
+  calling it equivalent rests on reading the two sources and on the 64
+  simulated vectors.
+- **Cost.** Automatic cuts were not clearly faster than slices alone. They
+  were 0.3 s slower on BCD and 0.3 s faster on the shifter, which is within
+  the noise of this run. Each cut is a full-width obligation, and at this
+  size it costs about what it saves downstream. The unpartitioned proof was
+  faster than both on the pairs with cuts, and Yosys SAT was faster than
+  every Lean flow by one to two orders of magnitude.
+- **Rare mutants.** Two shifter mutants differ only when `data_in` is
+  `16'hBEEF`, which the 64 vectors miss. Upstream of the boundaries, Lean
+  refuted both rotate candidates, then the two shift cuts failed to carry the
+  outputs, and the full-cone attempt found the difference. Downstream, all
+  four cuts were proved, the outputs failed, and the full-cone attempt found
+  the difference. These cost two extra attempts and one extra attempt, and
+  were the slowest automatic rows relative to slices alone.
+
+With 2-bit slices, in a separate run under lighter load (YosysLean import
+about 1.5 s), the two pairs with cuts took 4943 ms (BCD) and 12147 ms
+(shifter) with automatic cuts, 4818 ms and 11147 ms with slices alone,
+2317 ms and 4608 ms unpartitioned, and 33 ms and 71 ms in Yosys SAT.
 
 ## Clock gating
 
