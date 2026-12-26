@@ -17,7 +17,7 @@ for top in Nic400Read2x2 IncrHwdataFifo Nic400DefaultSlave Nic400SlavePort; do
   # Check immediately after process lowering, before optimization can
   # discard an unused lane or resolve a conflicting constant driver.
   yosys -qp "read_verilog probes.v; hierarchy -top $top; proc; check -assert"
-  yosys -qp "read_verilog probes.v; prep -flatten -top $top; delete -output */o:*; async2sync; opt -full; opt_clean -purge; dffunmap; write_smt2 -stbv -wires model.smt2"
+  yosys -qp "read_verilog probes.v; prep -flatten -top $top; delete -output */o:*; async2sync; opt -full -keepdc; opt_clean -purge; dffunmap; write_smt2 -stbv -wires model.smt2"
   {
     echo '(set-logic QF_BV)'
     grep 'assert property' "$top.sv" | sed 's/^/; /'
