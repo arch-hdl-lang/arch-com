@@ -588,6 +588,35 @@ with `yosys-smtbmc`:
 - **no search**, with the reason. The assignment must map completely to
   public nets of one model.
 
+A verdict with no run to print names the state Lean reported, one row per
+signal and one column per state:
+
+```
+TRACE Pipe.transition: the obligation holds at every cycle from 1 to 20 after reset.
+  The state Lean reported is therefore not reached within that depth. ...
+  The state Lean reported, by signal name:
+                         before  after
+    addr_in                 0x0      -
+    mem_valid                 1      -
+    rst                       0      0
+    --
+    fetch_valid_r             0      0
+    dataaccess_fsm_busy       1      0
+    dataaccess_valid_r        0      1
+    - where Lean gave no value
+```
+
+Inputs come first. `before` and `after` are the two states of a step theorem;
+a theorem over one state has a single `value` column, and one that does not
+order its two states keeps Lean's own marks. Lean reports only the fields the
+failure depends on, so a cell it left out shows `-`. Part of a wider net is
+named with its bits, as in `req_valid[2]`. Where `clk2fflogic` keeps the last
+value of a net as state, as in a dual-clock FIFO, the row carries Yosys's
+name for it, `wr_ptr_bin#sampled`. A variable of the theorem that is not a
+state field is listed after the table as Lean printed it. The table shows
+at most 32 rows and says how many fields it left out. It is omitted when
+Lean marks the counterexample as potentially spurious.
+
 Measured by mutating the RTL of these constructs. Other proof modes were
 not measured with this check:
 
