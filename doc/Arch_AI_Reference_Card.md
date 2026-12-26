@@ -501,7 +501,7 @@ end inst u
 
 Hierarchical refs **FORBIDDEN**: `inst_name.port` is a compile error. Connect outputs with `-> wire` and use `wire` in enclosing scope.
 
-**`ghost` — modeling state for rules (module only).** History a rule needs but the design does not keep goes in a ghost block; synthesis skips it (`translate_off`), `arch sim`, `arch formal` and `arch prove --power-up` keep it.
+**`ghost` — modeling state for rules (module or bus).** History a rule needs but the design does not keep goes in a ghost block; synthesis skips it (`translate_off`), `arch sim`, `arch formal` and `arch prove --power-up` keep it.
 
 ```
 ghost Beats                               // reg, wire, let, comb, seq only
@@ -516,6 +516,24 @@ assert last_on_time: (not beat) or (last == (left == 0));
 ```
 
 Errors: design code (any `let`/`comb`/`seq`/inst connection/`guard`) reading or assigning a ghost signal; ghost code assigning a design signal; a ghost `reg` with `reset none` or never assigned in a ghost `seq`; `log` in ghost code; a ghost signal named like a global. `ghost` is contextual — still a legal identifier elsewhere.
+
+**Protocol rules in a `bus`.** A bus may hold `assert` / `assume` / `cover` (each named) and `ghost` blocks. Written from the INITIATOR's side: `assert` = initiator's duty, `assume` = target's duty; a `target` port swaps them. Each module port gets its own copy (`<port>_<rule>`, ghost signals `<port>_<name>`).
+```
+bus Stream
+  valid: out Bool;  ready: in Bool;  last: out Bool;
+  ghost Open
+    reg open: Bool reset => false;     // NO reset signal name in a bus
+    seq                                // NO `on clk` in a bus
+      if valid and ready
+        open <= not last;
+      end if
+    end seq
+  end ghost Open
+  assert last_with_valid: (not last) or valid;
+  assume ready_in_packet: (not ready) or valid or open;
+end bus Stream
+```
+Rules read only the bus's own signals, params and ghost signals. The module with the port must have exactly one `Clock` and one `Reset` port. Not on `Vec<Bus, N>` ports, ports inside `generate`, or non-`module` constructs.
 
 ---
 

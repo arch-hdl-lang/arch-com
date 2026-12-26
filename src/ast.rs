@@ -96,6 +96,18 @@ pub struct BusDecl {
     /// the method surface here; elaboration/codegen materialize the flattened
     /// request/response wires and thread lowering. See doc/archive/plan_tlm_method.md.
     pub tlm_methods: Vec<TlmMethodMeta>,
+    /// Items of the `ghost` blocks declared in this bus, each tagged with its
+    /// block name. They read the bus signals by their bare names and use
+    /// placeholder clock and reset names. `ghost::expand_bus_rules` copies
+    /// them into every module that has a port of this bus.
+    pub ghost_items: Vec<ModuleBodyItem>,
+    /// `assert` / `assume` / `cover` declared in this bus, written from the
+    /// initiator's side: `assert` is a duty of the initiator, `assume` a duty
+    /// of the target. A `target` port swaps the two.
+    pub rules: Vec<AssertDecl>,
+    /// Source text of each ghost block and rule, in order, for the `.archi`
+    /// interface file: a module compiled against the stub owes the same rules.
+    pub rules_source: Vec<String>,
     /// True when this `bus` was loaded from a `.archi` interface stub
     /// rather than from real source. `arch build` emits a stub for every
     /// bus a design references, so a rebuild in the same directory
@@ -1736,6 +1748,12 @@ impl Item {
         match self {
             Item::Module(m) => {
                 m.is_interface = val;
+                if val {
+                    // A stub has no body; drop the copies of bus rules that
+                    // the parser gave its ports.
+                    m.body
+                        .retain(|i| i.ghost().is_none() && !matches!(i, ModuleBodyItem::Assert(_)));
+                }
                 true
             }
             Item::Fsm(f) => {
