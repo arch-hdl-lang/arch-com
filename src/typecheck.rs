@@ -12268,6 +12268,20 @@ pub fn linklist_num_heads(l: &crate::ast::LinklistDecl) -> u32 {
     }
 }
 
+/// A queue of exactly `insert_tail` and `delete_head` on one singly linked
+/// chain. Both backends let the two ops overlap in every phase for this
+/// shape, which `arch prove` checks. Other op sets keep sequential
+/// controllers.
+pub fn linklist_queue_pair(l: &crate::ast::LinklistDecl) -> bool {
+    linklist_num_heads(l) == 1
+        && matches!(l.kind, crate::ast::LinklistKind::Singly)
+        && l.track_tail
+        && l.ops.len() == 2
+        && ["insert_tail", "delete_head"]
+            .iter()
+            .all(|n| l.ops.iter().any(|op| op.name.name == *n && op.latency == 2))
+}
+
 /// ceil_log2 for u32. Compatibility shim — delegates to [`crate::width::clog2`].
 pub fn clog2_u32(n: u32) -> u32 {
     crate::width::clog2(n as u64)
