@@ -570,7 +570,9 @@ TRACE GateTop.advance: the obligation fails 2 cycles after reset, waveform .../t
 The values are read from the waveform. Cycle 0 holds arbitrary power-on
 values, and an input the failure does not depend on holds whatever the solver
 chose. A value of at most four bits is decimal, a wider one hexadecimal. A
-signal inside an instance is named by its path. The table shows the last 12
+signal inside an instance is named by its path. A RAM word is named by its
+index, and neighbouring words that hold the same values in every printed cycle
+share one row, such as `ram.mem[0..15]`. The table shows the last 12
 cycles and at most 32 signals, and its last line says what was left to the
 waveform. A register that a Yosys pass keeps under a generated name, as in a
 dual-clock FIFO, shows under its own net name among the other signals.
