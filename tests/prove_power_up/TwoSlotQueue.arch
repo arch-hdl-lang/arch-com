@@ -1,0 +1,56 @@
+// A two-entry queue for `arch prove --power-up`. The payload is not reset.
+// Popping while empty would move the read pointer past the write pointer and
+// expose a slot that was never written, so the environment must not do it.
+module TwoSlotQueue
+  port clk: in Clock<SysDomain>;
+  port rst: in Reset<Sync>;
+  port push: in Bool;
+  port pop: in Bool;
+  port din: in UInt<8>;
+  port has: out Bool;
+  port room: out Bool;
+  port dout: out UInt<8>;
+
+  default seq on clk rising;
+
+  reg valid_0: Bool reset rst => false;
+  reg valid_1: Bool reset rst => false;
+  reg wr: Bool reset rst => false;
+  reg rd: Bool reset rst => false;
+  reg data_0: UInt<8> reset none;
+  reg data_1: UInt<8> reset none;
+
+  wire has_w: Bool;
+  wire room_w: Bool;
+
+  comb
+    has_w = valid_0 | valid_1;
+    room_w = ~(valid_0 & valid_1);
+    has = has_w;
+    room = room_w;
+    dout = rd ? data_1 : data_0;
+  end comb
+
+  seq
+    if push & room_w
+      if wr
+        valid_1 <= true;
+        data_1 <= din;
+      else
+        valid_0 <= true;
+        data_0 <= din;
+      end if
+      wr <= ~wr;
+    end if
+    if pop
+      if rd
+        valid_1 <= false;
+      else
+        valid_0 <= false;
+      end if
+      rd <= ~rd;
+    end if
+  end seq
+
+  assume pop_legal: (not pop) or has_w;
+end module TwoSlotQueue
