@@ -12285,6 +12285,27 @@ pub fn linklist_queue_pair(l: &crate::ast::LinklistDecl) -> bool {
             .all(|n| l.ops.iter().any(|op| op.name.name == *n && op.latency == 2))
 }
 
+/// A single-head linklist that declares `alloc` next to an insert or delete
+/// op. `alloc` takes slots that are never linked, so such a list counts its
+/// linked nodes separately from the free list: `empty`, `length`, the delete
+/// ready and the first-node test follow the chain, and `full` follows the pool.
+pub fn linklist_counts_nodes(l: &crate::ast::LinklistDecl) -> bool {
+    let has = |names: &[&str]| {
+        l.ops
+            .iter()
+            .any(|op| names.contains(&op.name.name.as_str()))
+    };
+    linklist_num_heads(l) == 1
+        && has(&["alloc"])
+        && has(&[
+            "insert_head",
+            "insert_tail",
+            "insert_after",
+            "delete_head",
+            "delete",
+        ])
+}
+
 /// ceil_log2 for u32. Compatibility shim — delegates to [`crate::width::clog2`].
 pub fn clog2_u32(n: u32) -> u32 {
     crate::width::clog2(n as u64)

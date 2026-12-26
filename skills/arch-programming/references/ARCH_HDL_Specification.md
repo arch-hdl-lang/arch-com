@@ -3990,6 +3990,14 @@ Every operation on a linklist has a latency declaration --- the number of clock 
 | **end** linklist TaskQueue                                                  |
 +-----------------------------------------------------------------------------+
 
+**Status ports and `alloc`.** `alloc` takes a slot from the shared pool without linking it, and `free` returns one; a handle held this way is not a list node. On a list that declares `alloc` together with an insert or delete op, the pool and the list are counted apart:
+
+- `length` is the number of list nodes and `empty` is `length == 0`. An insert counts from the cycle its request is accepted, a delete from the cycle its response is valid. Handles held through `alloc` are not counted.
+- `full` means the pool has no free slot, whether the slots are list nodes or allocated handles. `alloc_req_ready` and the insert `req_ready` follow the pool.
+- `delete_head_req_ready` (and `delete_req_ready`) is high only when the list has a node.
+
+A list with no `alloc` op, and a list with only `alloc`/`free`, have one population, so there `length`, `empty` and `full` all describe it.
+
 **12.5 Declaration --- Doubly-Linked LRU List**
 
 +------------------------------------------------------------------------------------+
