@@ -33,7 +33,6 @@ void tick() {
 }
 
 void reset() {
-    memset(&dut, 0, sizeof(dut));
     dut.rst = 1;
     dut.s_axil_b_ready = 1;
     dut.s_axil_r_ready = 1;
