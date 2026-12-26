@@ -1,10 +1,11 @@
-//! Compare combinational functions, fixed-rate pipelines or transaction histories.
+//! Compare combinational functions, fixed-rate pipelines, transaction histories or queue streams.
 mod comb;
 mod extract;
 mod fixed;
 mod gating;
 mod policy;
 mod powerup;
+mod stream;
 mod transaction;
 mod upstream;
 use super::{
@@ -19,10 +20,10 @@ use std::{
 
 #[derive(clap::Args)]
 pub struct Args {
-    /// Gold module, pipeline with optional controller, or read-first BufMgr directory.
+    /// Gold module, pipeline with optional controller, fifo or linklist queue, or read-first BufMgr directory.
     #[arg(long, required_unless_present = "gating")]
     gold: Option<PathBuf>,
-    /// Gate module, pipeline with optional controller, or pending-write BufMgr directory.
+    /// Gate module, pipeline with optional controller, linklist queue or fifo, or pending-write BufMgr directory.
     #[arg(long)]
     gate: PathBuf,
     /// Common top name. By default each file supplies one top, directories select BufMgr.
@@ -171,6 +172,9 @@ pub fn run(args: Args) -> Result<()> {
             && comb::candidate(&source.items)
         {
             return comb::run(args);
+        }
+        if stream::candidate(&source.items) {
+            return stream::run(args);
         }
         let combined = matches!(
             source.items.as_slice(),
