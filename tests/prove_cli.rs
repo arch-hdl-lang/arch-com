@@ -1550,6 +1550,60 @@ fn power_up_rejects_falling_edge_registers() {
 
 #[test]
 #[ignore = "requires Yosys and z3"]
+fn power_up_search_reads_ghost_state_in_assumptions() {
+    // The unreset holding register reaches the output only on a read, and the
+    // rule "no read before the first write" needs the ghost register.
+    let file = "tests/prove_power_up/GhostRule.arch";
+    let (ok, text) = power_up(&[file]);
+    assert!(
+        ok && text.contains("assuming read_after_write")
+            && text.contains("no compared output differs"),
+        "{text}"
+    );
+
+    let source = std::fs::read_to_string(file).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let variant = |from: &str, to: &str| {
+        assert!(source.contains(from), "fixture changed: {from}");
+        let path = dir.path().join("GhostRule.arch");
+        std::fs::write(&path, source.replace(from, to)).unwrap();
+        power_up(&[path.to_str().unwrap()])
+    };
+    let rule = "(not rd) or written;";
+
+    // Without the rule, and with a ghost register that starts set, the read
+    // exposes the power-up value.
+    for (from, to) in [
+        ("  assume read_after_write: (not rd) or written;\n", ""),
+        ("reset rst => false;", "reset rst => true;"),
+    ] {
+        let (ok, text) = variant(from, to);
+        assert!(!ok && text.contains("dout differs in cycle"), "{text}");
+    }
+
+    // The same rule as a same-cycle implication.
+    let (ok, text) = variant(rule, "rd |-> written;");
+    assert!(
+        ok && text.contains("assuming read_after_write")
+            && text.contains("no compared output differs"),
+        "{text}"
+    );
+
+    // An implication that says less than the rule must not hide the read.
+    let (ok, text) = variant(rule, "wr |-> written;");
+    assert!(!ok && text.contains("dout differs in cycle"), "{text}");
+
+    // A next-cycle implication is refused, not dropped.
+    let (ok, text) = variant(rule, "rd |=> written;");
+    assert!(
+        !ok && text.contains("--power-up cannot use this assumption")
+            && !text.contains("no compared output differs"),
+        "{text}"
+    );
+}
+
+#[test]
+#[ignore = "requires Yosys and z3"]
 fn power_up_search_assumes_only_what_the_top_module_assumes() {
     // `Leaf` assumes its input low. Inside `Top` that input is an unreset
     // register, so keeping the assumption would assume the register away.

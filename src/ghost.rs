@@ -15,6 +15,10 @@
 //! Whatever the design reads a ghost signal through (a `let`, an instance
 //! connection, a `guard`, a lowered thread), the name is then undefined.
 
+/// The comment that opens the emitted ghost region. `arch prove --power-up`
+/// keeps a `translate_off` region that starts with it.
+pub const REGION: &str = "// Ghost code: read only by assertions, skipped by synthesis.";
+
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 

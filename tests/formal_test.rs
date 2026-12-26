@@ -1043,3 +1043,52 @@ fn formal_fsm_submodule_flattens() {
     );
     assert!(out.contains("PROVED"), "expected PROVED:\n{out}");
 }
+
+#[test]
+fn formal_reads_ghost_state_in_assumptions() {
+    if !z3_available() {
+        eprintln!("skipping: z3 not in PATH");
+        return;
+    }
+    let file = "tests/formal/ghost_rule.arch";
+    let (code, out) = run_formal(file, &["--bound", "8"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        !out.contains("REFUTED") && !out.contains("VACUOUS"),
+        "{out}"
+    );
+
+    // Each variant must lose the proof, or the ghost state proved nothing.
+    let source = std::fs::read_to_string(file).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let variant = |from: &str, to: &str, refuted: &[&str], proved: &[&str]| {
+        assert!(source.contains(from), "fixture changed: {from}");
+        let path = dir.path().join("ghost_rule.arch");
+        std::fs::write(&path, source.replace(from, to)).unwrap();
+        let (code, out) = run_formal(path.to_str().unwrap(), &["--bound", "8"]);
+        assert_eq!(code, 1, "{out}");
+        let line = |name: &str, verdict: &str| {
+            out.lines().any(|l| l.contains(name) && l.contains(verdict))
+        };
+        for name in refuted {
+            assert!(line(name, "REFUTED"), "{name}: {out}");
+        }
+        for name in proved {
+            assert!(line(name, "PROVED"), "{name}: {out}");
+        }
+    };
+    // Without the assumption a read can come first.
+    variant(
+        "  assume read_after_write: (not rd) or written;\n",
+        "",
+        &["read_sees_data"],
+        &["ghost_tracks_design"],
+    );
+    // A ghost register that starts set no longer tracks the design.
+    variant(
+        "reg written: Bool reset rst => false;",
+        "reg written: Bool reset rst => true;",
+        &["read_sees_data", "ghost_tracks_design"],
+        &[],
+    );
+}

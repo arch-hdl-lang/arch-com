@@ -1071,6 +1071,14 @@ sequence. `tests/prove_power_up/TwoSlotQueue.arch` passes only because it
 assumes that the environment never pops while empty. The assertions of the
 design itself are ignored.
 
+An assumption is one condition on the current cycle, optionally written
+`a |-> b`. A rule over several cycles keeps its history in a
+[`ghost` block](ARCH_HDL_Specification.md), which the search keeps in both
+copies although synthesis skips it.
+`tests/prove_power_up/GhostRule.arch` reads an unreset register only after
+the first write, and its ghost register records that a write happened. The
+command refuses an assumption with `|=>` or `$past` instead of dropping it.
+
 **A clean result is checked for being empty.** Before comparing, the command
 asks for one run that satisfies the assumptions up to the last searched cycle,
 and one run in which each qualifier holds. If there is none it stops with
