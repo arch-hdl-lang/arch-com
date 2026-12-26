@@ -95,4 +95,38 @@ theorem delivery (ready : Nat → Prop)
     refine ⟨j+1,by omega,?_⟩
     rw [history,List.length_append]
     omega
+
+/-- Two event streams carry the same words: whatever each has produced by
+    any two sample counts, one list is a prefix of the other. The sample
+    counts are independent, so the streams may differ in timing. -/
+def Agree (a b : Nat → List α) : Prop :=
+  ∀ m n, history a m <+: history b n ∨ history b n <+: history a m
+
+/-- Agreement read by position: a word both streams have produced at the
+    same position is the same word. -/
+theorem Agree.index {a b : Nat → List α} (same : Agree a b) (m n k : Nat)
+    (ha : k < (history a m).length) (hb : k < (history b n).length) :
+    (history a m)[k] = (history b n)[k] := by
+  cases same m n with
+  | inl h => exact h.getElem ha
+  | inr h => exact (h.getElem hb).symm
+
+example : ¬ Agree (fun _ => [0]) (fun _ => [1]) := by
+  intro h
+  have := h.index 1 1 0 (by simp [history]) (by simp [history])
+  simp [history] at this
+
+/-- Two queues that each deliver a prefix of what they accepted, in order,
+    deliver agreeing streams whenever they accept agreeing streams. Neither
+    the storage nor the timing of either queue appears. -/
+theorem agree_delivered {pushA popA pendA pushB popB pendB : Nat → List α}
+    (orderA : ∀ n, history pushA n = history popA n ++ pendA n)
+    (orderB : ∀ n, history pushB n = history popB n ++ pendB n)
+    (same : Agree pushA pushB) : Agree popA popB := by
+  intro m n
+  have a : history popA m <+: history pushA m := by rw [orderA]; exact List.prefix_append _ _
+  have b : history popB n <+: history pushB n := by rw [orderB]; exact List.prefix_append _ _
+  cases same m n with
+  | inl h => exact List.prefix_or_prefix_of_prefix (a.trans h) b
+  | inr h => exact List.prefix_or_prefix_of_prefix a (b.trans h)
 end YosysLean.Fifo

@@ -578,6 +578,9 @@ share one row, such as `ram.mem[0..15]`. The table shows the last 12
 cycles and at most 32 signals, and its last line says what was left to the
 waveform. A register that a Yosys pass keeps under a generated name, as in a
 dual-clock FIFO, shows under its own net name among the other signals.
+When several theorems fail on a run that prints the same, the table appears
+under the first of them and each later verdict names that theorem instead.
+Each verdict keeps its own waveform.
 
 Only a step obligation is restated: a theorem that destructures a state `s`,
 or `s` and its successor `t`. For any other failed theorem, or when Lean
@@ -1104,6 +1107,82 @@ searched depth`, because nothing would have been compared.
 `cargo test --release --test prove_cli power_up -- --include-ignored` runs the
 regressions. They mutate the cache to return its entry on a miss and remove
 the queue's assumption, and require both to be reported.
+
+## A FIFO and a linked-list queue deliver the same stream
+
+```sh
+target/debug/arch prove-equiv --gold tests/fifo_queue.arch --gate tests/linklist_queue.arch
+cargo test --test prove_equiv_cli queue_stream -- --include-ignored
+```
+
+When one file holds a single-clock `fifo` and the other a linklist queue of
+the shape described below, `prove-equiv` compares the words they deliver. The
+two are not compared cycle by cycle: the FIFO pops in the cycle of its
+handshake and the linklist answers a delete two cycles later.
+
+**Events.**
+
+| | accepted word | delivered word |
+|---|---|---|
+| `fifo` | `push_data` when `push_valid && push_ready` | `pop_data` when `pop_valid && pop_ready` |
+| linklist | `insert_tail_req_data` when `insert_tail_req_valid && insert_tail_req_ready` | `delete_head_resp_data` when `delete_head_resp_valid` |
+
+**Theorem.** Take any run of the FIFO from reset and any run of the linklist
+from reset. `QueueStream.same_stream` states: if the two accepted streams
+agree, then the two delivered streams agree. Two streams agree when, for any
+two cycle counts, the words one has produced so far are a prefix of the words
+the other has produced so far. `QueueStream.same_word` reads this by
+position: the k-th delivered word is the same on both sides once both have
+delivered it.
+
+The two runs have separate cycle counts and are unrelated except through that
+hypothesis. Nothing is assumed about inputs matching in any cycle, about when
+either side is offered words, or about when either sink takes them.
+
+Linklist responses are counted from the second cycle after reset.
+`no_early_response` states that the first cycle carries none, so no delivery
+is left out.
+
+Three further statements:
+
+- `same_contents`: after equal accepted lists, delivered words followed by
+  stored words are equal on both sides.
+- `drained`: after equal accepted lists, two empty queues have delivered equal
+  lists.
+- `fifo_catches_up`: if the FIFO's sink is fair and the FIFO has accepted what
+  the linklist accepted, the FIFO eventually delivers everything the linklist
+  has delivered.
+
+**How it is proved.** The generated file `Equiv.lean` holds the FIFO proof
+and the linklist proof that `arch prove` produces, each against its own
+exported model, followed by
+[QueueStream.lean.in](../proofs/lean_yosys/Prove/QueueStream.lean.in). Both
+proofs end in `accepted = delivered ++ stored`. The comparison is
+`YosysLean.Fifo.agree_delivered`: two lists that are each a prefix of agreeing
+lists agree. It adds no solver obligation, and its strength is that of the
+two per-design theorems. Depth does not enter the statement, so the two
+depths may differ. The word widths must be equal.
+
+**Not claimed.** The reverse of `fifo_catches_up` is not proved, because the
+linklist has no fairness theorem. No statement relates the two designs'
+ready signals, status flags, latency or throughput.
+
+**Regression.** Four RTL changes on each side are rejected with a
+counterexample in that side's step law: on the FIFO an inverted word, accepting when full, swapped
+neighbours at the output and a read pointer that does not advance; on the
+linklist an inverted word, the old free-count update, a wrong successor and
+`full` tied low. The `full` change changes no delivered word. It is rejected by
+the linklist's status conjunct, and with that conjunct removed the stream
+theorem still checks on the changed RTL. A ninth change makes the linklist
+raise `delete_head_resp_valid` in the cycle after reset; only
+`no_early_response` rejects it. Five changes to the statement are
+also rejected: dropping the hypothesis on accepted words, counting an offered
+word as accepted on either side, counting a valid FIFO word as delivered
+without `pop_ready`, and reading the linklist response inverted.
+
+The proof takes about 3 seconds for the two depth-4 fixtures, and about 10
+seconds for `tests/axi_dma/S2mmFifo.arch` (depth 16) against
+`tests/cvdp/hw_task_queue.arch` (depth 8), both 32 bits wide.
 
 ## Latency-aligned FP32 pipelines
 
