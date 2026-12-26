@@ -14,6 +14,7 @@ impl<'a> SimCodegen<'a> {
         let depth = l.param_int("DEPTH", 8) as usize;
         let handle_mask = (1u64 << crate::width::clog2(depth as u64)) - 1;
         let cnt_mask = (1u64 << crate::width::clog2((depth + 1) as u64)) - 1;
+        let last = depth - 1;
 
         // Multi-head linklist support — mirror of the SV codegen in
         // src/codegen.rs::emit_linklist. When NUM_HEADS > 1, head/tail
@@ -434,13 +435,13 @@ impl<'a> SimCodegen<'a> {
                  \n      _ctrl_delete_head_resp_data = _data_mem[_ll_head]; _ctrl_delete_head_slot = _ll_head; _ctrl_delete_head_busy = 1;\n\
                  \n    }} else if (_ll_del_busy) {{\n\
                  \n      _fl_mem[_fl_wrp & {handle_mask:#x}] = _ll_slot;\n\
-                 \n      _fl_wrp = (uint8_t)((_fl_wrp + 1) & {cnt_mask:#x});\n\
+                 \n      _fl_wrp = (uint8_t)((_fl_wrp & {handle_mask:#x}) == {last} ? 0 : _fl_wrp + 1);\n\
                  \n      _head_r = _ll_next;\n\
                  \n      _ctrl_delete_head_resp_v = 1; _ctrl_delete_head_busy = 0;\n    }}\n\
                  \n    if (_ll_ins_take) {{\n\
                  \n      uint8_t _slot = _fl_mem[_fl_rdp & {handle_mask:#x}];\n\
                  \n      _ctrl_insert_tail_resp_handle = _slot; _data_mem[_slot] = insert_tail_req_data;\n\
-                 \n      _fl_rdp = (uint8_t)((_fl_rdp + 1) & {cnt_mask:#x}); _ctrl_insert_tail_busy = 1;\n\
+                 \n      _fl_rdp = (uint8_t)((_fl_rdp & {handle_mask:#x}) == {last} ? 0 : _fl_rdp + 1); _ctrl_insert_tail_busy = 1;\n\
                  \n    }} else if (_ll_ins_busy) {{\n\
                  \n      if (!_ll_ins_first) _next_mem[_ll_tail] = _ll_handle;\n\
                  \n      _tail_r = _ll_handle;\n\
@@ -459,13 +460,13 @@ impl<'a> SimCodegen<'a> {
                 "alloc" => cpp.push_str(&format!(
                     "    if ({on}_req_valid && _fl_cnt != 0) {{\n\
                      \n      uint8_t _slot = _fl_mem[_fl_rdp & {handle_mask:#x}];\n\
-                     \n      _fl_rdp = (uint8_t)((_fl_rdp + 1) & {cnt_mask:#x});\n\
+                     \n      _fl_rdp = (uint8_t)((_fl_rdp & {handle_mask:#x}) == {last} ? 0 : _fl_rdp + 1);\n\
                      \n      _fl_cnt--; _ctrl_{on}_resp_v = 1; _ctrl_{on}_resp_handle = _slot;\n    }}\n"
                 )),
                 "free" => cpp.push_str(&format!(
                     "    if ({on}_req_valid) {{\n\
                      \n      _fl_mem[_fl_wrp & {handle_mask:#x}] = {on}_req_handle;\n\
-                     \n      _fl_wrp = (uint8_t)((_fl_wrp + 1) & {cnt_mask:#x}); _fl_cnt++;\n    }}\n"
+                     \n      _fl_wrp = (uint8_t)((_fl_wrp & {handle_mask:#x}) == {last} ? 0 : _fl_wrp + 1); _fl_cnt++;\n    }}\n"
                 )),
                 "insert_tail" => {
                     let head_busy = head_r_at(&format!("_ctrl_{on}_head_idx"));
@@ -487,7 +488,7 @@ impl<'a> SimCodegen<'a> {
                          \n      uint8_t _slot = _fl_mem[_fl_rdp & {handle_mask:#x}];\n\
                          \n      _ctrl_{on}_resp_handle = _slot; _data_mem[_slot] = {on}_req_data;\n\
                          \n      _ctrl_{on}_was_empty = {empty_accept};{latch_idx}\n\
-                         \n      _fl_rdp = (uint8_t)((_fl_rdp + 1) & {cnt_mask:#x}); _fl_cnt--; _ctrl_{on}_busy = 1;\n\
+                         \n      _fl_rdp = (uint8_t)((_fl_rdp & {handle_mask:#x}) == {last} ? 0 : _fl_rdp + 1); _fl_cnt--; _ctrl_{on}_busy = 1;\n\
                          \n    }} else if (_ctrl_{on}_busy) {{\n\
                          \n      if (!_ctrl_{on}_was_empty) _next_mem[{tail_busy}] = _ctrl_{on}_resp_handle;\n\
                          \n      {doubly}\
@@ -516,7 +517,7 @@ impl<'a> SimCodegen<'a> {
                          \n      uint8_t _slot = _fl_mem[_fl_rdp & {handle_mask:#x}];\n\
                          \n      _ctrl_{on}_resp_handle = _slot; _data_mem[_slot] = {on}_req_data;\n\
                          \n      _ctrl_{on}_was_empty = {empty_accept};{latch_idx}\n\
-                         \n      _fl_rdp = (uint8_t)((_fl_rdp + 1) & {cnt_mask:#x}); _fl_cnt--; _ctrl_{on}_busy = 1;\n\
+                         \n      _fl_rdp = (uint8_t)((_fl_rdp & {handle_mask:#x}) == {last} ? 0 : _fl_rdp + 1); _fl_cnt--; _ctrl_{on}_busy = 1;\n\
                          \n    }} else if (_ctrl_{on}_busy) {{\n\
                          \n      _next_mem[_ctrl_{on}_resp_handle] = {head_busy};\n\
                          \n      {doubly_insert_head}\
@@ -544,7 +545,7 @@ impl<'a> SimCodegen<'a> {
                          \n      _ctrl_{on}_resp_handle = _slot; _data_mem[_slot] = {on}_req_data;\n\
                          \n      _ctrl_{on}_after_handle = {on}_req_handle;{latch_idx}\n\
                          \n      _next_mem[_slot] = _next_mem[{on}_req_handle];\n\
-                         \n      _fl_rdp = (uint8_t)((_fl_rdp + 1) & {cnt_mask:#x}); _fl_cnt--; _ctrl_{on}_busy = 1;\n\
+                         \n      _fl_rdp = (uint8_t)((_fl_rdp & {handle_mask:#x}) == {last} ? 0 : _fl_rdp + 1); _fl_cnt--; _ctrl_{on}_busy = 1;\n\
                          \n    }} else if (_ctrl_{on}_busy) {{\n\
                          \n      uint8_t _after = _ctrl_{on}_after_handle;\n\
                          \n      _next_mem[_after] = _ctrl_{on}_resp_handle;\n\
@@ -576,7 +577,7 @@ impl<'a> SimCodegen<'a> {
                          \n      _ctrl_{on}_resp_data = _data_mem[{head_acc}]; _ctrl_{on}_slot = {head_acc}{accept_suffix};\n\
                          \n    }} else if (_ctrl_{on}_busy) {{\n\
                          \n      _fl_mem[_fl_wrp & {handle_mask:#x}] = _ctrl_{on}_slot;\n\
-                         \n      _fl_wrp = (uint8_t)((_fl_wrp + 1) & {cnt_mask:#x}); _fl_cnt++;\n\
+                         \n      _fl_wrp = (uint8_t)((_fl_wrp & {handle_mask:#x}) == {last} ? 0 : _fl_wrp + 1); _fl_cnt++;\n\
                          \n      {head_busy} = _next_mem[_ctrl_{on}_slot];\n\
                          \n      {dec_len}_ctrl_{on}_resp_v = 1; _ctrl_{on}_busy = 0;\n    }}\n"
                     ));
@@ -593,7 +594,7 @@ impl<'a> SimCodegen<'a> {
                          \n      _ctrl_{on}_slot = {on}_req_handle;{latch_idx} _ctrl_{on}_busy = 1;\n\
                          \n    }} else if (_ctrl_{on}_busy) {{\n\
                          \n      _fl_mem[_fl_wrp & {handle_mask:#x}] = _ctrl_{on}_slot;\n\
-                         \n      _fl_wrp = (uint8_t)((_fl_wrp + 1) & {cnt_mask:#x}); _fl_cnt++;\n\
+                         \n      _fl_wrp = (uint8_t)((_fl_wrp & {handle_mask:#x}) == {last} ? 0 : _fl_wrp + 1); _fl_cnt++;\n\
                          \n      {dec_len}_ctrl_{on}_resp_v = 1; _ctrl_{on}_busy = 0;\n    }}\n"
                     ));
                 }
