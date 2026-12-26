@@ -506,6 +506,7 @@ The overlap also does not apply to:
 - multi-transition states (fork/join dispatch, `if`/`else` dispatch) — the successor is condition-dependent
 - successor states that are multi-transition dispatches, counter-based `wait N cycle` states, or unconditional action states — only a successor with one conditional transition has defined atomic-overlap semantics
 - terminal states of `thread once` (self-loop; nothing to overlap)
+- a successor that reads a register the current state assigns with `<=` — the successor's body runs on the current state's edge, where that register still holds its old value, so the successor would present (and a ready/valid successor could hand over) a payload from before the assignment. This covers the successor's comb outputs, its sequential body and its transition condition. The transition then takes the full cycle
 
 TLM method target threads are lowered by a dedicated response-router path and do not participate in the overlap.  As with each state's own comb arm, a thread's `default_when` condition does not gate the overlap arm — `default_when` preempts the *seq* side (state register and registered assigns) only.
 

@@ -303,6 +303,45 @@ fn lower_module_threads(
     // whole list — params are cheap, and any unused ones are inert.
     let parent_params: Vec<ParamDecl> = m.params.clone();
 
+    // Combinational paths of the module, as (signals read, signals
+    // driven): what a register's value reaches within a cycle. A bus port
+    // is known here by its name alone, so its signals are left out:
+    // counting them would tie every input of a bus to its outputs.
+    let comb_paths: Vec<(HashSet<String>, HashSet<String>)> = m
+        .body
+        .iter()
+        .filter_map(|item| {
+            let (mut reads, mut drives) = (HashSet::new(), HashSet::new());
+            match item {
+                ModuleBodyItem::LetBinding(l) => {
+                    collect_expr_reads(&l.value, &mut reads);
+                    drives.insert(l.name.name.clone());
+                    drives.extend(l.destructure_fields.iter().map(|f| f.name.clone()));
+                }
+                ModuleBodyItem::CombBlock(c) => {
+                    (drives, reads) = collect_comb_stmt_signals(&c.stmts);
+                }
+                ModuleBodyItem::Inst(inst) => {
+                    for conn in &inst.connections {
+                        match conn.direction {
+                            ConnectDir::Input => collect_expr_reads(&conn.signal, &mut reads),
+                            ConnectDir::Output => {
+                                drives.extend(expr_root_name(&conn.signal));
+                            }
+                        }
+                    }
+                }
+                ModuleBodyItem::Thread(other) => {
+                    let (comb, _, read) = collect_thread_signals(&other.body);
+                    (drives, reads) = (comb, read);
+                }
+                _ => return None,
+            }
+            drives.retain(|name| !bus_port_map.contains_key(name));
+            (!drives.is_empty()).then_some((reads, drives))
+        })
+        .collect();
+
     for item in m.body {
         match item {
             ModuleBodyItem::Function(_) => {
@@ -660,6 +699,7 @@ fn lower_module_threads(
         // gates output-driving and transitions on.
         for ti in 0..n_threads {
             merged_body.push(ModuleBodyItem::WireDecl(WireDecl {
+                ghost: None,
                 bus_params: Vec::new(),
                 name: Ident::new(format!("_{}_req_{}", res_name, ti), sp),
                 ty: TypeExpr::Bool,
@@ -668,6 +708,7 @@ fn lower_module_threads(
                 span: sp,
             }));
             merged_body.push(ModuleBodyItem::WireDecl(WireDecl {
+                ghost: None,
                 bus_params: Vec::new(),
                 name: Ident::new(format!("_{}_grant_{}", res_name, ti), sp),
                 ty: TypeExpr::Bool,
@@ -681,6 +722,7 @@ fn lower_module_threads(
             // (arch#709). A separate combinational release intent below is
             // used for semaphore holder bookkeeping.
             merged_body.push(ModuleBodyItem::RegDecl(RegDecl {
+                ghost: None,
                 name: Ident::new(format!("_{}_release_{}", res_name, ti), sp),
                 ty: TypeExpr::Bool,
                 init: None, // reset-initialised; no declaration initializer (issue #995)
@@ -694,6 +736,7 @@ fn lower_module_threads(
             // arbiter-facing signal so tight re-locks cannot form a
             // release -> grant -> release combinational loop.
             merged_body.push(ModuleBodyItem::WireDecl(WireDecl {
+                ghost: None,
                 bus_params: Vec::new(),
                 name: Ident::new(format!("_{}_release_pending_{}", res_name, ti), sp),
                 ty: TypeExpr::Bool,
@@ -735,6 +778,7 @@ fn lower_module_threads(
         if n_slots > 1 {
             for ti in 0..n_threads {
                 merged_body.push(ModuleBodyItem::RegDecl(RegDecl {
+                    ghost: None,
                     name: Ident::new(format!("_{}_held_{}", res_name, ti), sp),
                     ty: TypeExpr::Bool,
                     init: None, // reset-initialised; no declaration initializer (issue #995)
@@ -744,6 +788,7 @@ fn lower_module_threads(
                     span: sp,
                 }));
                 merged_body.push(ModuleBodyItem::WireDecl(WireDecl {
+                    ghost: None,
                     bus_params: Vec::new(),
                     name: Ident::new(format!("_{}_waiting_{}", res_name, ti), sp),
                     ty: TypeExpr::Bool,
@@ -752,6 +797,7 @@ fn lower_module_threads(
                     span: sp,
                 }));
                 merged_body.push(ModuleBodyItem::WireDecl(WireDecl {
+                    ghost: None,
                     bus_params: Vec::new(),
                     name: Ident::new(format!("_{}_admit_{}", res_name, ti), sp),
                     ty: TypeExpr::Bool,
@@ -768,6 +814,7 @@ fn lower_module_threads(
             let count_width = (n_threads as u32).max(1);
             let holder_count = format!("_{}_holder_count", res_name);
             merged_body.push(ModuleBodyItem::WireDecl(WireDecl {
+                ghost: None,
                 bus_params: Vec::new(),
                 name: Ident::new(holder_count.clone(), sp),
                 ty: TypeExpr::UInt(Box::new(Expr::new(
@@ -886,6 +933,7 @@ fn lower_module_threads(
                 }));
             }
             merged_body.push(ModuleBodyItem::CombBlock(CombBlock {
+                ghost: None,
                 stmts: sem_comb,
                 span: sp,
             }));
@@ -946,6 +994,7 @@ fn lower_module_threads(
                 }));
             }
             merged_body.push(ModuleBodyItem::RegBlock(RegBlock {
+                ghost: None,
                 compiler_generated: true,
                 clock: Ident::new(clk_name.clone(), sp),
                 clock_edge: ClockEdge::Rising,
@@ -959,6 +1008,7 @@ fn lower_module_threads(
         let release_packed = format!("_{}_release_packed", res_name);
         let n_threads_expr = Expr::new(ExprKind::Literal(LitKind::Dec(n_threads as u64)), sp);
         merged_body.push(ModuleBodyItem::WireDecl(WireDecl {
+            ghost: None,
             bus_params: Vec::new(),
             name: Ident::new(req_packed.clone(), sp),
             ty: TypeExpr::UInt(Box::new(n_threads_expr.clone())),
@@ -967,6 +1017,7 @@ fn lower_module_threads(
             span: sp,
         }));
         merged_body.push(ModuleBodyItem::WireDecl(WireDecl {
+            ghost: None,
             bus_params: Vec::new(),
             name: Ident::new(grant_packed.clone(), sp),
             ty: TypeExpr::UInt(Box::new(n_threads_expr.clone())),
@@ -975,6 +1026,7 @@ fn lower_module_threads(
             span: sp,
         }));
         merged_body.push(ModuleBodyItem::WireDecl(WireDecl {
+            ghost: None,
             bus_params: Vec::new(),
             name: Ident::new(release_packed.clone(), sp),
             ty: TypeExpr::UInt(Box::new(n_threads_expr.clone())),
@@ -989,6 +1041,7 @@ fn lower_module_threads(
         let gr_sink = format!("_{}_grant_requester", res_name);
         let gr_width = crate::width::index_width(n_threads as u64);
         merged_body.push(ModuleBodyItem::WireDecl(WireDecl {
+            ghost: None,
             bus_params: Vec::new(),
             name: Ident::new(gv_sink.clone(), sp),
             ty: TypeExpr::Bool,
@@ -997,6 +1050,7 @@ fn lower_module_threads(
             span: sp,
         }));
         merged_body.push(ModuleBodyItem::WireDecl(WireDecl {
+            ghost: None,
             bus_params: Vec::new(),
             name: Ident::new(gr_sink.clone(), sp),
             ty: TypeExpr::UInt(Box::new(Expr::new(
@@ -1072,6 +1126,7 @@ fn lower_module_threads(
             }));
         }
         merged_body.push(ModuleBodyItem::CombBlock(CombBlock {
+            ghost: None,
             stmts: pack_stmts,
             span: sp,
         }));
@@ -1185,6 +1240,7 @@ fn lower_module_threads(
             for ti in 0..n_threads {
                 let wire_name = format!("_{}_in_{}", sig_name, ti);
                 merged_body.push(ModuleBodyItem::WireDecl(WireDecl {
+                    ghost: None,
                     bus_params: Vec::new(),
                     name: Ident::new(wire_name, sp),
                     ty: info.ty.clone(),
@@ -1215,6 +1271,7 @@ fn lower_module_threads(
             // Wire for reduction result
             let next_name = format!("_{}_next", sig_name);
             merged_body.push(ModuleBodyItem::LetBinding(LetBinding {
+                ghost: None,
                 name: Ident::new(next_name.clone(), sp),
                 ty: Some(info.ty.clone()),
                 value: red_expr,
@@ -1633,6 +1690,7 @@ fn lower_module_threads(
 
         // State register
         merged_body.push(ModuleBodyItem::RegDecl(RegDecl {
+            ghost: None,
             name: Ident::new(state_reg.clone(), sp),
             ty: TypeExpr::UInt(Box::new(Expr::new(
                 ExprKind::Literal(LitKind::Dec(state_bits.max(1))),
@@ -1878,8 +1936,42 @@ fn lower_module_threads(
                     return None;
                 }
                 let next_si = successor(si);
+                // The successor's body runs on the source state's edge, so it
+                // reads every register as it was before that edge. A register
+                // that the source state assigns holds its old value there:
+                // the successor would present, and could hand over, a payload
+                // from before the source state ran.
+                let mut written: HashSet<String> = HashSet::new();
+                for stmts in [&raw.seq_stmts, &raw.folded_exit_seq] {
+                    written.extend(collect_comb_stmt_signals(stmts).0);
+                }
+                // The same holds one or more combinational steps away: a
+                // `let`, a `comb` block or an instance fed by such a register
+                // still carries the old value.
+                loop {
+                    let before = written.len();
+                    for (reads, drives) in &comb_paths {
+                        if !written.is_disjoint(reads) {
+                            written.extend(drives.iter().cloned());
+                        }
+                    }
+                    if written.len() == before {
+                        break;
+                    }
+                }
+                let reads_fresh_state = |next: &ThreadFsmState| {
+                    let mut read: HashSet<String> = HashSet::new();
+                    for stmts in [&next.comb_stmts, &next.seq_stmts] {
+                        read.extend(collect_comb_stmt_signals(stmts).1);
+                    }
+                    if let Some(cond) = &next.transition_cond {
+                        collect_expr_reads(cond, &mut read);
+                    }
+                    !written.is_disjoint(&read)
+                };
                 raw_states.get(next_si).and_then(|next| {
                     (next_si != si
+                        && !reads_fresh_state(next)
                         && !next.is_folded
                         && !next.is_lock_body
                         && next.transition_cond.is_some()
@@ -2286,6 +2378,7 @@ fn lower_module_threads(
     // Single merged always_ff for all threads (avoids multi-driver on shared regs)
     if !all_thread_seq.is_empty() {
         merged_body.push(ModuleBodyItem::RegBlock(RegBlock {
+            ghost: None,
             compiler_generated: true,
             clock: Ident::new(clk_name.clone(), sp),
             clock_edge: ClockEdge::Rising,
@@ -2314,6 +2407,7 @@ fn lower_module_threads(
         let has_counter = thread_has_wait_cycles(&t.body);
         if has_counter {
             merged_body.push(ModuleBodyItem::RegDecl(RegDecl {
+                ghost: None,
                 name: Ident::new(format!("_t{}_cnt", ti), sp),
                 ty: TypeExpr::UInt(Box::new(Expr::new(ExprKind::Literal(LitKind::Dec(32)), sp))),
                 // Reset with the thread (issue #995): the counter lives in the thread's
@@ -2335,6 +2429,7 @@ fn lower_module_threads(
             let for_cnt_width = infer_for_cnt_width(&t.body, &type_map);
             for id in 0..num_for_instances {
                 merged_body.push(ModuleBodyItem::RegDecl(RegDecl {
+                    ghost: None,
                     name: Ident::new(format!("_t{}_loop_cnt_{}", ti, id), sp),
                     ty: TypeExpr::UInt(Box::new(Expr::new(
                         ExprKind::Literal(LitKind::Dec(for_cnt_width as u64)),
@@ -2453,6 +2548,7 @@ fn lower_module_threads(
                     merged_body.insert(
                         0,
                         ModuleBodyItem::CombBlock(CombBlock {
+                            ghost: None,
                             stmts: rest_stmts,
                             span: sp,
                         }),
@@ -2461,6 +2557,7 @@ fn lower_module_threads(
                 merged_body.insert(
                     0,
                     ModuleBodyItem::CombBlock(CombBlock {
+                        ghost: None,
                         stmts: req_stmts,
                         span: sp,
                     }),
@@ -2470,6 +2567,7 @@ fn lower_module_threads(
                 merged_body.insert(
                     0,
                     ModuleBodyItem::CombBlock(CombBlock {
+                        ghost: None,
                         stmts: merged_comb,
                         span: sp,
                     }),
@@ -2661,6 +2759,9 @@ fn lower_module_threads(
         };
         if thread_driven.contains(&r.name.name) {
             *item = ModuleBodyItem::WireDecl(WireDecl {
+                // Keeps a ghost register ghost, so that the thread, which is
+                // design code, is refused as its driver.
+                ghost: r.ghost.clone(),
                 bus_params: Vec::new(),
                 name: r.name.clone(),
                 ty: r.ty.clone(),

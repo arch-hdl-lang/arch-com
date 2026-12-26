@@ -110,6 +110,7 @@ arch prove tests/pipeline_wait_control.arch        # waits, stalls and flushes
 arch prove-equiv --transactions --gold tests/pipeline_stalled.arch --gate tests/pipeline_wait_control.arch
 arch prove-equiv --gold tests/fp_v1/FpPipe.arch --gate tests/prove_equiv/FpPipe3.arch  # compare at k+2 and k+3
 arch prove-equiv --gold tests/prove_equiv/read_first --gate tests/buf_mgr  # cycle-by-cycle BufMgr equivalence
+arch prove-equiv --gold tests/fifo_queue.arch --gate tests/linklist_queue.arch  # same delivered word stream
 arch prove tests/buf_mgr/*.arch --top BufMgr --ram DataMem  # 256 queues, sustained paired transfers even when full
 arch prove tests/buf_mgr_sm/*.arch --top BufMgrSm --ram DataMemSm  # four queues sharing 16 slots
 arch prove tests/pipeline_buffered_read.arch tests/pipeline_multi_wait.arch tests/buf_mgr_sm/data_mem_sm.arch --top BufferedRead --ram DataMemSm

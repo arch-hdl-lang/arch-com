@@ -3,6 +3,7 @@ mod arbiter;
 pub mod equiv;
 mod linklist;
 mod pipeline;
+mod powerup;
 mod ram;
 pub mod trace;
 
@@ -40,6 +41,15 @@ pub struct Args {
     /// Keep SV, Yosys script, SMT model and Lean proof in a new directory.
     #[arg(long)]
     out_dir: Option<PathBuf>,
+    /// Search a module for an output that depends on power-up state (bounded, no Lean).
+    #[arg(long, conflicts_with_all = ["ram", "ram_top", "width"])]
+    power_up: bool,
+    /// Reset edges held before the power-up comparison starts.
+    #[arg(long, default_value_t = 1, requires = "power_up")]
+    reset_cycles: u32,
+    /// Compare output PORT only while SIGNAL is high (PORT=SIGNAL) or low (PORT=!SIGNAL).
+    #[arg(long, value_name = "PORT=SIGNAL", requires = "power_up")]
+    valid: Vec<String>,
     #[command(flatten)]
     trace: trace::TraceArgs,
 }
@@ -171,6 +181,9 @@ impl FifoShape {
     }
 }
 
+// Lowering for one clock. Keeps registers without reset as free state.
+const SINGLE_CLOCK: &str = "async2sync\nopt -keepdc\ndffunmap";
+
 fn execute(dir: &Path, tool: &str, args: &[&str]) -> Result<()> {
     let status = Command::new(tool)
         .args(args)
@@ -187,6 +200,20 @@ fn execute(dir: &Path, tool: &str, args: &[&str]) -> Result<()> {
 pub fn run(args: Args) -> Result<()> {
     let ms = MultiSource::from_files(&args.files)?;
     let (ast, symbols, overloads) = run_check_multi(&ms)?;
+    if args.power_up {
+        let mut codegen = Codegen::new(&symbols, &ast, overloads).with_suppress_auto_sva(true);
+        return powerup::run(
+            &ast,
+            &mut codegen,
+            powerup::Request {
+                top: args.top.as_deref(),
+                cycles: args.reset_cycles,
+                valid: &args.valid,
+                plan: &args.trace.plan(&args.out_dir),
+                out_dir: args.out_dir,
+            },
+        );
+    }
     let pool_module = |name: &str| {
         args.ram.is_some()
             && args.top.as_deref().is_none_or(|top| top == name)
@@ -393,7 +420,7 @@ pub fn run(args: Args) -> Result<()> {
     let lower = if dual {
         "clk2fflogic\nopt_clean"
     } else {
-        "async2sync\nopt -keepdc\ndffunmap"
+        SINGLE_CLOCK
     };
     // Keep proof signals observable even if faulty RTL bypasses a stage.
     let keep = if dual {

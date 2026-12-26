@@ -29,6 +29,8 @@ after reset. They therefore reject an unreset policy register even when no
 output can observe it, and policy extraction reports it as an unsupported
 transition. Use `--power-up` to prove separately that
 [no output depends on power-up state](#power-up-independence-of-the-controllers).
+For a plain module, `arch prove --power-up` runs a
+[bounded search](#power-up-search-for-plain-modules) for the same dependence.
 
 The FIFO, arbiter, pipeline, wait-stage and BufMgrSm tests each inject a flag
 without reset that is only ever set and gates an output. Every such design is
@@ -576,6 +578,9 @@ share one row, such as `ram.mem[0..15]`. The table shows the last 12
 cycles and at most 32 signals, and its last line says what was left to the
 waveform. A register that a Yosys pass keeps under a generated name, as in a
 dual-clock FIFO, shows under its own net name among the other signals.
+When several theorems fail on a run that prints the same, the table appears
+under the first of them and each later verdict names that theorem instead.
+Each verdict keeps its own waveform.
 
 Only a step obligation is restated: a theorem that destructures a state `s`,
 or `s` and its successor `t`. For any other failed theorem, or when Lean
@@ -1008,6 +1013,176 @@ checks that each change flips the result.
 cargo test --test prove_equiv_cli power_up -- --include-ignored
 (cd proofs/lean_yosys && lake env lean -s131072 ../../power-up-proof/PowerUp.lean)
 ```
+
+## Power-up search for plain modules
+
+`arch prove --power-up` searches one module for an output that depends on
+power-up state. It is a bounded search with Yosys and z3. It does not use Lean
+and it is not a proof: finding nothing only covers the searched depth.
+
+```sh
+target/debug/arch prove --power-up tests/prove_power_up/SmallCache.arch \
+  --valid entry=hit --trace-depth 8
+```
+
+```text
+POWER-UP SmallCache: two copies receive the same inputs from different power-up states. Reset rst is high in the first 1 cycle(s), counted from 0, and low afterwards.
+POWER-UP SmallCache: comparing 4 output(s), of which entry while hit is high.
+POWER-UP SmallCache: no compared output differs within 8 cycles after reset. This search is bounded. It is not a proof.
+```
+
+The command builds every given file, flattens the selected module and
+instantiates it twice on shared inputs. Registers and memories start
+unconstrained in both copies. An `init` value is not a reset, so it is
+ignored here. Reset holds for the first `--reset-cycles` edges
+(default 1) and stays released afterwards. Each output must then be equal in
+the two copies. `--trace-depth` sets how many cycles after reset are searched
+(default 20). Pass `--top` when the input holds several modules; instances of
+modules from the other files are included.
+
+When an output differs the command names it with the cycle and a waveform,
+removes it from the comparison and searches again, for at most eight outputs.
+It then exits with an error:
+
+```text
+POWER-UP SmallCache: data while ready is high differs in cycle 1, waveform kept/smallcache_powerup0.vcd
+Error: 1 output(s) of SmallCache depend on power-up state; no other differs within 8 cycles after reset
+```
+
+In the waveform the two copies are `gold` and `gate`. Without `--out-dir`
+the waveform is copied to a kept temporary directory.
+
+**Which outputs count, and when.** An output is compared in every cycle
+unless it has a qualifier:
+
+- `--valid PORT=SIGNAL` compares `PORT` only while `SIGNAL` is high.
+  `PORT=!SIGNAL` compares it while `SIGNAL` is low. `SIGNAL` is a one-bit port
+  or internal signal of the selected module, read from the first copy.
+- A registered output declared with `guard g` is compared only while `g` is
+  high. `--valid` for the same port replaces this.
+
+A `guard` on an internal register does not qualify any output. A data output
+that is driven straight from unreset storage, such as `entry` above, differs
+at once unless it is qualified.
+
+**Input assumptions.** Every `assume name: expr;` of the top module
+constrains the inputs of both copies in each cycle outside reset, and the
+report lists the names. An assumption inside an instantiated module is not
+used, because it speaks about signals that the design around it drives; the
+report lists those as `not assuming Module.name`. Without one the search is free to drive any input
+sequence. `tests/prove_power_up/TwoSlotQueue.arch` passes only because it
+assumes that the environment never pops while empty. The assertions of the
+design itself are ignored.
+
+An assumption is one condition on the current cycle, optionally written
+`a |-> b`. A rule over several cycles keeps its history in a
+[`ghost` block](ARCH_HDL_Specification.md), which the search keeps in both
+copies although synthesis skips it.
+`tests/prove_power_up/GhostRule.arch` reads an unreset register only after
+the first write, and its ghost register records that a write happened. The
+command refuses an assumption with `|=>` or `$past` instead of dropping it.
+
+**A clean result is checked for being empty.** Before comparing, the command
+asks for one run that satisfies the assumptions up to the last searched cycle,
+and one run in which each qualifier holds. If there is none it stops with
+`no run of M satisfies its assumptions` or `S is never high within the
+searched depth`, because nothing would have been compared.
+
+**Limits.**
+
+- The module needs exactly one `Clock` input and one `Reset` input. Every
+  register steps on the rising edge of that clock in the model, so the command
+  refuses a design with a register on the falling edge and any input module
+  that has a clock output. A clock derived in another way is not detected and
+  is not modelled correctly.
+- The search stops after 60 seconds per run. An exhausted search over even a
+  small memory grows quickly with depth, so lower `--trace-depth` for
+  memories. Building the model stops after 300 seconds, which large memories
+  reach.
+- Reset is not asserted again after it is released.
+- Qualifiers come from the command line or a registered output's `guard`.
+  There is no per-element guard, so the qualifier for a memory read has to be
+  a signal that already exists in the design.
+
+`cargo test --release --test prove_cli power_up -- --include-ignored` runs the
+regressions. They mutate the cache to return its entry on a miss and remove
+the queue's assumption, and require both to be reported.
+
+## A FIFO and a linked-list queue deliver the same stream
+
+```sh
+target/debug/arch prove-equiv --gold tests/fifo_queue.arch --gate tests/linklist_queue.arch
+cargo test --test prove_equiv_cli queue_stream -- --include-ignored
+```
+
+When one file holds a single-clock `fifo` and the other a linklist queue of
+the shape described below, `prove-equiv` compares the words they deliver. The
+two are not compared cycle by cycle: the FIFO pops in the cycle of its
+handshake and the linklist answers a delete two cycles later.
+
+**Events.**
+
+| | accepted word | delivered word |
+|---|---|---|
+| `fifo` | `push_data` when `push_valid && push_ready` | `pop_data` when `pop_valid && pop_ready` |
+| linklist | `insert_tail_req_data` when `insert_tail_req_valid && insert_tail_req_ready` | `delete_head_resp_data` when `delete_head_resp_valid` |
+
+**Theorem.** Take any run of the FIFO from reset and any run of the linklist
+from reset. `QueueStream.same_stream` states: if the two accepted streams
+agree, then the two delivered streams agree. Two streams agree when, for any
+two cycle counts, the words one has produced so far are a prefix of the words
+the other has produced so far. `QueueStream.same_word` reads this by
+position: the k-th delivered word is the same on both sides once both have
+delivered it.
+
+The two runs have separate cycle counts and are unrelated except through that
+hypothesis. Nothing is assumed about inputs matching in any cycle, about when
+either side is offered words, or about when either sink takes them.
+
+Linklist responses are counted from the second cycle after reset.
+`no_early_response` states that the first cycle carries none, so no delivery
+is left out.
+
+Three further statements:
+
+- `same_contents`: after equal accepted lists, delivered words followed by
+  stored words are equal on both sides.
+- `drained`: after equal accepted lists, two empty queues have delivered equal
+  lists.
+- `fifo_catches_up`: if the FIFO's sink is fair and the FIFO has accepted what
+  the linklist accepted, the FIFO eventually delivers everything the linklist
+  has delivered.
+
+**How it is proved.** The generated file `Equiv.lean` holds the FIFO proof
+and the linklist proof that `arch prove` produces, each against its own
+exported model, followed by
+[QueueStream.lean.in](../proofs/lean_yosys/Prove/QueueStream.lean.in). Both
+proofs end in `accepted = delivered ++ stored`. The comparison is
+`YosysLean.Fifo.agree_delivered`: two lists that are each a prefix of agreeing
+lists agree. It adds no solver obligation, and its strength is that of the
+two per-design theorems. Depth does not enter the statement, so the two
+depths may differ. The word widths must be equal.
+
+**Not claimed.** The reverse of `fifo_catches_up` is not proved, because the
+linklist has no fairness theorem. No statement relates the two designs'
+ready signals, status flags, latency or throughput.
+
+**Regression.** Four RTL changes on each side are rejected with a
+counterexample in that side's step law: on the FIFO an inverted word, accepting when full, swapped
+neighbours at the output and a read pointer that does not advance; on the
+linklist an inverted word, the old free-count update, a wrong successor and
+`full` tied low. The `full` change changes no delivered word. It is rejected by
+the linklist's status conjunct, and with that conjunct removed the stream
+theorem still checks on the changed RTL. A ninth change makes the linklist
+raise `delete_head_resp_valid` in the cycle after reset; only
+`no_early_response` rejects it. Five changes to the statement are
+also rejected: dropping the hypothesis on accepted words, counting an offered
+word as accepted on either side, counting a valid FIFO word as delivered
+without `pop_ready`, and reading the linklist response inverted.
+
+The proof takes about 3 seconds for the two depth-4 fixtures, and about 10
+seconds for `tests/axi_dma/S2mmFifo.arch` (depth 16) against
+`tests/cvdp/hw_task_queue.arch` (depth 8), both 32 bits wide.
 
 ## Latency-aligned FP32 pipelines
 

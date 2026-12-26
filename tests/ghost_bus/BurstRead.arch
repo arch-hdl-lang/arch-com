@@ -1,0 +1,38 @@
+// A read burst: one address beat asks for `ar_len + 1` data beats, and the
+// last of them carries `r_last`. The rules need to count beats, which neither
+// side of the bus is obliged to do, so the count lives in a ghost block.
+//
+// Rules are written from the initiator's side: `assert` is its duty and
+// `assume` is what it may rely on. A `target` port swaps the two.
+bus BurstRead
+  param LEN_W: const = 4;
+
+  ar_valid: out Bool;
+  ar_ready: in Bool;
+  ar_len: out UInt<LEN_W>;
+  r_valid: in Bool;
+  r_ready: out Bool;
+  r_last: in Bool;
+  r_data: in UInt<8>;
+
+  ghost Beats
+    reg open: Bool reset => false;
+    reg left: UInt<LEN_W> reset => 0;
+    seq
+      if ar_valid and ar_ready
+        open <= true;
+        left <= ar_len;
+      elsif r_valid and r_ready
+        if left == 0
+          open <= false;
+        else
+          left <= left -% 1;
+        end if
+      end if
+    end seq
+  end ghost Beats
+
+  assert one_burst_at_a_time: (not ar_valid) or (not open);
+  assume no_stray_beat: (not r_valid) or open;
+  assume last_on_final_beat: (not r_valid) or (r_last == (left == 0));
+end bus BurstRead
