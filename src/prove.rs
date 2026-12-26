@@ -181,6 +181,9 @@ impl FifoShape {
     }
 }
 
+// Lowering for one clock. Keeps registers without reset as free state.
+const SINGLE_CLOCK: &str = "async2sync\nopt -keepdc\ndffunmap";
+
 fn execute(dir: &Path, tool: &str, args: &[&str]) -> Result<()> {
     let status = Command::new(tool)
         .args(args)
@@ -417,7 +420,7 @@ pub fn run(args: Args) -> Result<()> {
     let lower = if dual {
         "clk2fflogic\nopt_clean"
     } else {
-        "async2sync\nopt -keepdc\ndffunmap"
+        SINGLE_CLOCK
     };
     // Keep proof signals observable even if faulty RTL bypasses a stage.
     let keep = if dual {
