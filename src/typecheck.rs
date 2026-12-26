@@ -12290,7 +12290,11 @@ pub fn linklist_queue_pair(l: &crate::ast::LinklistDecl) -> bool {
 /// linked nodes separately from the free list: `empty`, `length`, the delete
 /// ready and the first-node test follow the chain, and `full` follows the pool.
 pub fn linklist_counts_nodes(l: &crate::ast::LinklistDecl) -> bool {
-    let has = |names: &[&str]| l.ops.iter().any(|op| names.contains(&op.name.name.as_str()));
+    let has = |names: &[&str]| {
+        l.ops
+            .iter()
+            .any(|op| names.contains(&op.name.name.as_str()))
+    };
     linklist_num_heads(l) == 1
         && has(&["alloc"])
         && has(&[
