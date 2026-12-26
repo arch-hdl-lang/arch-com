@@ -212,6 +212,11 @@ pub(crate) fn emit_bus_interface(b: &BusDecl) -> String {
         }
         s.push_str("  end generate_if\n");
     }
+    // Rules and their ghost code go in verbatim: a module compiled against
+    // this stub gets the same assertions as one compiled against the source.
+    for text in &b.rules_source {
+        s.push_str(&format!("  {text}\n"));
+    }
     s.push_str(&format!("end bus {name}\n"));
     s
 }

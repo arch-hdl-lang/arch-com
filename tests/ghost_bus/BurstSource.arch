@@ -1,0 +1,31 @@
+// Target. It answers each address beat with `ar_len + 1` data beats and
+// marks the last one.
+module BurstSource
+  port clk: in Clock<SysDomain>;
+  port rst: in Reset<Sync>;
+  port rd: target BurstRead;
+  port value: in UInt<8>;
+
+  reg sending: Bool reset rst => false;
+  reg left: UInt<4> reset rst => 0;
+
+  comb
+    rd.ar_ready = not sending;
+    rd.r_valid = sending;
+    rd.r_last = left == 0;
+    rd.r_data = value;
+  end comb
+
+  seq on clk rising
+    if rd.ar_valid and (not sending)
+      sending <= true;
+      left <= rd.ar_len;
+    elsif sending and rd.r_ready
+      if left == 0
+        sending <= false;
+      else
+        left <= left -% 1;
+      end if
+    end if
+  end seq
+end module BurstSource
