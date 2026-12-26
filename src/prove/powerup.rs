@@ -39,6 +39,31 @@ fn balanced(text: &str) -> Option<(&str, &str)> {
     None
 }
 
+/// Rewrite a same-cycle implication as a plain expression. `None` for a
+/// property that needs more than the current cycle.
+fn implication(held: &str) -> Option<String> {
+    if held.contains("|=>") || held.contains("$past") {
+        return None;
+    }
+    let Some(at) = held.find("|->") else {
+        return Some(held.to_owned());
+    };
+    let (when, then) = (held[..at].trim(), held[at + 3..].trim());
+    let level = |text: &str| {
+        text.chars().try_fold(0i32, |depth, c| match c {
+            '(' => Some(depth + 1),
+            ')' if depth == 0 => None,
+            ')' => Some(depth - 1),
+            _ => Some(depth),
+        })
+    };
+    // Only an implication outside every parenthesis splits the property.
+    if level(when) != Some(0) || level(then) != Some(0) || then.contains("|->") {
+        return None;
+    }
+    Some(format!("!({when}) || ({then})"))
+}
+
 /// Rewrite one emitted `assume property` into the immediate form that the
 /// Yosys Verilog frontend reads, keeping its label as the cell name.
 fn assumption(line: &str) -> Option<String> {
@@ -49,21 +74,24 @@ fn assumption(line: &str) -> Option<String> {
     }
     let (_clock, rest) = balanced(body.strip_prefix('@')?)?;
     let rest = rest.trim_start();
-    let statement = match rest.strip_prefix("disable iff ") {
+    let (off, held) = match rest.strip_prefix("disable iff ") {
         Some(rest) => {
             let (off, held) = balanced(rest)?;
-            format!(
-                "  always @* if (!({off})) {label}: assume ({});\n",
-                held.trim()
-            )
+            (Some(off), held)
         }
-        None => format!("  always @* {label}: assume ({rest});\n"),
+        None => (None, rest),
+    };
+    let held = implication(held.trim())?;
+    let statement = match off {
+        Some(off) => format!("  always @* if (!({off})) {label}: assume ({held});\n"),
+        None => format!("  always @* {label}: assume ({held});\n"),
     };
     Some(statement)
 }
 
 /// Drop the simulation-only regions of the emitted SystemVerilog, which Yosys
-/// cannot parse, but keep every input assumption inside them.
+/// cannot parse. Ghost code stays, because assumptions read it, and so does
+/// every input assumption.
 ///
 /// Only the assumptions of `top` constrain the search. One inside an
 /// instantiated module speaks about signals that the design around it drives,
@@ -73,7 +101,7 @@ fn synthesizable(rtl: &str, top: &str) -> Result<(String, Vec<String>)> {
     let mut text = String::new();
     let mut skipped = Vec::new();
     let mut module = "";
-    let mut hidden = false;
+    let (mut hidden, mut ghost) = (false, false);
     for line in rtl.lines() {
         if let Some(rest) = line.strip_prefix("module ") {
             module = rest
@@ -84,16 +112,25 @@ fn synthesizable(rtl: &str, top: &str) -> Result<(String, Vec<String>)> {
         if line.contains("synopsys translate_off") {
             hidden = true;
         } else if line.contains("synopsys translate_on") {
-            hidden = false;
-        } else if !hidden {
+            (hidden, ghost) = (false, false);
+        } else if hidden && line.trim() == arch::ghost::REGION {
+            ghost = true;
+        } else if !hidden || ghost {
             text.push_str(line);
             text.push('\n');
         } else if line.contains("assume property") && module != top {
             let label = line.trim().split(':').next().unwrap_or_default();
             skipped.push(format!("{module}.{label}"));
         } else if line.contains("assume property") {
-            let statement = assumption(line)
-                .ok_or_else(|| miette!("unsupported assumption: {}", line.trim()))?;
+            let statement = assumption(line).ok_or_else(|| {
+                miette!(
+                    "--power-up cannot use this assumption: {}. It supports a \
+                     same-cycle condition, with at most one `|->` outside \
+                     parentheses. State a rule over several cycles with a \
+                     register in a ghost block",
+                    line.trim()
+                )
+            })?;
             text.push_str(&statement);
         }
     }
@@ -541,5 +578,66 @@ write_smt2 -wires {stem}_pair.smt2
             "{differing} output(s) of {name} depend on power-up state; \
              the search stopped there"
         ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn implication_becomes_a_same_cycle_condition() {
+        assert_eq!(implication("!rd || seen").as_deref(), Some("!rd || seen"));
+        assert_eq!(
+            implication("rd && (a || b) |-> seen[0]").as_deref(),
+            Some("!(rd && (a || b)) || (seen[0])")
+        );
+        // Anything that is not one implication over the current cycle.
+        for held in [
+            "rd |=> seen",
+            "rd != $past(rd)",
+            "(rd |-> seen) && en",
+            "a |-> b |-> c",
+        ] {
+            assert_eq!(implication(held), None, "{held}");
+        }
+    }
+
+    #[test]
+    fn only_ghost_code_and_assumptions_survive_hidden_regions() {
+        let rtl = format!(
+            "module M;
+  logic design;
+  // synopsys translate_off
+  {}
+  logic seen;
+  // synopsys translate_on
+  // synopsys translate_off
+  rule: assume property (@(posedge clk) disable iff (rst) rd |-> seen);
+  check: assert property (@(posedge clk) design) else $fatal(1, \"x\");
+  logic simulation_only;
+  // synopsys translate_on
+endmodule
+",
+            arch::ghost::REGION
+        );
+        assert_eq!(
+            synthesizable(&rtl, "M").unwrap().0,
+            "module M;
+  logic design;
+  logic seen;
+  always @* if (!(rst)) rule: assume (!(rd) || (seen));
+endmodule
+"
+        );
+        // Seen from another top, `M` is an instance: its assumption is not used.
+        let (inside, skipped) = synthesizable(&rtl, "Top").unwrap();
+        assert!(!inside.contains("assume"), "{inside}");
+        assert_eq!(skipped, ["M.rule"]);
+        let refused = synthesizable(&rtl.replace("|->", "|=>"), "M").unwrap_err();
+        assert!(
+            refused.to_string().contains("cannot use this assumption"),
+            "{refused}"
+        );
     }
 }

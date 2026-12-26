@@ -501,7 +501,7 @@ end inst u
 
 Hierarchical refs **FORBIDDEN**: `inst_name.port` is a compile error. Connect outputs with `-> wire` and use `wire` in enclosing scope.
 
-**`ghost` — modeling state for rules (module only).** History a rule needs but the design does not keep goes in a ghost block; synthesis skips it (`translate_off`), `arch sim` and `arch formal` compile it like any other module code.
+**`ghost` — modeling state for rules (module only).** History a rule needs but the design does not keep goes in a ghost block; synthesis skips it (`translate_off`), `arch sim`, `arch formal` and `arch prove --power-up` keep it.
 
 ```
 ghost Beats                               // reg, wire, let, comb, seq only

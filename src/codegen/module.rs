@@ -638,7 +638,7 @@ impl<'a> Codegen<'a> {
             }
             if i == ghost_start {
                 self.line("// synopsys translate_off");
-                self.line("// Ghost code: read only by assertions, skipped by synthesis.");
+                self.line(crate::ghost::REGION);
                 // Declare every ghost `let` first: one may read a later one.
                 for later in &body_items[i..] {
                     let ModuleBodyItem::LetBinding(l) = later else {

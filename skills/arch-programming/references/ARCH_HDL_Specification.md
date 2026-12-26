@@ -8919,7 +8919,7 @@ end ghost Beats
 assert last_on_final_beat: (not (active and r_valid)) or (r_last == final_beat);
 ```
 
-`arch build` emits ghost code inside `// synopsys translate_off` / `translate_on`, after the design's own logic and before the assertions that read it, so a synthesis tool reads exactly the design that has no ghost block. `arch sim` and `arch formal` compile it like any other module code. Four rules make skipping it sound, and each is a compile error:
+`arch build` emits ghost code inside `// synopsys translate_off` / `translate_on`, after the design's own logic and before the assertions that read it, so a synthesis tool reads exactly the design that has no ghost block. `arch sim` and `arch formal` compile it like any other module code, and `arch prove --power-up` keeps it so that an `assume` can read it. Four rules make skipping it sound, and each is a compile error:
 
 1. **Only `assert`, `assume`, `cover` and ghost code may read or assign a ghost signal.** A design `let`, `comb`, `seq`, instance connection (input or output) or `guard` that names one is rejected.
 2. **Ghost code may assign only ghost signals.** It reads design signals freely.
