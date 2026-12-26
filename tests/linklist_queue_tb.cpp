@@ -10,6 +10,11 @@
 #include <cstdio>
 #include <deque>
 
+// Slots in the queue under test; another testbench may set it before including this file.
+#ifndef QUEUE_DEPTH
+#define QUEUE_DEPTH 4
+#endif
+
 static VLinkQueue dut;
 static std::deque<unsigned> model;
 static int fail = 0, inserts = 0, deletes = 0;
@@ -22,7 +27,7 @@ static void cycle(bool insert, unsigned word, bool remove) {
     dut.clk = 0;
     dut.eval();
     // Status is undefined until the first reset edge.
-    if (!dut.rst && (dut.length != model.size() || dut.empty != model.empty() || dut.full != (model.size() == 4))) {
+    if (!dut.rst && (dut.length != model.size() || dut.empty != model.empty() || dut.full != (model.size() == QUEUE_DEPTH))) {
         if (++fail < 10) printf("  FAIL: status length=%d empty=%d full=%d, expected %zu\n",
                                 (int)dut.length, (int)dut.empty, (int)dut.full, model.size());
     }

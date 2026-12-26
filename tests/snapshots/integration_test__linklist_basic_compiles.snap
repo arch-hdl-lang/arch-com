@@ -33,6 +33,10 @@ module TaskQueue #(
   logic [CNT_W-1:0]    _fl_rdp;
   logic [CNT_W-1:0]    _fl_wrp;
   logic [CNT_W-1:0]    _fl_cnt;
+  logic [CNT_W-1:0]    _fl_rdp_nxt;
+  logic [CNT_W-1:0]    _fl_wrp_nxt;
+  assign _fl_rdp_nxt = (_fl_rdp[HANDLE_W-1:0] == HANDLE_W'(DEPTH - 1)) ? '0 : _fl_rdp + 1'b1;
+  assign _fl_wrp_nxt = (_fl_wrp[HANDLE_W-1:0] == HANDLE_W'(DEPTH - 1)) ? '0 : _fl_wrp + 1'b1;
   
   // Payload and link RAMs
   DATA                 _data_mem [0:DEPTH-1];
@@ -87,7 +91,7 @@ module TaskQueue #(
       
       // ── alloc ─────────────────────────────────────────
       if (alloc_req_valid && !(_fl_cnt == '0)) begin
-        _fl_rdp <= _fl_rdp + 1'b1;
+        _fl_rdp <= _fl_rdp_nxt;
         _fl_cnt <= _fl_cnt - 1'b1;
         _ctrl_alloc_resp_v <= 1'b1;
         _ctrl_alloc_resp_handle <= _fl_mem[_fl_rdp[HANDLE_W-1:0]];
@@ -96,7 +100,7 @@ module TaskQueue #(
       // ── free ─────────────────────────────────────────
       if (free_req_valid) begin
         _fl_mem[_fl_wrp[HANDLE_W-1:0]] <= free_req_handle;
-        _fl_wrp <= _fl_wrp + 1'b1;
+        _fl_wrp <= _fl_wrp_nxt;
         _fl_cnt <= _fl_cnt + 1'b1;
       end
       
@@ -107,7 +111,7 @@ module TaskQueue #(
         _ctrl_delete_head_busy <= 1'b1;
       end else if (_ctrl_delete_head_busy) begin
         _fl_mem[_fl_wrp[HANDLE_W-1:0]] <= _ctrl_delete_head_slot;
-        _fl_wrp <= _fl_wrp + 1'b1;
+        _fl_wrp <= _fl_wrp_nxt;
         _fl_cnt <= _fl_cnt + 1'b1;
         _head_r <= _next_mem[_ctrl_delete_head_slot];
         _ctrl_delete_head_resp_v <= 1'b1;
