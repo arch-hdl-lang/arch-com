@@ -2028,3 +2028,40 @@ a bypassed synchronizer stage and a wrong clock.
 ```sh
 cargo test --test prove_cli -- --include-ignored --nocapture
 ```
+
+## Running the proof tests
+
+The tests that run Yosys and Lean are `#[ignore]`d, so a plain `cargo test`
+passes on a machine without those tools. `scripts/run_prove_tests.sh` runs
+them. It needs `cargo`, `lake`, `yosys`, `yosys-smtbmc` and `z3` on PATH and
+fails if one is missing.
+
+```sh
+scripts/run_prove_tests.sh quick   # one proof-and-mutation test per kind of design
+scripts/run_prove_tests.sh full    # everything except the two 20-30 minute tests
+scripts/run_prove_tests.sh all     # everything; needs about 18 GiB of memory
+```
+
+The script builds the Lean library once, builds the two test binaries once,
+then runs each test as its own process, `JOBS` at a time (default 2), and
+prints the time and peak memory of each. One Lean proof uses one core and
+about 2 to 2.7 GiB. A few equivalence tests start up to six proofs at once on
+their own threads; the script runs those one at a time. A single test can
+still be run directly with `cargo test --test prove_cli <name> --
+--include-ignored`.
+
+In CI the same script runs from `.github/workflows/prove-tests.yml`, which is
+separate from the required `cargo test` gate and is not a required check:
+
+| Tier | When |
+|---|---|
+| `quick` | Pull requests and pushes to `main` that touch `src/prove.rs`, `src/prove/**`, `src/codegen/**`, `proofs/lean_yosys/**`, the two test files, `tests/prove_equiv/**`, the script or the workflow |
+| `full` | Nightly, and on manual dispatch |
+
+The `quick` tier takes about 5 minutes and `full` about 27. The two tests
+that only `all` runs (`gating_axi_dma_multi`, `gating_axi_dma_thread`) take
+over 20 minutes each and 12 to 18 GiB, and are run locally.
+
+The workflow pins Yosys and z3 to one dated OSS CAD Suite release and Lean to
+`proofs/lean_yosys/lean-toolchain`. To move either pin, change it in the
+workflow or the toolchain file and run the `full` tier by manual dispatch.
