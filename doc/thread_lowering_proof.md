@@ -388,7 +388,8 @@ edge):
    - If `K_i[s]` has one conditional transition `c`, `c` is true, and its
      resolved successor `u` is an eligible simple conditional state (not
      folded, lock-guarded, multi-transition, counter-wait, unconditional, or a
-     terminal self-loop), the thread also contributes `K_i[u].comb`. A
+     terminal self-loop) that reads no register assigned by `K_i[s]`, directly
+     or through combinational logic, the thread also contributes `K_i[u].comb`. A
      distinct conditional terminal successor remains eligible. This is the
      canonical atomic-overlap rule from the thread specification §20.15.
    - For `shared(or)` signals, multiple drivers are OR-reduced.
