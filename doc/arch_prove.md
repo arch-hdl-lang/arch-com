@@ -7,7 +7,7 @@ The command builds its Lean dependencies automatically. With an installed
 `--lean-project /path/to/arch-com/proofs/lean_yosys` from the matching revision.
 
 Pass the source files needed to elaborate a design. If there are several
-FIFOs, pipelines or arbiters, the CLI lists their names. Use `--top` to select one.
+FIFOs, linklists, pipelines or arbiters, the CLI lists their names. Use `--top` to select one.
 By default the proof covers the selected construct in isolation. Use
 [`--ram`](#reading-an-arch-ram) to compose a wait pipeline with a RAM or prove the
 [banked BufMgr](#banked-bufmgr-shared-queues) or [BufMgrSm](#bufmgrsm-shared-queues) shared queues.
@@ -1808,6 +1808,79 @@ The suite covers the standalone QoS policy and 18 generated NIC400 locks,
 plus built-in priority and round-robin examples. Mutations must yield
 concrete counterexamples for multiple grants, incorrect QoS, corrupted
 grant history, reversed fixed priority, a stuck pointer and incorrect release.
+
+## Linked-list queues
+
+```sh
+target/debug/arch prove tests/linklist_queue.arch --out-dir queue-proof
+target/debug/arch prove tests/cvdp/hw_task_queue.arch
+target/debug/arch prove examples/pkt_queue.arch --top TaskQueue
+cargo test --test prove_cli linklist -- --include-ignored
+```
+
+A `linklist` with exactly `op insert_tail` then `op delete_head` is a queue
+whose words sit in a shared pool and are chained through `_next_mem`. The
+proof covers `kind singly` with `track tail: true`, one head, a literal
+`DEPTH` of 4 or 8, a `UInt` payload of 1 to 64 bits, a synchronous reset,
+two-cycle ops and the `empty`, `full` and `length` ports. Other op sets,
+doubly linked and circular kinds and `NUM_HEADS` are refused before any tool
+runs.
+
+**What is proved.** An insert is counted in the cycle its request is
+accepted, and a delete in the cycle its response is valid.
+
+- **Order and payload.** `Linklist.ordered_payloads` states that the accepted
+  insert words equal the delete responses followed by the words still stored,
+  in order, for every run from reset.
+- **Conservation.** `Linklist.conservation` gives the same statement for
+  counts.
+- **Status and handshakes.** `Linklist.status` states that at most `DEPTH`
+  words are stored, `length` equals that number, `full` and `empty` match it,
+  an insert is ready exactly when no insert is busy and a slot is free, and a
+  delete is ready exactly when no delete is busy and a word is stored.
+- **Latency.** `Linklist.responses` states that each accepted request is
+  answered two cycles later.
+
+**Stored words.** The stored words are the linked nodes followed by an insert
+that holds a slot but is not linked yet. The i-th node is found by following
+`_next_mem` from the head i times, written out for the fixed depth so that
+the step obligations are bit-vector goals. The invariant states that the free
+list entries, the linked nodes and a slot awaiting its link are pairwise
+distinct, that the tail register names the last linked node, and that a busy
+delete holds the head and its word. One step is lifted to lists by
+`YosysLean.Fifo.shift`, and to runs by the same history lemmas as the FIFO
+proof.
+
+**The payload type.** Yosys does not read `parameter type`, so the proof
+replaces the payload type name in the emitted text with its width. Nothing
+else in the module changes, and `linklist.sv` in the output directory is the
+text that was proved.
+
+**Overlap.** The two ops may overlap in every phase. This proof found that
+the emitted RTL lost an insert accepted in the cycle a delete finished,
+because both controllers assigned the free count, and that a delete accepted
+while the first node was being linked read a stale head. On that RTL the step
+obligation fails four cycles after reset, with a waveform. The queue shape
+now uses one update for the free count, decides whether an insert is first
+when it links, and lets a delete read the node being linked. `req_ready` is
+unchanged. `arch sim` applies the same handling, and
+[linklist_queue_tb.cpp](../tests/linklist_queue_tb.cpp) checks both cases and
+20,000 random cycles against a reference queue.
+
+The regression restores the old free-count update, removes the head
+forwarding, ignores the finishing delete when deciding whether an insert is
+first, freezes the tail, inverts the stored word, frees a linked slot, follows
+the wrong link, ties `full` low and adds a flag without reset. Each is
+rejected with a counterexample.
+
+**Scope.** The proof takes about 4 seconds at depth 4 and 15 seconds at
+depth 8 with 32-bit words. The number of distinctness clauses grows with the
+square of the depth, and depth 16 was not measured. Depth 2 is refused
+because the generated proof does not type-check with one-bit handles. There is no
+fairness theorem: nothing is proved about a delete eventually being
+requested. Linklists with any other op set keep their sequential controllers
+and are not covered. Their controllers share the free count and head
+registers in the same way, so overlapping ops on them are unverified.
 
 ## FIFOs
 

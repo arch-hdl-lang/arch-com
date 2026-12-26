@@ -22,6 +22,44 @@ theorem ordered (empty : pending 0 = [])
   | zero => simp [history,empty]
   | succ k ih => simp only [history,ih,List.append_assoc,move k]
 
+/-- One step of a queue held in indexed storage: an optional removal at
+    the front and an optional addition at the back. -/
+theorem shift {old new : Nat → α} {d e : Nat} {g p : Bool} {x y : α}
+    (pos : g = true → d ≠ 0) (head : g = true → x = old 0)
+    (size : e = d - g.toNat + p.toNat)
+    (keep : ∀ i, i < d - g.toNat → new i = old (i + g.toNat))
+    (add : p = true → new (d - g.toNat) = y) :
+    (if g then [x] else []) ++ List.ofFn (fun i : Fin e => new i) =
+      List.ofFn (fun i : Fin d => old i) ++ (if p then [y] else []) := by
+  subst size
+  have front : (if g then [x] else []) ++ List.ofFn (fun i : Fin (d - g.toNat) => new i) =
+      List.ofFn (fun i : Fin d => old i) := by
+    apply List.ext_getElem
+    · cases g
+      · simp
+      · have := pos rfl; simp; omega
+    intro i h1 h2
+    cases g
+    · simp at h1; simpa using keep i (by simpa using h1)
+    · cases i with
+      | zero => simpa using head rfl
+      | succ i =>
+        have b : i < d - 1 := by simp at h1; omega
+        simpa using keep i (by simpa using b)
+  have back : List.ofFn (fun i : Fin (d - g.toNat + p.toNat) => new i) =
+      List.ofFn (fun i : Fin (d - g.toNat) => new i) ++ (if p then [y] else []) := by
+    cases p
+    · simp
+    · apply List.ext_getElem
+      · simp [-List.ofFn_succ]
+      intro i h1 h2
+      by_cases lt : i < d - g.toNat
+      · simp [-List.ofFn_succ, lt]
+      · have eq : i = d - g.toNat := by simp [-List.ofFn_succ] at h1; omega
+        subst eq
+        simpa [-List.ofFn_succ, List.getElem_append] using add rfl
+  rw [back, ← List.append_assoc, front]
+
 /-- Once a word is waiting, the sink must eventually offer readiness.
     If other words arrive meanwhile, they cannot delay the fixed prefix. -/
 theorem delivery (ready : Nat → Prop)

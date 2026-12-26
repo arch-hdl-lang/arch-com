@@ -47,7 +47,6 @@ module TaskQueue #(
   logic _ctrl_insert_tail_busy;
   logic _ctrl_insert_tail_resp_v;
   logic [2:0] _ctrl_insert_tail_resp_handle;
-  logic _ctrl_insert_tail_was_empty;
   
   // delete_head controller registers
   logic _ctrl_delete_head_busy;
@@ -67,6 +66,13 @@ module TaskQueue #(
   assign delete_head_req_ready = !_ctrl_delete_head_busy && !(_fl_cnt == CNT_W'(DEPTH));
   assign delete_head_resp_valid = _ctrl_delete_head_resp_v;
   assign delete_head_resp_data = _ctrl_delete_head_resp_data;
+  
+  logic _ll_ins_take, _ll_del_give, _ll_ins_first;
+  logic [HANDLE_W-1:0] _ll_head;
+  assign _ll_ins_take = !_ctrl_insert_tail_busy && insert_tail_req_valid && !(_fl_cnt == '0);
+  assign _ll_del_give = _ctrl_delete_head_busy;
+  assign _ll_ins_first = (_fl_cnt == CNT_W'(DEPTH - 1)) || (_ll_del_give && _fl_cnt == CNT_W'(DEPTH - 2));
+  assign _ll_head = (_ctrl_insert_tail_busy && _fl_cnt == CNT_W'(DEPTH - 1)) ? _ctrl_insert_tail_resp_handle : _head_r;
   
   integer _ll_i;
   always_ff @(posedge clk) begin
@@ -91,31 +97,29 @@ module TaskQueue #(
         _ctrl_insert_tail_resp_handle <= _fl_mem[_fl_rdp[HANDLE_W-1:0]];
         _data_mem[_fl_mem[_fl_rdp[HANDLE_W-1:0]]] <= insert_tail_req_data;
         _fl_rdp <= _fl_rdp + 1'b1;
-        _fl_cnt <= _fl_cnt - 1'b1;
-        _ctrl_insert_tail_was_empty <= (_fl_cnt == CNT_W'(DEPTH));
         _ctrl_insert_tail_busy <= 1'b1;
       end else if (_ctrl_insert_tail_busy) begin
-        if (!_ctrl_insert_tail_was_empty) _next_mem[_tail_r] <= _ctrl_insert_tail_resp_handle;
+        if (!_ll_ins_first) _next_mem[_tail_r] <= _ctrl_insert_tail_resp_handle;
         _tail_r <= _ctrl_insert_tail_resp_handle;
-        if (_ctrl_insert_tail_was_empty) _head_r <= _ctrl_insert_tail_resp_handle;
         _ctrl_insert_tail_resp_v <= 1'b1;
         _ctrl_insert_tail_busy <= 1'b0;
       end
       
       // ── delete_head ─────────────────────────────────────────
       if (!_ctrl_delete_head_busy && delete_head_req_valid && !(_fl_cnt == CNT_W'(DEPTH))) begin
-        _ctrl_delete_head_resp_data <= _data_mem[_head_r];
-        _ctrl_delete_head_slot      <= _head_r;
+        _ctrl_delete_head_resp_data <= _data_mem[_ll_head];
+        _ctrl_delete_head_slot      <= _ll_head;
         _ctrl_delete_head_busy <= 1'b1;
       end else if (_ctrl_delete_head_busy) begin
         _fl_mem[_fl_wrp[HANDLE_W-1:0]] <= _ctrl_delete_head_slot;
         _fl_wrp <= _fl_wrp + 1'b1;
-        _fl_cnt <= _fl_cnt + 1'b1;
         _head_r <= _next_mem[_ctrl_delete_head_slot];
         _ctrl_delete_head_resp_v <= 1'b1;
         _ctrl_delete_head_busy <= 1'b0;
       end
       
+      if (_ctrl_insert_tail_busy && _ll_ins_first) _head_r <= _ctrl_insert_tail_resp_handle;
+      _fl_cnt <= _fl_cnt - CNT_W'(_ll_ins_take) + CNT_W'(_ll_del_give);
     end
   end
   

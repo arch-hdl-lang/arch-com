@@ -391,7 +391,7 @@ enum Command {
         #[arg(long = "fp-compat", default_value = "riscv")]
         fp_compat: String,
     },
-    /// Prove FIFO, pipeline or arbiter correctness from generated RTL using Lean.
+    /// Prove FIFO, linklist queue, pipeline or arbiter correctness from generated RTL using Lean.
     Prove(prove::Args),
     /// Prove combinational, transaction, fixed-rate FP32 or BufMgr equivalence in Lean.
     ProveEquiv(prove::equiv::Args),
