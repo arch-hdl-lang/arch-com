@@ -1249,6 +1249,12 @@ impl Parser {
                 Some(TokenKind::Thread) => {
                     body.push(ModuleBodyItem::Thread(self.parse_thread_block()?));
                 }
+                Some(TokenKind::Ident(ref s))
+                    if s == "ghost"
+                        && matches!(self.peek_kind_at(self.pos + 1), Some(TokenKind::Ident(_))) =>
+                {
+                    self.parse_ghost_block(&mut body)?;
+                }
                 Some(TokenKind::Ident(ref s)) if s == "resource" => {
                     body.push(ModuleBodyItem::Resource(self.parse_resource_decl()?));
                 }
@@ -1941,6 +1947,71 @@ impl Parser {
         Ok(())
     }
 
+    /// `ghost Name ... end ghost Name` — verification-only modeling code.
+    /// `ghost` is contextual (an identifier everywhere else). The block's
+    /// items are flattened into the module body, each tagged with the block
+    /// name, so every pass sees ordinary regs/wires/lets/comb/seq.
+    fn parse_ghost_block(&mut self, body: &mut Vec<ModuleBodyItem>) -> Result<(), CompileError> {
+        self.advance(); // `ghost`
+        let name = self.expect_ident()?;
+        loop {
+            let tag = Some(name.clone());
+            match self.peek_kind() {
+                Some(TokenKind::End) => break,
+                Some(TokenKind::Reg) if !self.peek_default_at(1) => {
+                    let mut r = self.parse_reg_decl()?;
+                    r.ghost = tag;
+                    body.push(ModuleBodyItem::RegDecl(r));
+                }
+                Some(TokenKind::Seq) => {
+                    let mut b = self.parse_always_block()?;
+                    b.ghost = tag;
+                    body.push(ModuleBodyItem::RegBlock(b));
+                }
+                Some(TokenKind::Comb) => {
+                    let mut b = self.parse_comb_block()?;
+                    b.ghost = tag;
+                    body.push(ModuleBodyItem::CombBlock(b));
+                }
+                Some(TokenKind::Let) => {
+                    let mut l = self.parse_let_binding()?;
+                    l.ghost = tag;
+                    body.push(ModuleBodyItem::LetBinding(l));
+                }
+                Some(TokenKind::Wire) => {
+                    let mut w = self.parse_wire_decl()?;
+                    w.ghost = tag;
+                    body.push(ModuleBodyItem::WireDecl(w));
+                }
+                Some(other) => {
+                    return Err(CompileError::unexpected_token(
+                        "reg, wire, let, comb, seq, or end ghost (a ghost block holds only modeling code)",
+                        &other.to_string(),
+                        self.peek_span(),
+                    ));
+                }
+                None => return Err(CompileError::UnexpectedEof),
+            }
+        }
+        let closing_start = self.expect(TokenKind::End)?.span;
+        let keyword = self.expect_ident()?;
+        if keyword.name != "ghost" {
+            return Err(CompileError::general(
+                &format!("expected `end ghost {}`", name.name),
+                closing_start.merge(keyword.span),
+            ));
+        }
+        let closing_name = self.expect_ident()?;
+        if closing_name.name != name.name {
+            return Err(CompileError::mismatched_closing(
+                &name.name,
+                &closing_name.name,
+                closing_name.span,
+            ));
+        }
+        Ok(())
+    }
+
     fn parse_wire_decl(&mut self) -> Result<WireDecl, CompileError> {
         let start = self.expect(TokenKind::Wire)?.span;
         let name = self.expect_ident()?;
@@ -1976,6 +2047,7 @@ impl Parser {
             ));
         }
         Ok(WireDecl {
+            ghost: None,
             name,
             ty,
             unpacked,
@@ -2204,6 +2276,7 @@ impl Parser {
             .map(|t| t.span)
             .unwrap_or(start);
         Ok(RegDecl {
+            ghost: None,
             name,
             ty,
             init,
@@ -2273,6 +2346,7 @@ impl Parser {
                 .map(|t| t.span)
                 .unwrap_or(start);
             return Ok(RegBlock {
+                ghost: None,
                 compiler_generated: false,
                 clock,
                 clock_edge,
@@ -2301,6 +2375,7 @@ impl Parser {
             .map(|t| t.span)
             .unwrap_or(start);
         Ok(RegBlock {
+            ghost: None,
             compiler_generated: false,
             clock,
             clock_edge,
@@ -3346,6 +3421,7 @@ impl Parser {
             .map(|t| t.span)
             .unwrap_or(start);
         Ok(CombBlock {
+            ghost: None,
             stmts,
             span: start.merge(end_span),
         })
@@ -3589,6 +3665,7 @@ impl Parser {
                 span: start,
             };
             return Ok(LetBinding {
+                ghost: None,
                 name: placeholder,
                 ty: None,
                 value,
@@ -3611,6 +3688,7 @@ impl Parser {
             .map(|t| t.span)
             .unwrap_or(start);
         Ok(LetBinding {
+            ghost: None,
             name,
             ty,
             value,

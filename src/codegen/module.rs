@@ -534,10 +534,26 @@ impl<'a> Codegen<'a> {
         // that boundary so it sees all reg/wire/pipe-reg/let decls
         // (e.g. `_t0_state`) but precedes every comb/reg block that
         // references `__shared_FN_out`.
-        let (body_items, decls_count): (Vec<ModuleBodyItem>, usize) = {
+        //
+        // `ghost` items follow the same two buckets after every design
+        // item, from `ghost_start` on, so one `translate_off` region
+        // holds them all. No design item may read a ghost signal, so the
+        // move cannot put a use before its declaration.
+        let (body_items, decls_count, ghost_start): (Vec<ModuleBodyItem>, usize, usize) = {
             let mut decls: Vec<ModuleBodyItem> = Vec::new();
             let mut rest: Vec<ModuleBodyItem> = Vec::new();
+            let mut ghost_decls: Vec<ModuleBodyItem> = Vec::new();
+            let mut ghost_rest: Vec<ModuleBodyItem> = Vec::new();
             for it in m.body.iter() {
+                if it.ghost().is_some() {
+                    match it {
+                        ModuleBodyItem::RegDecl(_)
+                        | ModuleBodyItem::WireDecl(_)
+                        | ModuleBodyItem::LetBinding(_) => ghost_decls.push(it.clone()),
+                        _ => ghost_rest.push(it.clone()),
+                    }
+                    continue;
+                }
                 match it {
                     ModuleBodyItem::Function(_) => {} // already emitted in stage 1
                     ModuleBodyItem::RegDecl(_)
@@ -548,7 +564,17 @@ impl<'a> Codegen<'a> {
                 }
             }
             let n = decls.len();
-            (decls.into_iter().chain(rest.into_iter()).collect(), n)
+            let design = n + rest.len();
+            (
+                decls
+                    .into_iter()
+                    .chain(rest)
+                    .chain(ghost_decls)
+                    .chain(ghost_rest)
+                    .collect(),
+                n,
+                design,
+            )
         };
 
         // Stage 3: LetBinding decl pre-emit. Simple typed `let foo: T = expr;`
@@ -569,7 +595,9 @@ impl<'a> Codegen<'a> {
             std::collections::HashSet::new();
         for item in &body_items {
             if let ModuleBodyItem::LetBinding(l) = item {
-                if l.ty.is_none() {
+                if l.ty.is_none() || l.ghost.is_some() {
+                    // A ghost let is declared with its assignment, inside
+                    // the ghost region.
                     continue;
                 }
                 if !l.destructure_fields.is_empty() {
@@ -607,6 +635,27 @@ impl<'a> Codegen<'a> {
             if i == decls_count {
                 self.emit_shared_harnesses(&shared_harnesses);
                 self.emit_staged_sites(&m_clone);
+            }
+            if i == ghost_start {
+                self.line("// synopsys translate_off");
+                self.line("// Ghost code: read only by assertions, skipped by synthesis.");
+                // Declare every ghost `let` first: one may read a later one.
+                for later in &body_items[i..] {
+                    let ModuleBodyItem::LetBinding(l) = later else {
+                        continue;
+                    };
+                    let Some(ty) = &l.ty else { continue };
+                    if !l.destructure_fields.is_empty() {
+                        continue;
+                    }
+                    // Same exception as the design `let` pass above.
+                    if matches!(&l.value.kind, ExprKind::ExprMatch(_, arms) if arms.len() >= 3) {
+                        continue;
+                    }
+                    let (ty_str, arr_suffix) = self.emit_type_and_array_suffix(ty);
+                    self.line(&format!("{} {}{};", ty_str, l.name.name, arr_suffix));
+                    pre_emitted_let_names.insert(l.name.name.clone());
+                }
             }
             self.emit_comments_before(item.span().start);
             match item {
@@ -1035,6 +1084,10 @@ impl<'a> Codegen<'a> {
                     unreachable!("type alias should have been resolved before codegen");
                 }
             }
+        }
+
+        if ghost_start < body_items.len() {
+            self.line("// synopsys translate_on");
         }
 
         // Emit module-level assert/cover declarations (grouped with translate_off/on)

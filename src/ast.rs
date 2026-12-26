@@ -434,6 +434,29 @@ pub enum ModuleBodyItem {
     TypeAlias(TypeAliasDecl),
 }
 
+impl ModuleBodyItem {
+    /// Name of the `ghost` block this item was declared in, if any.
+    pub fn ghost(&self) -> Option<&Ident> {
+        match self {
+            ModuleBodyItem::RegDecl(r) => r.ghost.as_ref(),
+            ModuleBodyItem::RegBlock(b) => b.ghost.as_ref(),
+            ModuleBodyItem::CombBlock(b) => b.ghost.as_ref(),
+            ModuleBodyItem::LetBinding(l) => l.ghost.as_ref(),
+            ModuleBodyItem::WireDecl(w) => w.ghost.as_ref(),
+            ModuleBodyItem::LatchBlock(_)
+            | ModuleBodyItem::Inst(_)
+            | ModuleBodyItem::Generate(_)
+            | ModuleBodyItem::PipeRegDecl(_)
+            | ModuleBodyItem::Thread(_)
+            | ModuleBodyItem::Resource(_)
+            | ModuleBodyItem::Assert(_)
+            | ModuleBodyItem::Function(_)
+            | ModuleBodyItem::TlmConnect(_)
+            | ModuleBodyItem::TypeAlias(_) => None,
+        }
+    }
+}
+
 /// `type Name = <TypeExpr>;` — module-scope type alias declaration.
 ///
 /// The RHS is any TypeExpr — including parameterized bus types — captured
@@ -608,6 +631,10 @@ pub enum GenerateDecl {
 
 #[derive(Debug, Clone)]
 pub struct RegDecl {
+    /// Name of the enclosing `ghost` block, if any. Ghost items are
+    /// verification-only: emitted inside `translate_off`, readable only by
+    /// assert/assume/cover and other ghost code.
+    pub ghost: Option<Ident>,
     pub name: Ident,
     pub ty: TypeExpr,
     /// Optional SV declaration initializer (`logic [W-1:0] x = VALUE;`)
@@ -638,6 +665,10 @@ pub enum RegReset {
 
 #[derive(Debug, Clone)]
 pub struct RegBlock {
+    /// Name of the enclosing `ghost` block, if any. Ghost items are
+    /// verification-only: emitted inside `translate_off`, readable only by
+    /// assert/assume/cover and other ghost code.
+    pub ghost: Option<Ident>,
     /// True only for compiler-synthesized sequential logic (thread/TLM lowering).
     pub compiler_generated: bool,
     pub clock: Ident,
@@ -873,6 +904,10 @@ pub enum BlockKind {
 
 #[derive(Debug, Clone)]
 pub struct CombBlock {
+    /// Name of the enclosing `ghost` block, if any. Ghost items are
+    /// verification-only: emitted inside `translate_off`, readable only by
+    /// assert/assume/cover and other ghost code.
+    pub ghost: Option<Ident>,
     pub stmts: Vec<Stmt>,
     pub span: Span,
 }
@@ -897,6 +932,10 @@ pub type CombAssign = Assign;
 
 #[derive(Debug, Clone)]
 pub struct LetBinding {
+    /// Name of the enclosing `ghost` block, if any. Ghost items are
+    /// verification-only: emitted inside `translate_off`, readable only by
+    /// assert/assume/cover and other ghost code.
+    pub ghost: Option<Ident>,
     pub name: Ident,
     pub ty: Option<TypeExpr>,
     pub value: Expr,
@@ -912,6 +951,10 @@ pub struct LetBinding {
 
 #[derive(Debug, Clone)]
 pub struct WireDecl {
+    /// Name of the enclosing `ghost` block, if any. Ghost items are
+    /// verification-only: emitted inside `translate_off`, readable only by
+    /// assert/assume/cover and other ghost code.
+    pub ghost: Option<Ident>,
     pub name: Ident,
     pub ty: TypeExpr,
     /// `wire name: unpacked Vec<T,N>;` flips SV emission to unpacked-array

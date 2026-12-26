@@ -450,6 +450,7 @@ fn flatten_for_formal(
                                 match &parent_expr.kind {
                                     ExprKind::Ident(parent_name) => {
                                         new_body.push(ModuleBodyItem::LetBinding(LetBinding {
+                                            ghost: None,
                                             name: Ident::new(parent_name.clone(), lb.name.span),
                                             ty: lb.ty.clone(),
                                             value: rewritten_value,
@@ -470,6 +471,7 @@ fn flatten_for_formal(
                             } else {
                                 // Internal let — prefix its name.
                                 new_body.push(ModuleBodyItem::LetBinding(LetBinding {
+                                    ghost: None,
                                     name: Ident::new(
                                         format!("{prefix}{}", lb.name.name),
                                         lb.name.span,
@@ -488,6 +490,7 @@ fn flatten_for_formal(
                                 .map(|s| subst_comb_stmt_for_formal(s, &port_map, &locals, &prefix))
                                 .collect::<Result<_, _>>()?;
                             new_body.push(ModuleBodyItem::CombBlock(CombBlock {
+                                ghost: None,
                                 stmts: new_stmts,
                                 span: cb.span,
                             }));
@@ -503,6 +506,7 @@ fn flatten_for_formal(
                             let new_reset =
                                 subst_reg_reset_for_formal(&rd.reset, &port_map, &locals, &prefix);
                             new_body.push(ModuleBodyItem::RegDecl(RegDecl {
+                                ghost: None,
                                 name: Ident::new(format!("{prefix}{}", rd.name.name), rd.name.span),
                                 ty: rd.ty.clone(),
                                 init: new_init,
@@ -527,6 +531,7 @@ fn flatten_for_formal(
                                 .map(|s| subst_stmt_for_formal(s, &port_map, &locals, &prefix))
                                 .collect::<Result<_, _>>()?;
                             new_body.push(ModuleBodyItem::RegBlock(RegBlock {
+                                ghost: None,
                                 compiler_generated: rb.compiler_generated,
                                 clock,
                                 clock_edge: rb.clock_edge,
@@ -554,6 +559,7 @@ fn flatten_for_formal(
                         subst_reg_reset_for_formal(&ri.reset, &port_map, &locals, &prefix);
                     let reg_name = format!("{prefix}{}", p.name.name);
                     new_body.push(ModuleBodyItem::RegDecl(RegDecl {
+                        ghost: None,
                         name: Ident::new(reg_name.clone(), p.name.span),
                         ty: p.ty.clone(),
                         init: new_init,
@@ -563,6 +569,7 @@ fn flatten_for_formal(
                         span: p.span,
                     }));
                     new_body.push(ModuleBodyItem::LetBinding(LetBinding {
+                        ghost: None,
                         name: Ident::new(parent_name, p.name.span),
                         ty: Some(p.ty.clone()),
                         value: Expr {
@@ -6927,6 +6934,7 @@ fn fsm_to_module(f: &FsmDecl) -> Result<ModuleDecl, CompileError> {
 
     let mut body: Vec<ModuleBodyItem> = Vec::new();
     body.push(ModuleBodyItem::RegDecl(RegDecl {
+        ghost: None,
         name: f_ident(FSM_STATE_REG, sp),
         ty: state_ty,
         init,
@@ -6975,6 +6983,7 @@ fn fsm_to_module(f: &FsmDecl) -> Result<ModuleDecl, CompileError> {
         ));
     }
     body.push(ModuleBodyItem::CombBlock(CombBlock {
+        ghost: None,
         stmts: comb,
         span: sp,
     }));
@@ -7022,6 +7031,7 @@ fn fsm_to_module(f: &FsmDecl) -> Result<ModuleDecl, CompileError> {
         ));
     }
     body.push(ModuleBodyItem::RegBlock(RegBlock {
+        ghost: None,
         compiler_generated: true,
         clock: f_ident(&clk, sp),
         clock_edge: ClockEdge::Rising,
