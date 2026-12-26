@@ -4,6 +4,18 @@ use arch::ast::{
 };
 use miette::{bail, Result};
 
+/// Bits in a slot handle and in the free count, as the emitted RTL sizes them.
+fn widths(depth: u32) -> (u32, u32) {
+    (
+        depth.next_power_of_two().ilog2(),
+        (depth + 1).next_power_of_two().ilog2(),
+    )
+}
+
+/// Largest depth measured to prove at the widest payload (about 100 s of
+/// CPU time and 4.5 GB at depth 16, width 64). See doc/arch_prove.md.
+const MAX_DEPTH: u32 = 16;
+
 const TEMPLATE: &str = include_str!("../../proofs/lean_yosys/Prove/Linklist.lean.in");
 
 /// A single-head queue: `insert_tail` and `delete_head` on a singly linked list.
@@ -34,8 +46,16 @@ impl Shape {
             .find(|p| p.name.name == "DEPTH")
             .and_then(|p| p.default.as_ref())
             .and_then(literal)
-            .filter(|d| d.is_power_of_two() && (4..=8).contains(d))
-            .ok_or_else(|| miette::miette!("expected literal DEPTH of 4 or 8"))?;
+            .ok_or_else(|| miette::miette!("expected literal DEPTH in 2..={MAX_DEPTH}"))?;
+        if depth < 2 {
+            bail!("expected literal DEPTH in 2..={MAX_DEPTH}: one slot has no handle bits");
+        }
+        if depth > MAX_DEPTH {
+            bail!(
+                "expected literal DEPTH in 2..={MAX_DEPTH}: the proof writes out every node \
+                 and slot pair, and no larger depth has been measured to prove"
+            );
+        }
         let Some((payload, width)) = l.params.iter().find_map(|p| match &p.kind {
             ParamKind::Type(TypeExpr::UInt(w)) if p.name.name == "DATA" => {
                 Some((p.name.name.clone(), literal(w)))
@@ -47,8 +67,7 @@ impl Shape {
         let Some(width) = width.filter(|w| (1..=64).contains(w)) else {
             bail!("expected literal UInt payload width in 1..=64");
         };
-        let handle = depth.ilog2();
-        let count = handle + 1;
+        let (handle, count) = widths(depth);
         let mut low = false;
         let mut clocks = 0;
         for p in &l.ports {
@@ -173,14 +192,18 @@ impl Shape {
     // Only numbers and fixed strings enter the Lean source.
     pub fn proof(&self) -> String {
         let d = self.depth;
-        let handle = d.ilog2();
-        let lookup = |mem: &str, index: &str| {
+        let (handle, count) = widths(d);
+        let lookup = |mem: &str, index: &str, cast: &str| {
             let mut s = String::new();
             for i in 0..d - 1 {
-                s.push_str(&format!("bif {index} == {i} then «n__{mem}[{i}]» s else "));
+                s.push_str(&format!(
+                    "bif {index} == {i} then {cast} («n__{mem}[{i}]» s) else "
+                ));
             }
-            s + &format!("«n__{mem}[{}]» s", d - 1)
+            s + &format!("{cast} («n__{mem}[{}]» s)", d - 1)
         };
+        let raw = |bits: u32, ty: &'static str| if bits == 1 { "Bool" } else { ty };
+        let cast = |bits: u32| if bits == 1 { "BitVec.ofBool x" } else { "x" };
         let mut nodes = String::new();
         for i in 1..d {
             nodes.push_str(&format!(
@@ -208,21 +231,31 @@ impl Shape {
             ));
         }
         items.push(("inserting s".into(), "fresh s".into()));
-        let mut distinct = Vec::new();
+        // A handle outside the pool would name no slot when the depth is
+        // not a power of two.
+        let mut distinct: Vec<String> = items
+            .iter()
+            .map(|(guard, handle)| format!("(!{guard} || inPool ({handle}))"))
+            .collect();
         for (x, a) in items.iter().enumerate() {
             for b in &items[x + 1..] {
                 distinct.push(format!("(!({} && {}) || {} != {})", a.0, b.0, a.1, b.1));
             }
         }
         TEMPLATE
-            .replace("@NEXT@", &lookup("next_mem", "h"))
-            .replace("@DATA@", &lookup("data_mem", "h"))
-            .replace("@FREE@", &lookup("fl_mem", "a"))
+            .replace("@NEXT@", &lookup("next_mem", "h", "handle"))
+            .replace("@DATA@", &lookup("data_mem", "h", "word"))
+            .replace("@FREE@", &lookup("fl_mem", "a", "handle"))
             .replace("@NODES@", &nodes)
             .replace("@DISTINCT@", &distinct.join(" &&\n  "))
+            .replace("@HRAW@", raw(handle, "Handle"))
+            .replace("@HCAST@", cast(handle))
+            .replace("@WRAW@", raw(self.width, "Word"))
+            .replace("@WCAST@", cast(self.width))
             .replace("@HANDLE@", &handle.to_string())
-            .replace("@COUNT@", &(handle + 1).to_string())
-            .replace("@POW@", &(2 * d).to_string())
+            .replace("@COUNT@", &count.to_string())
+            .replace("@WIDE@", &(count + 1).to_string())
+            .replace("@POW@", &(1u32 << count).to_string())
             .replace("@WIDTH@", &self.width.to_string())
             .replace("@DEPTH@", &d.to_string())
             .replace("@RESET@", if self.low { "!n_rst s" } else { "n_rst s" })
