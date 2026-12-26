@@ -578,6 +578,9 @@ share one row, such as `ram.mem[0..15]`. The table shows the last 12
 cycles and at most 32 signals, and its last line says what was left to the
 waveform. A register that a Yosys pass keeps under a generated name, as in a
 dual-clock FIFO, shows under its own net name among the other signals.
+When several theorems fail on a run that prints the same, the table appears
+under the first of them and each later verdict names that theorem instead.
+Each verdict keeps its own waveform.
 
 Only a step obligation is restated: a theorem that destructures a state `s`,
 or `s` and its successor `t`. For any other failed theorem, or when Lean
