@@ -1204,6 +1204,24 @@ fn power_up_arguments() {
         log(&out)
     );
     let out = parents()
+        .args(["--power-up-when", "data_out=out_valid"])
+        .output()
+        .unwrap();
+    assert!(
+        !out.status.success() && log(&out).contains("--power-up"),
+        "{}",
+        log(&out)
+    );
+    let out = parents()
+        .args(["--power-up", "--power-up-when", "data_out"])
+        .output()
+        .unwrap();
+    assert!(
+        !out.status.success() && log(&out).contains("expected OUT=VALID"),
+        "{}",
+        log(&out)
+    );
+    let out = parents()
         .args(["--power-up", "--reset-cycles", "0"])
         .output()
         .unwrap();
@@ -1427,6 +1445,155 @@ fn transaction_controller_power_up_reset_kinds() {
             );
         }
     }
+}
+
+/// Rename the clock, reset and outputs of a top and leave the pipeline alone.
+fn renamed_parent(top: &str) -> String {
+    let (pipeline, body) = top.split_at(top.rfind("\nmodule ").unwrap());
+    let mut body = body.to_owned();
+    for (from, to) in [
+        ("port clk:", "port clock_i:"),
+        ("seq on clk rising", "seq on clock_i rising"),
+        ("clk <- clk;", "clk <- clock_i;"),
+        ("port rst:", "port clear:"),
+        ("reset rst =>", "reset clear =>"),
+        ("rst <- rst;", "rst <- clear;"),
+        ("port in_ready: out", "port take: out"),
+        ("in_ready = ready_now;", "take = ready_now;"),
+        ("port data_out: out", "port word: out"),
+        ("data_out -> data_out;", "data_out -> word;"),
+        ("port out_valid: out", "port live: out"),
+    ] {
+        assert!(body.contains(from), "missing {from}");
+        body = body.replace(from, to);
+    }
+    let body = body
+        .replace("out_valid -> out_valid;", "out_valid -> live;")
+        .replace("out_valid = result_valid", "live = result_valid");
+    assert!(!body.contains("out_valid = ") && !body.contains("-> out_valid;"));
+    format!("{pipeline}{body}")
+}
+
+#[test]
+#[ignore = "requires Yosys and the pinned Lean toolchain"]
+fn transaction_controller_power_up_port_names() {
+    let tmp = tempfile::tempdir().unwrap();
+    let gold = tmp.path().join("gold.arch");
+    let gate = tmp.path().join("gate.arch");
+    let golden = renamed_parent(&duplicate_parent(STALLED, GOLD_TOP));
+    let gated = renamed_parent(&duplicate_parent(CONTROL, GATE_TOP));
+    // The stored word becomes an output with its own valid.
+    let exported = |top: &str| {
+        let top = top
+            .replace(
+                "  reg seen:",
+                "  port stored: out UInt<16>;\n  port stored_valid: out Bool;\n  reg seen:",
+            )
+            .replace(
+                "    take = ready_now;\n",
+                "    take = ready_now;\n    stored = previous;\n    stored_valid = seen;\n",
+            )
+            .replace(
+                "reg previous: UInt<16> reset clear => 0;",
+                "reg previous: UInt<16> guard seen reset none;",
+            );
+        assert!(top.matches("stored").count() == 4 && top.contains("guard seen"));
+        top
+    };
+    let run = |name: &str, tops: [&str; 2], pairs: &[&str]| {
+        fs::write(&gold, tops[0]).unwrap();
+        fs::write(&gate, tops[1]).unwrap();
+        let dir = tmp.path().join(name);
+        let mut cmd = power_up(&gold, &gate, &dir);
+        for pair in pairs {
+            cmd.args(["--power-up-when", pair]);
+        }
+        (cmd.output().unwrap(), dir)
+    };
+
+    let (out, dir) = run("renamed", [&golden, &gated], &["word=live"]);
+    let report = log(&out);
+    power_up_proved(out, "1 reset edge\n");
+    assert!(
+        report.contains(
+            "WaitController: from any two power-up states with equal inputs, take, live and \
+             the ingress kill agree on every later cycle, and word agrees whenever live is high."
+        ),
+        "{report}"
+    );
+    let proof = fs::read_to_string(dir.join("PowerUp.lean")).unwrap();
+    assert!(proof.contains("reset : ∀ k, k < 1 → n_clear (x k) = true"));
+    assert!(proof.contains("(n_live a = true → n_word a = n_word b)"));
+    // Releasing the renamed reset on the first edge resets nothing.
+    let released = replay_power_up(
+        &dir,
+        "(on0 : n_clear a0 = true)",
+        "(on0 : n_clear a0 = false)",
+    );
+    assert!(
+        !released.status.success() && log(&released).contains("counterexample"),
+        "{}",
+        log(&released)
+    );
+
+    // Without a pairing the renamed payload is compared on every cycle.
+    let (out, dir) = run("every", [&golden, &gated], &[]);
+    power_up_proved(out, "1 reset edge\n");
+    let proof = fs::read_to_string(dir.join("PowerUp.lean")).unwrap();
+    assert!(proof.contains("  n_word a = n_word b ∧\n") && !proof.contains("n_live a = true →"));
+
+    let tops = [exported(&golden), exported(&gated)];
+    let tops = [tops[0].as_str(), tops[1].as_str()];
+    let (out, _) = run("exported", tops, &["word=live", "stored=stored_valid"]);
+    let report = log(&out);
+    power_up_proved(out, "1 reset edge\n");
+    assert!(
+        report.contains("take, live, stored_valid and the ingress kill agree")
+            && report.contains("and stored agrees whenever stored_valid is high."),
+        "{report}"
+    );
+    // An extra output is compared on every cycle unless it is paired, and
+    // the stored word is free until `seen` is set.
+    let (out, _) = run("unpaired", tops, &["word=live"]);
+    let report = log(&out);
+    assert!(!out.status.success(), "{report}");
+    for name in [
+        "NOT PROVED GoldPower.observe",
+        "NOT PROVED GatePower.observe",
+        "IMPACT Gold: stored of StalledController differs in cycle 1",
+        "IMPACT Gate: stored of WaitController differs in cycle 1",
+    ] {
+        assert!(report.contains(name), "missing {name}: {report}");
+    }
+
+    for (pairs, reason) in [
+        (["absent=live"].as_slice(), "absent is not an output of"),
+        (
+            &["word=word"],
+            "word, the valid of word, is not a Bool output of",
+        ),
+        (&["word=live", "word=take"], "output word is paired twice"),
+        (
+            &["word=live", "stored=stored_valid", "stored_valid=live"],
+            "stored_valid, the valid of stored, is not compared on every cycle",
+        ),
+    ] {
+        let (out, _) = run(&format!("bad{}", reason.len()), tops, pairs);
+        let report = log(&out);
+        assert!(!out.status.success() && report.contains(reason), "{report}");
+    }
+    // A second reset input leaves the held one undetermined.
+    let second = gated.replace(
+        "  port take: out",
+        "  port other: in Reset<Sync>;\n  port take: out",
+    );
+    let (out, _) = run("second", [&golden, &second], &["word=live"]);
+    let report = log(&out);
+    assert!(
+        !out.status.success()
+            && report.contains("expected one reset input in WaitController, found a second, other"),
+        "{report}"
+    );
 }
 
 #[test]

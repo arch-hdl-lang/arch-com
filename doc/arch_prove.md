@@ -872,11 +872,11 @@ target/debug/arch prove-equiv --power-up \
 **Theorem.** For each top, `GoldPower.independent` and `GatePower.independent`
 take two runs `x` and `y` of the same flattened model. `Pair x y` requires
 only that both follow the transition relation, that every input pin including
-`rst` has the same value in both runs on every cycle, and that `rst` is at
+the reset has the same value in both runs on every cycle, and that the reset is at
 its asserted level on the first N cycles. The states at cycle 0 are unrelated and arbitrary.
-The conclusion holds on every cycle from N on: `in_ready`, `out_valid` and
-the first-stage flush pin of the pipeline instance are equal, and `data_out`
-is equal whenever `out_valid` is high. There is no fairness premise, and
+The conclusion holds on every cycle from N on: every output of the top and
+the first-stage flush pin of the pipeline instance are equal, except that
+`data_out` is only required to be equal whenever `out_valid` is high. There is no fairness premise, and
 reset may be asserted again later.
 
 **Reset length.** `--reset-cycles N` (default 1, at most 8) sets N. A design
@@ -886,7 +886,21 @@ unchanged. Their `Run` leaves the state before its single reset edge free, so
 they already cover longer resets, but they still require the policy state to
 reach its reset value on one edge.
 
-**Reset kind and level.** The `rst` port of the top may be any
+**Port names and outputs.** The top's own ports need no fixed names. The
+clock and the reset are found by type, and the top must have exactly one
+`Clock` input and one `Reset` input. Other inputs are Bool, Bit or UInt.
+Every output must be Bool, Bit or a UInt of literal width, and every output
+is compared, so a top may have outputs beyond the handshake. An output is
+compared on every cycle unless it is paired with a valid:
+`--power-up-when OUT=VALID` (repeatable, applied to both tops) compares
+`OUT` only while the Bool output `VALID` is high. `VALID` must itself be
+compared on every cycle. `data_out` is paired with `out_valid` when a top has
+both names and no flag names `data_out`; a payload output under another name
+is compared on every cycle until it is paired. The final report lists, per
+top, what was compared and how. The ports of the pipeline itself keep the
+fixed names of the previous section.
+
+**Reset kind and level.** The reset port of the top may be any
 `Reset<Sync|Async, High|Low>`. The declared level sets the value the premise
 holds `rst` at, so an active-low top is held at 0. For `Reset<Async, ...>` the
 proof is over the clocked model that Yosys `async2sync` builds: `rst` is
@@ -971,7 +985,11 @@ does not cover the read, an unreset flag under a two-edge reset, a free register
 it is valid or only while it is invalid, and a two-edge reset. It also
 replays saved proofs with the `data_out` clause removed, with its
 `out_valid` qualification removed and with the guard mask removed, and
-checks that each change flips the result.
+checks that each change flips the result. A further test renames the clock,
+reset and outputs of both tops, releases the renamed reset in a saved proof
+(rejected), exports the guarded word as an extra output with and without its
+pairing (proved, rejected with the output named), and checks the rejected
+pairings and a second reset input.
 
 ```sh
 cargo test --test prove_equiv_cli power_up -- --include-ignored

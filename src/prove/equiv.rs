@@ -70,6 +70,9 @@ pub struct Args {
     /// Reset edges held before the power-up comparison starts.
     #[arg(long, default_value_t = 1, requires = "power_up", value_parser = clap::value_parser!(u32).range(1..=8))]
     reset_cycles: u32,
+    /// Compare output OUT of each controller top only while its Bool output VALID is high, written OUT=VALID. Other outputs are compared on every cycle.
+    #[arg(long, value_name = "OUT=VALID", requires = "power_up", value_parser = paired)]
+    power_up_when: Vec<(String, String)>,
     /// Equivalence proof backend.
     #[arg(long, default_value="lean", value_parser=["lean"])]
     backend: String,
@@ -229,4 +232,13 @@ pub fn run(args: Args) -> Result<()> {
     check_lean(&args.lean_project, &path, true, false, &plan)?;
     println!("PROVED sequential equivalence of BufMgr via Lean after reset: init_done, free_count_out, both ready signals, response valid and valid payloads on every cycle (no fairness assumption)");
     Ok(())
+}
+
+fn paired(text: &str) -> std::result::Result<(String, String), String> {
+    match text.split_once('=') {
+        Some((pin, valid)) if !pin.is_empty() && !valid.is_empty() => {
+            Ok((pin.to_owned(), valid.to_owned()))
+        }
+        _ => Err("expected OUT=VALID".to_owned()),
+    }
 }
