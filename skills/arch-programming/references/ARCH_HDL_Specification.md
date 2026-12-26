@@ -8901,6 +8901,33 @@ Arch includes three verification constructs built directly into the language. Th
   **assume name: expr**   Ignored          Input constraint     Restricts the input space for formal analysis
   -------------------------------------------------------------------------------------------------------------
 
+**Modeling state for rules: `ghost`.** A rule sometimes needs history that the design does not keep, such as how many beats of a burst have passed. A `ghost Name ... end ghost Name` block inside a `module` holds modeling code for that. It may contain `reg`, `wire`, `let`, `comb` and `seq`, written as anywhere else in a module.
+
+```
+ghost Beats
+  reg left: UInt<8> reset rst => 0;
+  let final_beat: Bool = left == 0;
+  seq on clk rising
+    if ar_valid and (not active)
+      left <= ar_len;
+    elsif r_valid and (left != 0)
+      left <= left -% 1;
+    end if
+  end seq
+end ghost Beats
+
+assert last_on_final_beat: (not (active and r_valid)) or (r_last == final_beat);
+```
+
+`arch build` emits ghost code inside `// synopsys translate_off` / `translate_on`, after the design's own logic and before the assertions that read it, so a synthesis tool reads exactly the design that has no ghost block. `arch sim` and `arch formal` compile it like any other module code. Four rules make skipping it sound, and each is a compile error:
+
+1. **Only `assert`, `assume`, `cover` and ghost code may read or assign a ghost signal.** A design `let`, `comb`, `seq`, instance connection (input or output) or `guard` that names one is rejected.
+2. **Ghost code may assign only ghost signals.** It reads design signals freely.
+3. **Every ghost `reg` has a reset.** `reset none` is rejected, because a rule that reads the register would then depend on its power-up value.
+4. **Ghost code stays in its region.** A ghost `reg` must be assigned in a ghost `seq` (a value that never changes is a `let`), ghost code may not hold a `log` statement, and a ghost signal may not have the name of a global declaration such as a function or a package constant.
+
+Ghost signals share the module's namespace, so a ghost name may not repeat a design name. `ghost` is a contextual keyword: it opens a block only at the start of a module item and followed by a name, and stays a legal identifier everywhere else. A ghost block is accepted in a `module` only; `fsm`, `bus` and the other constructs do not take one yet.
+
 **Vacuity guarding (soundness).** A "proof" that holds only because its premise is never exercised is a trap, not a pass, and `arch formal` detects both classes. (1) *Unsatisfiable assumptions*: if the `assume` clauses are jointly unsatisfiable the constrained state space is empty and every property would prove trivially — `arch formal` runs one satisfiability check on the constrained system and, if it is empty, reports every property as **VACUOUS** (a hard failure, exit 1) rather than PROVED. (2) *Unreachable antecedent*: an implication `a |-> b` / `a |=> b` proves vacuously whenever the antecedent `a` is unreachable (the consequent is never tested — even a false consequent "passes"). After such a property discharges, `arch formal` checks whether the antecedent is satisfiable at any cycle of the unroll; if it never fires, the result is **VACUOUS**, not PROVED. Both checks are conservative: an inconclusive (`unknown`/timeout) reachability result leaves the property PROVED rather than falsely flagging vacuity.
 
 **Counterexample replay (soundness).** The refutation side carries the dual guard: whenever the solver claims a violation (REFUTED) or cover hit, `arch formal` independently re-evaluates the property on the solver's own model — concretely, width- and signedness-exact against the query's bit-vector semantics, with float operations interpreted over the *identical* proven operator definitions the query inlined. A confirmed violation is reported as usual (at the earliest independently-confirmed cycle); if replay cannot decide some cycle, the solver's verdict is retained with a note. Only a *confident contradiction* — every cycle decidable and none violating — escalates: the result is reported as **ENCODING UNSOUND** (exit 3, distinct from a design bug's exit 1), meaning the counterexample is an artifact of a compiler bug in the query generation, not a design error. The emergency kill-switch `ARCH_FORMAL_NO_REPLAY=1` disables the pass.

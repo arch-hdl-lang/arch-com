@@ -464,6 +464,9 @@ impl<'a> TypeChecker<'a> {
         // as warnings and also catches cycles that span hierarchy.
         self.check_whole_design_comb_loops();
         if self.errors.is_empty() {
+            self.errors = crate::ghost::check(self.source, &self.file_scopes);
+        }
+        if self.errors.is_empty() {
             Ok((self.warnings, self.overload_map))
         } else {
             Err(self.errors)

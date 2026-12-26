@@ -501,6 +501,22 @@ end inst u
 
 Hierarchical refs **FORBIDDEN**: `inst_name.port` is a compile error. Connect outputs with `-> wire` and use `wire` in enclosing scope.
 
+**`ghost` — modeling state for rules (module only).** History a rule needs but the design does not keep goes in a ghost block; synthesis skips it (`translate_off`), `arch sim` and `arch formal` compile it like any other module code.
+
+```
+ghost Beats                               // reg, wire, let, comb, seq only
+  reg left: UInt<8> reset rst => 0;       // a ghost reg MUST have a reset
+  seq on clk rising
+    if start        left <= len;
+    elsif beat and (left != 0)  left <= left -% 1;
+    end if
+  end seq
+end ghost Beats
+assert last_on_time: (not beat) or (last == (left == 0));
+```
+
+Errors: design code (any `let`/`comb`/`seq`/inst connection/`guard`) reading or assigning a ghost signal; ghost code assigning a design signal; a ghost `reg` with `reset none` or never assigned in a ghost `seq`; `log` in ghost code; a ghost signal named like a global. `ghost` is contextual — still a legal identifier elsewhere.
+
 ---
 
 ### function
