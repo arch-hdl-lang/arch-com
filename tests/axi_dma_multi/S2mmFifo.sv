@@ -1,3 +1,4 @@
+`default_nettype none
 // S2MM data FIFO — deeper buffer for multi-outstanding AXI4 write.
 module S2mmFifo #(
   parameter int  DEPTH      = 256,
@@ -43,6 +44,14 @@ module S2mmFifo #(
       end
     end
   end
+  
+  // synopsys translate_off
+  _auto_no_overflow: assert property (@(posedge clk) !(push_valid && push_ready && full))
+    else $fatal(1, "FIFO OVERFLOW: S2mmFifo.push while full");
+  _auto_no_underflow: assert property (@(posedge clk) !(pop_valid && pop_ready && empty))
+    else $fatal(1, "FIFO UNDERFLOW: S2mmFifo.pop while empty");
+  // synopsys translate_on
 
 endmodule
 
+`default_nettype wire
