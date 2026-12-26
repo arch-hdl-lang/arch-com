@@ -83,6 +83,22 @@ fn rejects_unsupported_targets_before_starting_tools() {
         let log = report(out);
         assert!(log.contains(reason), "{log}");
     }
+    // A linklist queue is proved for depths 2 to LINKLIST_MAX_DEPTH.
+    let tmp = tempfile::tempdir().unwrap();
+    for depth in [1, LINKLIST_MAX_DEPTH + 1, 32] {
+        let file = tmp.path().join(format!("queue{depth}.arch"));
+        let rtl = linklist_queue(include_str!("linklist_queue6.arch"), depth, 8);
+        std::fs::write(&file, rtl).unwrap();
+        let out = arch().arg(file).output().unwrap();
+        assert!(!out.status.success());
+        let log = report(out);
+        assert!(
+            log.contains(&format!(
+                "expected literal DEPTH in 2..={LINKLIST_MAX_DEPTH}"
+            )),
+            "{log}"
+        );
+    }
 }
 
 #[test]
@@ -122,13 +138,46 @@ fn fifo_rtl_proofs_and_mutation() {
 #[ignore = "requires Yosys and the Lean toolchain pinned in proofs/lean_yosys"]
 fn linklist_queue_proofs_and_mutations() {
     let tmp = tempfile::tempdir().unwrap();
-    for (source, name, depth, width) in [
-        ("tests/linklist_queue.arch", "LinkQueue", 4, 8),
-        ("tests/cvdp/hw_task_queue.arch", "hw_task_queue", 8, 32),
-    ] {
+    // Depths around the fixtures: one-bit handles and payload, a count that
+    // fills its register (3 and 7), and the largest accepted depth.
+    let six = include_str!("linklist_queue6.arch");
+    let mut cases: Vec<(String, String, &str, u32, u32)> = vec![
+        ("tests/linklist_queue.arch", "LinkQueue", "LinkQueue", 4, 8),
+        (
+            "tests/linklist_queue6.arch",
+            "LinkQueue6",
+            "LinkQueue",
+            6,
+            8,
+        ),
+        (
+            "tests/cvdp/hw_task_queue.arch",
+            "hw_task_queue",
+            "hw_task_queue",
+            8,
+            32,
+        ),
+    ]
+    .into_iter()
+    .map(|(source, dir, name, depth, width)| {
+        (source.to_string(), dir.to_string(), name, depth, width)
+    })
+    .collect();
+    for (depth, width) in [(2, 1), (3, 8), (7, 8), (LINKLIST_MAX_DEPTH, 8)] {
+        let file = tmp.path().join(format!("queue{depth}.arch"));
+        std::fs::write(&file, linklist_queue(six, depth, width)).unwrap();
+        cases.push((
+            file.to_str().unwrap().to_string(),
+            format!("Generated{depth}"),
+            "LinkQueue",
+            depth,
+            width,
+        ));
+    }
+    for (source, dir, name, depth, width) in &cases {
         let out = arch()
-            .args([source, "--out-dir"])
-            .arg(tmp.path().join(name))
+            .args([source.as_str(), "--out-dir"])
+            .arg(tmp.path().join(dir))
             .output()
             .unwrap();
         let ok = out.status.success();
@@ -149,54 +198,93 @@ fn linklist_queue_proofs_and_mutations() {
         .unwrap();
     assert!(out.status.success(), "{}", report(out));
 
-    let dir = tmp.path().join("LinkQueue");
+    reject_linklist_mutations(&tmp.path().join("LinkQueue"));
+    let dir = tmp.path().join("LinkQueue6");
+    reject_linklist_mutations(&dir);
+    // The pointers as they were before they wrapped at DEPTH: with six slots
+    // they run on to entries 6 and 7, which do not exist.
+    let wrap = |p: &str| {
+        (
+            format!(
+                "assign _fl_{p}_nxt = (_fl_{p}[HANDLE_W-1:0] == HANDLE_W'(DEPTH - 1)) ? '0 : _fl_{p} + 1'b1;"
+            ),
+            format!("assign _fl_{p}_nxt = _fl_{p} + 1'b1;"),
+        )
+    };
+    let (read, read_old) = wrap("rdp");
+    let (write, write_old) = wrap("wrp");
+    reject_mutation(&dir, &read, &read_old);
+    reject_mutation(&dir, &write, &write_old);
+    // The two assigns are adjacent in the emitted text.
+    reject_mutation(
+        &dir,
+        &format!("{read}\n  {write}"),
+        &format!("{read_old}\n  {write_old}"),
+    );
+}
+
+const LINKLIST_MAX_DEPTH: u32 = 16;
+
+// The depth-six fixture with another depth and payload width.
+fn linklist_queue(six: &str, depth: u32, width: u32) -> String {
+    let handle = depth.next_power_of_two().ilog2();
+    let count = (depth + 1).next_power_of_two().ilog2();
+    let text = six
+        .replace("DEPTH: const = 6", &format!("DEPTH: const = {depth}"))
+        .replace("UInt<8>", &format!("UInt<{width}>"))
+        .replace(
+            "resp_handle: out UInt<3>",
+            &format!("resp_handle: out UInt<{handle}>"),
+        )
+        .replace("length: out UInt<3>", &format!("length: out UInt<{count}>"));
+    assert_ne!(text, six);
+    text
+}
+
+fn reject_linklist_mutations(dir: &std::path::Path) {
     // The free count as it was before the fix: a finishing delete overwrites
     // the decrement of an insert accepted in the same cycle.
     reject_mutation(
-        &dir,
+        dir,
         "_fl_cnt <= _fl_cnt - CNT_W'(_ll_ins_take) + CNT_W'(_ll_del_give);",
         "if (_ll_del_give) _fl_cnt <= _fl_cnt + 1'b1; else _fl_cnt <= _fl_cnt - CNT_W'(_ll_ins_take);",
     );
     // A delete accepted while the first node is being linked reads a stale head.
     reject_mutation(
-        &dir,
+        dir,
         "? _ctrl_insert_tail_resp_handle : _head_r;",
         "? _head_r : _head_r;",
     );
     // The busy delete removes the only linked node, so the insert is first.
     reject_mutation(
-        &dir,
+        dir,
         "|| (_ll_del_give && _fl_cnt == CNT_W'(DEPTH - 2));",
         ";",
     );
     reject_mutation(
-        &dir,
+        dir,
         "_tail_r <= _ctrl_insert_tail_resp_handle;",
         "_tail_r <= _tail_r;",
     );
-    reject_mutation(
-        &dir,
-        "<= insert_tail_req_data;",
-        "<= ~insert_tail_req_data;",
-    );
+    reject_mutation(dir, "<= insert_tail_req_data;", "<= ~insert_tail_req_data;");
     // Return a slot that is still linked.
     reject_mutation(
-        &dir,
+        dir,
         "_fl_mem[_fl_wrp[HANDLE_W-1:0]] <= _ctrl_delete_head_slot;",
         "_fl_mem[_fl_wrp[HANDLE_W-1:0]] <= _tail_r;",
     );
     reject_mutation(
-        &dir,
+        dir,
         "_head_r <= _next_mem[_ctrl_delete_head_slot];",
         "_head_r <= _next_mem[_head_r + 1'b1];",
     );
     reject_mutation(
-        &dir,
+        dir,
         "assign full   = (_fl_cnt == '0);",
         "assign full   = 1'b0;",
     );
     reject_unreset_flag(
-        &dir,
+        dir,
         "linklist",
         "Linklist.lean",
         "clk",

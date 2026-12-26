@@ -537,7 +537,8 @@ fn lean_output(project: &Path, proof: &Path) -> Result<(std::process::ExitStatus
         .to_str()
         .ok_or_else(|| miette::miette!("expected UTF-8 proof path"))?;
     let out = Command::new("lake")
-        .args(["env", "lean", "-s131072", file])
+        // 512 MB of stack: a depth-16 linklist queue overflows 128 MB.
+        .args(["env", "lean", "-s524288", file])
         .current_dir(project)
         .output()
         .into_diagnostic()

@@ -1844,6 +1844,7 @@ grant history, reversed fixed priority, a stuck pointer and incorrect release.
 
 ```sh
 target/debug/arch prove tests/linklist_queue.arch --out-dir queue-proof
+target/debug/arch prove tests/linklist_queue6.arch
 target/debug/arch prove tests/cvdp/hw_task_queue.arch
 target/debug/arch prove examples/pkt_queue.arch --top TaskQueue
 cargo test --test prove_cli linklist -- --include-ignored
@@ -1852,7 +1853,7 @@ cargo test --test prove_cli linklist -- --include-ignored
 A `linklist` with exactly `op insert_tail` then `op delete_head` is a queue
 whose words sit in a shared pool and are chained through `_next_mem`. The
 proof covers `kind singly` with `track tail: true`, one head, a literal
-`DEPTH` of 4 or 8, a `UInt` payload of 1 to 64 bits, a synchronous reset,
+`DEPTH` from 2 to 16, a `UInt` payload of 1 to 64 bits, a synchronous reset,
 two-cycle ops and the `empty`, `full` and `length` ports. Other op sets,
 doubly linked and circular kinds and `NUM_HEADS` are refused before any tool
 runs.
@@ -1881,6 +1882,47 @@ distinct, that the tail register names the last linked node, and that a busy
 delete holds the head and its word. One step is lifted to lists by
 `YosysLean.Fifo.shift`, and to runs by the same history lemmas as the FIFO
 proof.
+
+**Depth.** Any literal `DEPTH` from 2 to 16 is accepted, a power of two or
+not. The free-list pointers wrap at `DEPTH`, so the invariant states that both
+pointers are below `DEPTH`, that the write pointer is the read pointer plus the
+free count wrapped at `DEPTH`, and that every free entry, linked node and slot
+awaiting its link is a handle below `DEPTH`. With six slots the pointers as
+they were before they wrapped at `DEPTH` are rejected: the step obligation
+fails with a counterexample. A depth of 2 has one-bit handles, which Yosys
+exports as `Bool`; the proof converts them, and a one-bit payload likewise.
+
+The proof writes out every node and every pair of slots, so its cost grows
+with the depth. Measured one proof at a time on one machine, CPU time and
+peak memory for the whole `arch prove` run:
+
+| `DEPTH` | payload bits | CPU time | peak memory |
+|---|---|---|---|
+| 2 | 8 | 3 s | 1.5 GB |
+| 3 | 8 | 3 s | 1.5 GB |
+| 4 | 8 | 4 s | 1.5 GB |
+| 5 | 8 | 6 s | 1.5 GB |
+| 6 | 8 | 9 s | 1.6 GB |
+| 7 | 8 | 15 s | 1.9 GB |
+| 8 | 8 | 17 s | 1.8 GB |
+| 9 | 8 | 27 s | 2.1 GB |
+| 10 | 8 | 34 s | 2.2 GB |
+| 11 | 8 | 43 s | 2.4 GB |
+| 12 | 8 | 57 s | 2.5 GB |
+| 13 | 8 | 73 s | 3.0 GB |
+| 14 | 8 | 90 s | 2.9 GB |
+| 15 | 8 | 111 s | 3.6 GB |
+| 16 | 8 | 140 s | 3.8 GB |
+| 13 | 64 | 66 s | 2.9 GB |
+| 15 | 64 | 110 s | 3.6 GB |
+| 16 | 64 | 100 s | 4.5 GB |
+
+Depth 16 overflows a 128 MB Lean stack, so `arch prove` runs Lean with
+512 MB, and the step obligation has a 600 s solver budget because a 120 s
+budget ran out at depth 16 when other proofs ran beside it. Depth 20 did not
+finish within 120 s of solver time and was not tried with more; depths 17 to
+19, 24 and 32 were not measured. Depths above 16 are refused before any tool
+runs.
 
 **The payload type.** Yosys does not read `parameter type`, so the proof
 replaces the payload type name in the emitted text with its width. Nothing
