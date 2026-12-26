@@ -68,6 +68,12 @@ module TxQueue #(
     else $fatal(1, "FIFO POP STEP: TxQueue count did not fall by one after a pop");
   _auto_hold_step: assert property (@(posedge clk) disable iff (rst) (_auto_push == _auto_pop) |=> _auto_occ == $past(_auto_occ))
     else $fatal(1, "FIFO HOLD STEP: TxQueue count changed with no net push or pop");
+  _auto_push_valid_hold: assert property (@(posedge clk) disable iff (rst) (push_valid && !push_ready) |=> push_valid)
+    else $fatal(1, "FIFO PUSH VALID: TxQueue push_valid dropped before push_ready");
+  _auto_push_data_hold: assert property (@(posedge clk) disable iff (rst) (push_valid && !push_ready) |=> $stable(push_data))
+    else $fatal(1, "FIFO PUSH DATA: TxQueue push_data changed while waiting for push_ready");
+  _auto_cover_backpressure: cover property (@(posedge clk) disable iff (rst) push_valid && !push_ready);
+  _auto_cover_full: cover property (@(posedge clk) disable iff (rst) full);
   // synopsys translate_on
 
 endmodule

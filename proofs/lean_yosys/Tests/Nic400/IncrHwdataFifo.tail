@@ -2,10 +2,22 @@
 (declare-const t |IncrHwdataFifo_s|)
 (define-fun count ((x |IncrHwdataFifo_s|)) (_ BitVec 5)
   (bvsub (|IncrHwdataFifo_n wr_ptr| x) (|IncrHwdataFifo_n rd_ptr| x)))
+(define-fun occ ((x |IncrHwdataFifo_s|)) (_ BitVec 6)
+  (|IncrHwdataFifo_n _auto_occ| x))
+(define-fun bounded ((x |IncrHwdataFifo_s|)) Bool (bvule (count x) #b10000))
+; A step check is off while reset is low in either sample.
+(define-fun step () Bool
+  (and (|IncrHwdataFifo_t| s t) (|IncrHwdataFifo_n rst| s) (|IncrHwdataFifo_n rst| t) (bounded s)))
 (assert (or
-  (not (|IncrHwdataFifo_n check_auto_no_overflow| s))
-  (not (|IncrHwdataFifo_n check_auto_no_underflow| s))
-  ; Additional reset and inductive preservation of the 16-entry bound.
+  ; The generated count is the five-bit pointer difference.
+  (distinct (occ s) ((_ zero_extend 1) (count s)))
+  ; Reset gives occupancy zero, and a transition keeps it at most 16.
   (and (not (|IncrHwdataFifo_n rst| s)) (distinct (count s) #b00000))
-  (and (|IncrHwdataFifo_t| s t) (bvule (count s) #b10000) (bvugt (count t) #b10000))))
+  (and (|IncrHwdataFifo_t| s t) (bounded s) (not (bounded t)))
+  ; The generated bound holds in every such state.
+  (and (bounded s) (not (|IncrHwdataFifo_n check_auto_no_overflow| s)))
+  ; The generated step checks: up one on a push, down one on a pop, else unchanged.
+  (and step (|IncrHwdataFifo_n pre_auto_push_step| s) (distinct (occ t) (bvadd (occ s) #b000001)))
+  (and step (|IncrHwdataFifo_n pre_auto_pop_step| s) (distinct (occ t) (bvsub (occ s) #b000001)))
+  (and step (|IncrHwdataFifo_n pre_auto_hold_step| s) (distinct (occ t) (occ s)))))
 (check-sat)
