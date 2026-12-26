@@ -142,11 +142,11 @@ static void test_initial_state(DUT& d) {
 
 static void test_alloc_and_free(DUT& d) {
     d.reset();
-    // Alloc one slot — alloc consumes a free slot so length/empty reflect it
+    // Alloc one slot — an allocated handle is not a list node, so length/empty do not move
     uint32_t h = d.alloc_one();
     CHECK(h != 0xFF, "alloc returned a valid handle");
-    CHECK(d.dut.length == 1, "length == 1 after alloc (slot consumed from free list)");
-    CHECK(d.dut.empty == 0, "not empty after alloc (slot allocated)");
+    CHECK(d.dut.length == 0, "length == 0 after alloc (no node linked)");
+    CHECK(d.dut.empty == 1, "empty after alloc (no node linked)");
 
     // Free it back
     d.free_one(h);
@@ -225,7 +225,8 @@ static void test_alloc_free_cycle(DUT& d) {
     for (int i = 0; i < 8; i++) handles.push_back(d.alloc_one());
     CHECK(d.dut.alloc_req_ready == 0, "no free slots left");
 
-    CHECK(d.dut.length == 8, "length == DEPTH when all slots allocated");
+    CHECK(d.dut.length == 0, "length == 0 when all slots are allocated and none linked");
+    CHECK(d.dut.full == 1, "full when the pool is exhausted");
     for (auto h : handles) d.free_one(h);
     CHECK(d.dut.alloc_req_ready == 1, "slots restored after free");
     printf("  test_alloc_free_cycle ok\n");

@@ -46,10 +46,28 @@ module S2mmFifo #(
   end
   
   // synopsys translate_off
-  _auto_no_overflow: assert property (@(posedge clk) !(push_valid && push_ready && full))
-    else $fatal(1, "FIFO OVERFLOW: S2mmFifo.push while full");
-  _auto_no_underflow: assert property (@(posedge clk) !(pop_valid && pop_ready && empty))
-    else $fatal(1, "FIFO UNDERFLOW: S2mmFifo.pop while empty");
+  // Entries stored, from the pointers
+  logic [PTR_W-1:0] _auto_diff;
+  logic [PTR_W:0]   _auto_occ;
+  logic             _auto_push, _auto_pop;
+  assign _auto_diff = wr_ptr - rd_ptr;
+  assign _auto_occ  = {1'b0, _auto_diff};
+  assign _auto_push = push_valid && push_ready;
+  assign _auto_pop  = pop_valid && pop_ready;
+  _auto_no_overflow: assert property (@(posedge clk) disable iff (rst) _auto_occ <= DEPTH[PTR_W:0])
+    else $fatal(1, "FIFO OVERFLOW: S2mmFifo holds more than DEPTH entries");
+  _auto_push_step: assert property (@(posedge clk) disable iff (rst) (_auto_push && !_auto_pop) |=> _auto_occ == $past(_auto_occ) + 1'b1)
+    else $fatal(1, "FIFO PUSH STEP: S2mmFifo count did not rise by one after a push");
+  _auto_pop_step: assert property (@(posedge clk) disable iff (rst) (_auto_pop && !_auto_push) |=> _auto_occ == $past(_auto_occ) - 1'b1)
+    else $fatal(1, "FIFO POP STEP: S2mmFifo count did not fall by one after a pop");
+  _auto_hold_step: assert property (@(posedge clk) disable iff (rst) (_auto_push == _auto_pop) |=> _auto_occ == $past(_auto_occ))
+    else $fatal(1, "FIFO HOLD STEP: S2mmFifo count changed with no net push or pop");
+  _auto_push_valid_hold: assert property (@(posedge clk) disable iff (rst) (push_valid && !push_ready) |=> push_valid)
+    else $fatal(1, "FIFO PUSH VALID: S2mmFifo push_valid dropped before push_ready");
+  _auto_push_data_hold: assert property (@(posedge clk) disable iff (rst) (push_valid && !push_ready) |=> $stable(push_data))
+    else $fatal(1, "FIFO PUSH DATA: S2mmFifo push_data changed while waiting for push_ready");
+  _auto_cover_backpressure: cover property (@(posedge clk) disable iff (rst) push_valid && !push_ready);
+  _auto_cover_full: cover property (@(posedge clk) disable iff (rst) full);
   // synopsys translate_on
 
 endmodule

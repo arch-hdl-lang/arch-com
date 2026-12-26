@@ -303,6 +303,45 @@ fn lower_module_threads(
     // whole list — params are cheap, and any unused ones are inert.
     let parent_params: Vec<ParamDecl> = m.params.clone();
 
+    // Combinational paths of the module, as (signals read, signals
+    // driven): what a register's value reaches within a cycle. A bus port
+    // is known here by its name alone, so its signals are left out:
+    // counting them would tie every input of a bus to its outputs.
+    let comb_paths: Vec<(HashSet<String>, HashSet<String>)> = m
+        .body
+        .iter()
+        .filter_map(|item| {
+            let (mut reads, mut drives) = (HashSet::new(), HashSet::new());
+            match item {
+                ModuleBodyItem::LetBinding(l) => {
+                    collect_expr_reads(&l.value, &mut reads);
+                    drives.insert(l.name.name.clone());
+                    drives.extend(l.destructure_fields.iter().map(|f| f.name.clone()));
+                }
+                ModuleBodyItem::CombBlock(c) => {
+                    (drives, reads) = collect_comb_stmt_signals(&c.stmts);
+                }
+                ModuleBodyItem::Inst(inst) => {
+                    for conn in &inst.connections {
+                        match conn.direction {
+                            ConnectDir::Input => collect_expr_reads(&conn.signal, &mut reads),
+                            ConnectDir::Output => {
+                                drives.extend(expr_root_name(&conn.signal));
+                            }
+                        }
+                    }
+                }
+                ModuleBodyItem::Thread(other) => {
+                    let (comb, _, read) = collect_thread_signals(&other.body);
+                    (drives, reads) = (comb, read);
+                }
+                _ => return None,
+            }
+            drives.retain(|name| !bus_port_map.contains_key(name));
+            (!drives.is_empty()).then_some((reads, drives))
+        })
+        .collect();
+
     for item in m.body {
         match item {
             ModuleBodyItem::Function(_) => {
@@ -1897,8 +1936,42 @@ fn lower_module_threads(
                     return None;
                 }
                 let next_si = successor(si);
+                // The successor's body runs on the source state's edge, so it
+                // reads every register as it was before that edge. A register
+                // that the source state assigns holds its old value there:
+                // the successor would present, and could hand over, a payload
+                // from before the source state ran.
+                let mut written: HashSet<String> = HashSet::new();
+                for stmts in [&raw.seq_stmts, &raw.folded_exit_seq] {
+                    written.extend(collect_comb_stmt_signals(stmts).0);
+                }
+                // The same holds one or more combinational steps away: a
+                // `let`, a `comb` block or an instance fed by such a register
+                // still carries the old value.
+                loop {
+                    let before = written.len();
+                    for (reads, drives) in &comb_paths {
+                        if !written.is_disjoint(reads) {
+                            written.extend(drives.iter().cloned());
+                        }
+                    }
+                    if written.len() == before {
+                        break;
+                    }
+                }
+                let reads_fresh_state = |next: &ThreadFsmState| {
+                    let mut read: HashSet<String> = HashSet::new();
+                    for stmts in [&next.comb_stmts, &next.seq_stmts] {
+                        read.extend(collect_comb_stmt_signals(stmts).1);
+                    }
+                    if let Some(cond) = &next.transition_cond {
+                        collect_expr_reads(cond, &mut read);
+                    }
+                    !written.is_disjoint(&read)
+                };
                 raw_states.get(next_si).and_then(|next| {
                     (next_si != si
+                        && !reads_fresh_state(next)
                         && !next.is_folded
                         && !next.is_lock_body
                         && next.transition_cond.is_some()

@@ -107,6 +107,12 @@ module AsyncBridge #(
     else $fatal(1, "FIFO POP STEP: AsyncBridge read pointer did not advance by one");
   _auto_pop_hold: assert property (@(posedge rd_clk) disable iff (rst) !_auto_pop |=> rd_ptr_bin == $past(rd_ptr_bin))
     else $fatal(1, "FIFO POP HOLD: AsyncBridge read pointer moved without a pop");
+  _auto_push_valid_hold: assert property (@(posedge wr_clk) disable iff (rst) (push_valid && !push_ready) |=> push_valid)
+    else $fatal(1, "FIFO PUSH VALID: AsyncBridge push_valid dropped before push_ready");
+  _auto_push_data_hold: assert property (@(posedge wr_clk) disable iff (rst) (push_valid && !push_ready) |=> $stable(push_data))
+    else $fatal(1, "FIFO PUSH DATA: AsyncBridge push_data changed while waiting for push_ready");
+  _auto_cover_backpressure: cover property (@(posedge wr_clk) disable iff (rst) push_valid && !push_ready);
+  _auto_cover_full: cover property (@(posedge wr_clk) disable iff (rst) full_r);
   // synopsys translate_on
 
 endmodule

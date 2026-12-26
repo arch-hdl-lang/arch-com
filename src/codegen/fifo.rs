@@ -154,6 +154,11 @@ impl<'a> Codegen<'a> {
     /// one on a pop, and otherwise holds. A dual-clock FIFO has no single
     /// count, so each domain gets a bound against the other side's
     /// synchronized pointer and step checks on its own pointer.
+    ///
+    /// Every FIFO also gets two checks on its producer: once `push_valid` is
+    /// high with `push_ready` low, `push_valid` and `push_data` hold.
+    /// Two covers record whether a run reached a full FIFO and a producer
+    /// held off by `push_ready`.
     fn emit_fifo_auto_asserts(
         &mut self,
         f: &FifoDecl,
@@ -169,7 +174,8 @@ impl<'a> Codegen<'a> {
             .collect();
         let n = f.name.name.clone();
         let (rst, _is_async_rst, is_low) = Self::extract_reset_info(&f.ports);
-        let rst_cond = Self::rst_condition(&rst, is_low);
+        // Bare, since every use below already wraps it in `disable iff (...)`.
+        let rst_cond = if is_low { format!("!{rst}") } else { rst };
 
         self.line("");
         self.line("// synopsys translate_off");
@@ -283,6 +289,45 @@ impl<'a> Codegen<'a> {
                 "  else $fatal(1, \"FIFO HOLD STEP: {n} count changed with no net push or pop\");"
             ));
         }
+        // The producer's side of the handshake. The FIFO takes a word only in
+        // a cycle with `push_valid && push_ready`, so a producer that offers a
+        // word and then withdraws or changes it before `push_ready` has lost
+        // it. Nothing inside the FIFO can see that; these checks do.
+        let push_clk = clk_names.first().map(|s| s.as_str()).unwrap_or("clk");
+        let push_at = format!("@(posedge {push_clk}) disable iff ({rst_cond})");
+        // In overwrite mode `push_ready` is tied high, so there is no wait to
+        // check and the checks would be always true: leave them out.
+        if has_overflow_param {
+            self.line("if (OVERFLOW == 0) begin : g_auto_push_hold");
+            self.indent += 1;
+        }
+        self.line(&format!(
+            "_auto_push_valid_hold: assert property ({push_at} (push_valid && !push_ready) |=> push_valid)"
+        ));
+        self.line(&format!(
+            "  else $fatal(1, \"FIFO PUSH VALID: {n} push_valid dropped before push_ready\");"
+        ));
+        if f.ports.iter().any(|p| p.name.name == "push_data") {
+            self.line(&format!(
+                "_auto_push_data_hold: assert property ({push_at} (push_valid && !push_ready) |=> $stable(push_data))"
+            ));
+            self.line(&format!(
+                "  else $fatal(1, \"FIFO PUSH DATA: {n} push_data changed while waiting for push_ready\");"
+            ));
+        }
+        // Back-pressure is legal, so there is nothing to assert about it; a
+        // cover shows whether a test ever reached it.
+        self.line(&format!(
+            "_auto_cover_backpressure: cover property ({push_at} push_valid && !push_ready);"
+        ));
+        if has_overflow_param {
+            self.indent -= 1;
+            self.line("end");
+        }
+        let full_sig = if is_async { "full_r" } else { "full" };
+        self.line(&format!(
+            "_auto_cover_full: cover property ({push_at} {full_sig});"
+        ));
         self.line("// synopsys translate_on");
     }
 

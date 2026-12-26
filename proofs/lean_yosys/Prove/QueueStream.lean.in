@@ -1,0 +1,78 @@
+/-! A `fifo` and a linklist queue deliver the same stream of words.
+
+    Accepted word. FIFO: `push_data` in a cycle with `push_valid && push_ready`.
+    Linklist: `insert_tail_req_data` in a cycle with
+    `insert_tail_req_valid && insert_tail_req_ready`.
+    Delivered word. FIFO: `pop_data` in a cycle with `pop_valid && pop_ready`.
+    Linklist: `delete_head_resp_data` in a cycle with `delete_head_resp_valid`.
+
+    The two runs are unrelated except through the hypothesis on the accepted
+    words. They need not be driven alike in any cycle, and nothing is assumed
+    about when either sink takes words. -/
+namespace QueueStream
+open YosysLean.Fifo
+variable {x : Nat → Fifo.State} {y : Nat → Linklist.State}
+
+/-- Linklist responses are counted from the second active cycle. Nothing is
+    lost: the cycle after reset carries no response. -/
+theorem quiet {s t : Linklist.State} (step : Linklist.s_t s t) (on : Linklist.reset s = true) :
+    Linklist.n_delete_head_resp_valid t = false := by
+  cases s
+  cases t
+  unfold_linklist
+  bv_decide
+
+theorem no_early_response (u : Linklist.Run y) :
+    Linklist.n_delete_head_resp_valid (Linklist.atCycle y 0) = false :=
+  quiet (u.step 0) u.start
+
+/-- If the accepted words agree position by position, so do the delivered words. -/
+theorem same_stream (r : Fifo.Run x) (u : Linklist.Run y)
+    (same : Agree (Fifo.pushes x) (Linklist.pushes y)) :
+    Agree (Fifo.pops x) (Linklist.pops y) :=
+  agree_delivered (Fifo.ordered_payloads r) (Linklist.ordered_payloads u) same
+
+/-- The k-th delivered word is the same on both sides once both have delivered it. -/
+theorem same_word (r : Fifo.Run x) (u : Linklist.Run y)
+    (same : Agree (Fifo.pushes x) (Linklist.pushes y)) (m n k : Nat)
+    (a : k < (history (Fifo.pops x) m).length) (b : k < (history (Linklist.pops y) n).length) :
+    (history (Fifo.pops x) m)[k] = (history (Linklist.pops y) n)[k] :=
+  (same_stream r u same).index m n k a b
+
+/-- After the same accepted words, delivered words followed by stored words are equal. -/
+theorem same_contents (r : Fifo.Run x) (u : Linklist.Run y) (m n : Nat)
+    (same : history (Fifo.pushes x) m = history (Linklist.pushes y) n) :
+    history (Fifo.pops x) m ++ Fifo.queue (Fifo.atCycle x m) =
+      history (Linklist.pops y) n ++ Linklist.queue (Linklist.atCycle y n) := by
+  rw [← Fifo.ordered_payloads r, ← Linklist.ordered_payloads u, same]
+
+/-- After the same accepted words, two empty queues have delivered the same list. -/
+theorem drained (r : Fifo.Run x) (u : Linklist.Run y) (m n : Nat)
+    (same : history (Fifo.pushes x) m = history (Linklist.pushes y) n)
+    (a : Fifo.depth (Fifo.atCycle x m) = 0) (b : Linklist.depth (Linklist.atCycle y n) = 0) :
+    history (Fifo.pops x) m = history (Linklist.pops y) n := by
+  have h := same_contents r u m n same
+  have fifo : Fifo.queue (Fifo.atCycle x m) = [] :=
+    List.eq_nil_of_length_eq_zero (by simp [Fifo.queue, a])
+  have list : Linklist.queue (Linklist.atCycle y n) = [] :=
+    List.eq_nil_of_length_eq_zero (by simp [Linklist.queue, b])
+  simpa [fifo, list] using h
+
+/-- One direction of progress: a FIFO with a fair sink that has accepted what
+    the linklist accepted eventually delivers everything the linklist delivered. -/
+theorem fifo_catches_up (r : Fifo.Run x) (u : Linklist.Run y) (fair : Fifo.Fair x) (m n : Nat)
+    (fed : history (Linklist.pushes y) n <+: history (Fifo.pushes x) m) :
+    ∃ j, m ≤ j ∧ history (Linklist.pops y) n <+: history (Fifo.pops x) j := by
+  obtain ⟨j, le, done⟩ := Fifo.eventual_delivery r fair m
+  have part : history (Linklist.pops y) n <+: history (Linklist.pushes y) n := by
+    rw [Linklist.ordered_payloads u]
+    exact List.prefix_append _ _
+  exact ⟨j, le, (part.trans fed).trans done⟩
+
+#print axioms no_early_response
+#print axioms same_stream
+#print axioms same_word
+#print axioms same_contents
+#print axioms drained
+#print axioms fifo_catches_up
+end QueueStream

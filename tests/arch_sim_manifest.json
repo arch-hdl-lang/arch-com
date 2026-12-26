@@ -828,6 +828,15 @@
       "tb_files": [
         "tests/linklist_queue6_tb.cpp"
       ]
+    },
+    {
+      "name": "linklist_alloc",
+      "arch_files": [
+        "examples/linklist_basic.arch"
+      ],
+      "tb_files": [
+        "tests/linklist_alloc_tb.cpp"
+      ]
     }
   ]
 }

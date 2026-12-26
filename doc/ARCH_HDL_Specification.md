@@ -88,7 +88,7 @@ As a first-class construct, the compiler verifies both sides exist, enforces dat
 
 Because the compiler knows what a FIFO / counter / FSM is, it emits safety properties automatically:
 
-- On every FIFO, checks on the pointers: `_auto_no_overflow` (never more than `DEPTH` entries) and step checks `_auto_push_step` / `_auto_pop_step` / `_auto_hold_step` (the entry count rises by one on a push, falls by one on a pop, and otherwise holds). A dual-clock FIFO has no single count, so each clock domain gets a bound against the other side's synchronized pointer (`_auto_no_overflow` on the write clock, `_auto_no_underflow` on the read clock) and step checks on its own pointer (`_auto_push_step` / `_auto_push_hold`, `_auto_pop_step` / `_auto_pop_hold`). None of these read `push_ready` against `full` or `pop_valid` against `empty`: the FIFO drives those outputs from the flags, so such a check can never fail
+- On every FIFO, checks on the pointers: `_auto_no_overflow` (never more than `DEPTH` entries) and step checks `_auto_push_step` / `_auto_pop_step` / `_auto_hold_step` (the entry count rises by one on a push, falls by one on a pop, and otherwise holds). A dual-clock FIFO has no single count, so each clock domain gets a bound against the other side's synchronized pointer (`_auto_no_overflow` on the write clock, `_auto_no_underflow` on the read clock) and step checks on its own pointer (`_auto_push_step` / `_auto_push_hold`, `_auto_pop_step` / `_auto_pop_hold`). None of these read `push_ready` against `full` or `pop_valid` against `empty`: the FIFO drives those outputs from the flags, so such a check can never fail. Every FIFO also checks its producer: `_auto_push_valid_hold` and `_auto_push_data_hold` require that once `push_valid` is high with `push_ready` low, `push_valid` stays high and `push_data` stays unchanged until the word is taken. A producer that withdraws an offered word trips them; build with `--no-auto-asserts` if that is intended. They are left out of a FIFO in overwrite mode (`OVERFLOW != 0`), where `push_ready` is always high. Two covers, `_auto_cover_full` and `_auto_cover_backpressure`, record whether a run ever filled the FIFO and ever held a producer off
 - `_auto_count_range` (`count_r <= MAX`) on every counter
 - `_auto_legal_state` (`state_r < N`) plus per-state reachability covers and per-transition covers on every FSM
 - Per-module and per-construct user `assert` / `cover` properties
@@ -3989,6 +3989,14 @@ Every operation on a linklist has a latency declaration --- the number of clock 
 |                                                                             |
 | **end** linklist TaskQueue                                                  |
 +-----------------------------------------------------------------------------+
+
+**Status ports and `alloc`.** `alloc` takes a slot from the shared pool without linking it, and `free` returns one; a handle held this way is not a list node. On a list that declares `alloc` together with an insert or delete op, the pool and the list are counted apart:
+
+- `length` is the number of list nodes and `empty` is `length == 0`. An insert counts from the cycle its request is accepted, a delete from the cycle its response is valid. Handles held through `alloc` are not counted.
+- `full` means the pool has no free slot, whether the slots are list nodes or allocated handles. `alloc_req_ready` and the insert `req_ready` follow the pool.
+- `delete_head_req_ready` (and `delete_req_ready`) is high only when the list has a node.
+
+A list with no `alloc` op, and a list with only `alloc`/`free`, have one population, so there `length`, `empty` and `full` all describe it.
 
 **12.5 Declaration --- Doubly-Linked LRU List**
 
