@@ -68,6 +68,15 @@ fn rejects_unsupported_targets_before_starting_tools() {
             vec!["tests/axi_dma/Mm2sFifo.arch", "--width", "0"],
             "UInt width",
         ),
+        (
+            vec!["examples/linklist_basic.arch"],
+            "exactly `op insert_tail`",
+        ),
+        (vec!["examples/linklist_doubly.arch"], "kind singly"),
+        (
+            vec!["tests/linklist_queue.arch", "--width", "8"],
+            "only to FIFOs",
+        ),
     ] {
         let out = arch().args(args).output().unwrap();
         assert!(!out.status.success());
@@ -107,8 +116,99 @@ fn fifo_rtl_proofs_and_mutation() {
     reject_unreset_flag(&dir, "fifo", "Fifo.lean", "clk", "pop_valid  ", "!empty");
 }
 
+// The queue form of linklist lets a tail insert and a head delete overlap in
+// every phase. Each mutation removes one piece of that handling.
+#[test]
+#[ignore = "requires Yosys and the Lean toolchain pinned in proofs/lean_yosys"]
+fn linklist_queue_proofs_and_mutations() {
+    let tmp = tempfile::tempdir().unwrap();
+    for (source, name, depth, width) in [
+        ("tests/linklist_queue.arch", "LinkQueue", 4, 8),
+        ("tests/cvdp/hw_task_queue.arch", "hw_task_queue", 8, 32),
+    ] {
+        let out = arch()
+            .args([source, "--out-dir"])
+            .arg(tmp.path().join(name))
+            .output()
+            .unwrap();
+        let ok = out.status.success();
+        let log = report(out);
+        assert!(
+            ok && log.contains(&format!("PROVED {name} (depth {depth}, width {width})"))
+                && log.contains("Linklist.ordered_payloads")
+                && log.contains("Linklist.conservation")
+                && log.contains("Linklist.status")
+                && log.contains("Linklist.responses")
+                && !log.contains("sorryAx"),
+            "{log}"
+        );
+    }
+    let out = arch()
+        .args(["examples/pkt_queue.arch", "--top", "TaskQueue"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", report(out));
+
+    let dir = tmp.path().join("LinkQueue");
+    // The free count as it was before the fix: a finishing delete overwrites
+    // the decrement of an insert accepted in the same cycle.
+    reject_mutation(
+        &dir,
+        "_fl_cnt <= _fl_cnt - CNT_W'(_ll_ins_take) + CNT_W'(_ll_del_give);",
+        "if (_ll_del_give) _fl_cnt <= _fl_cnt + 1'b1; else _fl_cnt <= _fl_cnt - CNT_W'(_ll_ins_take);",
+    );
+    // A delete accepted while the first node is being linked reads a stale head.
+    reject_mutation(
+        &dir,
+        "? _ctrl_insert_tail_resp_handle : _head_r;",
+        "? _head_r : _head_r;",
+    );
+    // The busy delete removes the only linked node, so the insert is first.
+    reject_mutation(
+        &dir,
+        "|| (_ll_del_give && _fl_cnt == CNT_W'(DEPTH - 2));",
+        ";",
+    );
+    reject_mutation(
+        &dir,
+        "_tail_r <= _ctrl_insert_tail_resp_handle;",
+        "_tail_r <= _tail_r;",
+    );
+    reject_mutation(
+        &dir,
+        "<= insert_tail_req_data;",
+        "<= ~insert_tail_req_data;",
+    );
+    // Return a slot that is still linked.
+    reject_mutation(
+        &dir,
+        "_fl_mem[_fl_wrp[HANDLE_W-1:0]] <= _ctrl_delete_head_slot;",
+        "_fl_mem[_fl_wrp[HANDLE_W-1:0]] <= _tail_r;",
+    );
+    reject_mutation(
+        &dir,
+        "_head_r <= _next_mem[_ctrl_delete_head_slot];",
+        "_head_r <= _next_mem[_head_r + 1'b1];",
+    );
+    reject_mutation(
+        &dir,
+        "assign full   = (_fl_cnt == '0);",
+        "assign full   = 1'b0;",
+    );
+    reject_unreset_flag(
+        &dir,
+        "linklist",
+        "Linklist.lean",
+        "clk",
+        "delete_head_resp_valid",
+        "_ctrl_delete_head_resp_v",
+    );
+}
+
 fn reject_mutation(dir: &std::path::Path, original: &str, replacement: &str) {
-    let (stem, proof) = if dir.join("Arbiter.lean").exists() {
+    let (stem, proof) = if dir.join("Linklist.lean").exists() {
+        ("linklist", "Linklist.lean")
+    } else if dir.join("Arbiter.lean").exists() {
         ("arbiter", "Arbiter.lean")
     } else if dir.join("Pipeline.lean").exists() {
         ("pipeline", "Pipeline.lean")

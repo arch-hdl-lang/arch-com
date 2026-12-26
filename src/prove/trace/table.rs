@@ -43,8 +43,10 @@ fn wave(vcd: &str) -> Option<Wave> {
             }
             ["$var", "integer", _, id, "smt_step", ..] => step_id = Some(*id),
             ["$var", "wire", width, id, name, ..] if !scopes.is_empty() => {
+                // A memory word is `mem<3>` here and `mem[3]` in the model.
+                let name = name.replace('<', "[").replace('>', "]");
                 let mut path = scopes[1..].to_vec();
-                path.push(name);
+                path.push(&name);
                 ids.insert(id, signals.len());
                 signals.push((path.join("."), width.parse().ok()?));
                 now.push(None);
@@ -96,6 +98,27 @@ fn shown(bits: &str, width: u32) -> String {
     format!("0x{}", if hex.is_empty() { "0" } else { hex })
 }
 
+/// The array and index of a name such as `ram.mem[3]`.
+fn word(name: &str) -> Option<(&str, u32)> {
+    let (base, index) = name.strip_suffix(']')?.rsplit_once('[')?;
+    Some((base, index.parse().ok()?))
+}
+
+/// Memory words of the top module by state field. The model leaves them out,
+/// as a constraint file cannot address a name with brackets.
+fn words<'a>(smt: &'a str, top: &str) -> HashMap<u32, &'a str> {
+    let named = format!("(define-fun |{top}_n ");
+    let field = format!("(|{top}#");
+    smt.lines()
+        .filter_map(|line| {
+            let (name, body) = line.strip_prefix(&named)?.split_once("| ((state ")?;
+            word(name)?;
+            let index = body.rsplit_once(&field)?.1.strip_suffix("| state))")?;
+            Some((index.parse().ok()?, name))
+        })
+        .collect()
+}
+
 /// Inputs of the top module other than its clocks, in model order, and the clocks.
 fn inputs(smt: &str) -> (Vec<&str>, Vec<&str>) {
     let top = smt
@@ -140,6 +163,7 @@ pub(super) fn table(
     }
     let mut inputs = rows.len();
     let mut hidden = 0;
+    let words = words(smt, &model.top);
     let mut fields: Vec<u32> = assigns.iter().map(|a| a.field).collect();
     fields.sort_unstable();
     fields.dedup();
@@ -151,6 +175,7 @@ pub(super) fn table(
             .filter(|a| a.1 == field)
             .map(|a| a.0.as_str())
             .chain(model.fields.get(&field).map(|n| n.name.as_str()))
+            .chain(words.get(&field).copied())
             .filter(|n| width.contains_key(n) && !clocks.contains(n))
             .collect();
         if model
@@ -170,6 +195,39 @@ pub(super) fn table(
             None => hidden += 1,
         }
     }
+    let first = wave.steps.len().saturating_sub(CYCLES);
+    let cells = |name: &str| -> Vec<String> {
+        wave.steps[first..]
+            .iter()
+            .map(|step| {
+                step.get(name)
+                    .map_or_else(|| "?".to_owned(), |bits| shown(bits, width[name]))
+            })
+            .collect()
+    };
+    // Neighbouring words of one array that print alike share a row.
+    let mut words: Vec<(&str, u32, &str)> = rows[inputs..]
+        .iter()
+        .filter_map(|n| word(n).map(|(base, index)| (base, index, *n)))
+        .collect();
+    words.sort_unstable();
+    let mut labels: HashMap<&str, String> = HashMap::new();
+    let mut at = 0;
+    while at < words.len() {
+        let (base, low, name) = words[at];
+        let mut end = at;
+        while words.get(end + 1).is_some_and(|next| {
+            next.0 == base && next.1 == words[end].1 + 1 && cells(next.2) == cells(name)
+        }) {
+            end += 1;
+        }
+        if end > at {
+            labels.insert(name, format!("{base}[{low}..{}]", words[end].1));
+            let merged: Vec<&str> = words[at + 1..=end].iter().map(|w| w.2).collect();
+            rows.retain(|n| !merged.contains(n));
+        }
+        at = end + 1;
+    }
     // A register can live in a field a Yosys pass renamed, under its own net.
     let named = rows.len();
     for (name, _) in &wave.signals {
@@ -185,15 +243,11 @@ pub(super) fn table(
     let cut = (excess - others).min(inputs);
     rows.drain(inputs - cut..inputs);
     inputs -= cut;
-    let first = wave.steps.len().saturating_sub(CYCLES);
     let mut grid = vec![vec!["cycle".to_owned()]];
     grid[0].extend((first..wave.steps.len()).map(|c| c.to_string()));
     for name in &rows {
-        let mut row = vec![(*name).to_owned()];
-        row.extend(wave.steps[first..].iter().map(|step| {
-            step.get(*name)
-                .map_or_else(|| "?".to_owned(), |bits| shown(bits, width[name]))
-        }));
+        let mut row = vec![labels.get(name).cloned().unwrap_or((*name).to_owned())];
+        row.extend(cells(name));
         grid.push(row);
     }
     let columns = grid[0].len();
@@ -296,6 +350,48 @@ b10 n2
 (declare-fun |Top#2| (|Top_s|) (_ BitVec 136)) ; \\worker.word
 (define-fun |Top_n worker.word| ((state |Top_s|)) (_ BitVec 136) (|Top#2| state))
 ";
+
+    // The waveform spells a memory word `mem<3>`; the model spells it `mem[3]`.
+    #[test]
+    fn prints_memory_words_and_merges_equal_neighbours() {
+        let mut smt = "; yosys-smt2-module Top\n; yosys-smt2-input rst 1\n".to_owned();
+        let mut vcd = "$var integer 32 t smt_step $end\n$scope module Top $end\n\
+            $var wire 1 n0 rst $end\n$scope module ram $end\n"
+            .to_owned();
+        for word in 0..4 {
+            smt += &format!(
+                "(declare-fun |Top#{word}| (|Top_s|) (_ BitVec 8)) ; \\ram.mem[{word}]\n\
+                 (define-fun |Top_n ram.mem[{word}]| ((state |Top_s|)) (_ BitVec 8) \
+                 (|Top#{word}| state))\n"
+            );
+            vcd += &format!("$var wire 8 m{word} mem<{word}> $end\n");
+        }
+        vcd += "$upscope $end\n$upscope $end\n$enddefinitions $end\n\
+            #0\nb0 t\n1n0\nb0 m0\nb0 m1\nb0 m2\nb0 m3\n#5\n#10\nb1 t\n0n0\nb11111111 m2\n#15\n";
+        let assigns: Vec<Assign> = (0..4)
+            .map(|field| Assign {
+                field,
+                back: 0,
+                value: Value::Bool(false),
+            })
+            .collect();
+        let text = table(&vcd, &smt, &nets(&smt).unwrap(), &assigns, 1).unwrap();
+        let rows: Vec<Vec<&str>> = text
+            .lines()
+            .map(|l| l.split_whitespace().collect())
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                vec!["cycle", "0", "1"],
+                vec!["rst", "1", "0"],
+                vec!["--"],
+                vec!["ram.mem[0..1]", "0x0", "0x0"],
+                vec!["ram.mem[2]", "0x0", "0xff"],
+                vec!["ram.mem[3]", "0x0", "0x0"],
+            ]
+        );
+    }
 
     #[test]
     fn prints_inputs_and_named_state_per_cycle() {

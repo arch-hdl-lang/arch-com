@@ -414,7 +414,45 @@ impl<'a> SimCodegen<'a> {
                 cpp.push_str(&format!("    _ctrl_{on}_resp_v = 0;\n"));
             }
         }
+        // Mirrors the SV backend: both controllers read the state sampled at
+        // the edge, the first node wins over the head advance, and one update
+        // carries both changes to the free count.
+        let queue_pair = crate::typecheck::linklist_queue_pair(l);
+        if queue_pair {
+            let (first, second) = (depth - 1, depth.saturating_sub(2));
+            cpp.push_str(&format!(
+                "    // ── insert_tail and delete_head, overlapping\n\
+                 \n    bool _ll_ins_busy = _ctrl_insert_tail_busy, _ll_del_busy = _ctrl_delete_head_busy;\n\
+                 \n    uint8_t _ll_cnt = _fl_cnt, _ll_handle = _ctrl_insert_tail_resp_handle;\n\
+                 \n    uint8_t _ll_tail = _tail_r, _ll_slot = _ctrl_delete_head_slot;\n\
+                 \n    bool _ll_ins_take = !_ll_ins_busy && insert_tail_req_valid && _ll_cnt != 0;\n\
+                 \n    bool _ll_del_take = !_ll_del_busy && delete_head_req_valid && _ll_cnt != {depth};\n\
+                 \n    bool _ll_ins_first = (_ll_cnt == {first}) || (_ll_del_busy && _ll_cnt == {second});\n\
+                 \n    uint8_t _ll_head = (_ll_ins_busy && _ll_cnt == {first}) ? _ll_handle : _head_r;\n\
+                 \n    uint8_t _ll_next = _next_mem[_ll_slot];\n\
+                 \n    if (_ll_del_take) {{\n\
+                 \n      _ctrl_delete_head_resp_data = _data_mem[_ll_head]; _ctrl_delete_head_slot = _ll_head; _ctrl_delete_head_busy = 1;\n\
+                 \n    }} else if (_ll_del_busy) {{\n\
+                 \n      _fl_mem[_fl_wrp & {handle_mask:#x}] = _ll_slot;\n\
+                 \n      _fl_wrp = (uint8_t)((_fl_wrp + 1) & {cnt_mask:#x});\n\
+                 \n      _head_r = _ll_next;\n\
+                 \n      _ctrl_delete_head_resp_v = 1; _ctrl_delete_head_busy = 0;\n    }}\n\
+                 \n    if (_ll_ins_take) {{\n\
+                 \n      uint8_t _slot = _fl_mem[_fl_rdp & {handle_mask:#x}];\n\
+                 \n      _ctrl_insert_tail_resp_handle = _slot; _data_mem[_slot] = insert_tail_req_data;\n\
+                 \n      _fl_rdp = (uint8_t)((_fl_rdp + 1) & {cnt_mask:#x}); _ctrl_insert_tail_busy = 1;\n\
+                 \n    }} else if (_ll_ins_busy) {{\n\
+                 \n      if (!_ll_ins_first) _next_mem[_ll_tail] = _ll_handle;\n\
+                 \n      _tail_r = _ll_handle;\n\
+                 \n      if (_ll_ins_first) _head_r = _ll_handle;\n\
+                 \n      _ctrl_insert_tail_resp_v = 1; _ctrl_insert_tail_busy = 0;\n    }}\n\
+                 \n    _fl_cnt = (uint8_t)(_ll_cnt - (_ll_ins_take ? 1 : 0) + (_ll_del_busy ? 1 : 0));\n"
+            ));
+        }
         for op in &l.ops {
+            if queue_pair {
+                break;
+            }
             let on = &op.name.name;
             cpp.push_str(&format!("    // ── {on}\n"));
             match on.as_str() {

@@ -1,6 +1,7 @@
 //! Specialize FIFO, pipeline and arbiter proofs against this compiler's fresh RTL.
 mod arbiter;
 pub mod equiv;
+mod linklist;
 mod pipeline;
 mod ram;
 pub mod trace;
@@ -21,7 +22,7 @@ pub struct Args {
     /// ARCH sources containing the target and its dependencies, including any selected RAM.
     #[arg(required = true)]
     files: Vec<PathBuf>,
-    /// Select a FIFO, pipeline, arbiter or (with --ram) ARCH module by name.
+    /// Select a FIFO, linklist, pipeline, arbiter or (with --ram) ARCH module by name.
     #[arg(long)]
     top: Option<String>,
     /// Verify a latency-1 RAM with a wait pipeline or the BufMgr or BufMgrSm shared queue manager.
@@ -228,6 +229,7 @@ pub fn run(args: Args) -> Result<()> {
                     &m.name.name
                 }
                 Item::Fifo(f) => &f.name.name,
+                Item::Linklist(l) => &l.name.name,
                 Item::Arbiter(a) => &a.name.name,
                 Item::Pipeline(p) => &p.name.name,
                 _ => return None,
@@ -236,7 +238,7 @@ pub fn run(args: Args) -> Result<()> {
         })
         .collect();
     let (item, name) = match targets.as_slice() {
-        [] => bail!("no matching FIFO, pipeline or arbiter declaration in input"),
+        [] => bail!("no matching FIFO, linklist, pipeline or arbiter declaration in input"),
         [one] => *one,
         _ => {
             let names = targets
@@ -244,7 +246,9 @@ pub fn run(args: Args) -> Result<()> {
                 .map(|(_, name)| name.as_str())
                 .collect::<Vec<_>>()
                 .join(", ");
-            bail!("multiple FIFOs, pipelines or arbiters, select one with --top ({names})")
+            bail!(
+                "multiple FIFOs, linklists, pipelines or arbiters, select one with --top ({names})"
+            )
         }
     };
     if !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
@@ -305,6 +309,26 @@ pub fn run(args: Args) -> Result<()> {
                 codegen.generate_items(std::slice::from_ref(item)),
                 shape.proof(),
                 shape.dual,
+                summary,
+            )
+        }
+        Item::Linklist(l) => {
+            if args.width.is_some() {
+                bail!("--width applies only to FIFOs")
+            }
+            let shape = linklist::Shape::check(l)?;
+            let summary = format!(
+                "(depth {}, width {}) via Lean: reset, slot ownership, capacity, status flags, \
+                 two-cycle responses, conservation and ordered payloads from accepted inserts \
+                 to delete responses",
+                shape.depth, shape.width
+            );
+            (
+                "linklist",
+                "Linklist.lean",
+                shape.specialize(&codegen.generate_items(std::slice::from_ref(item)))?,
+                shape.proof(),
+                false,
                 summary,
             )
         }
@@ -442,7 +466,7 @@ write_smt2 -wires ram.smt2
     check_lean(
         project,
         &proof,
-        stem == "fifo" || pool,
+        stem == "fifo" || stem == "linklist" || pool,
         stem == "pipeline",
         &plan,
     )?;
