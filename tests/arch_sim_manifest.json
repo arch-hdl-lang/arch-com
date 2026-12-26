@@ -810,6 +810,15 @@
       "tb_files": [
         "tests/pipeline_sim_u128_band_tb.cpp"
       ]
+    },
+    {
+      "name": "linklist_queue",
+      "arch_files": [
+        "tests/linklist_queue.arch"
+      ],
+      "tb_files": [
+        "tests/linklist_queue_tb.cpp"
+      ]
     }
   ]
 }
