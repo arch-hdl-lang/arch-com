@@ -88,10 +88,25 @@ module AsyncBridge #(
   end
   
   // synopsys translate_off
-  _auto_no_overflow: assert property (@(posedge wr_clk) !(push_valid && push_ready && full_r))
-    else $fatal(1, "FIFO OVERFLOW: AsyncBridge.push while full");
-  _auto_no_underflow: assert property (@(posedge rd_clk) !(pop_valid && pop_ready && empty_r))
-    else $fatal(1, "FIFO UNDERFLOW: AsyncBridge.pop while empty");
+  // Entries as each domain sees them, from its own pointer and the synchronized other
+  logic [PTR_W-1:0] _auto_occ_wr, _auto_occ_rd;
+  logic             _auto_push, _auto_pop;
+  assign _auto_occ_wr = wr_ptr_bin - rd_ptr_bin_wr;
+  assign _auto_occ_rd = wr_ptr_bin_rd - rd_ptr_bin;
+  assign _auto_push   = push_valid && push_ready;
+  assign _auto_pop    = pop_valid && pop_ready;
+  _auto_no_overflow: assert property (@(posedge wr_clk) disable iff (rst) _auto_occ_wr <= DEPTH[PTR_W-1:0])
+    else $fatal(1, "FIFO OVERFLOW: AsyncBridge write pointer is more than DEPTH ahead");
+  _auto_no_underflow: assert property (@(posedge rd_clk) disable iff (rst) _auto_occ_rd <= DEPTH[PTR_W-1:0])
+    else $fatal(1, "FIFO UNDERFLOW: AsyncBridge read pointer passed the write pointer");
+  _auto_push_step: assert property (@(posedge wr_clk) disable iff (rst) _auto_push |=> wr_ptr_bin == $past(wr_ptr_bin) + 1'b1)
+    else $fatal(1, "FIFO PUSH STEP: AsyncBridge write pointer did not advance by one");
+  _auto_push_hold: assert property (@(posedge wr_clk) disable iff (rst) !_auto_push |=> wr_ptr_bin == $past(wr_ptr_bin))
+    else $fatal(1, "FIFO PUSH HOLD: AsyncBridge write pointer moved without a push");
+  _auto_pop_step: assert property (@(posedge rd_clk) disable iff (rst) _auto_pop |=> rd_ptr_bin == $past(rd_ptr_bin) + 1'b1)
+    else $fatal(1, "FIFO POP STEP: AsyncBridge read pointer did not advance by one");
+  _auto_pop_hold: assert property (@(posedge rd_clk) disable iff (rst) !_auto_pop |=> rd_ptr_bin == $past(rd_ptr_bin))
+    else $fatal(1, "FIFO POP HOLD: AsyncBridge read pointer moved without a pop");
   // synopsys translate_on
 
 endmodule

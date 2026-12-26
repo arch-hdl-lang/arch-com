@@ -88,7 +88,7 @@ As a first-class construct, the compiler verifies both sides exist, enforces dat
 
 Because the compiler knows what a FIFO / counter / FSM is, it emits safety properties automatically:
 
-- `_auto_no_overflow` / `_auto_no_underflow` on every FIFO
+- On every FIFO, checks on the pointers: `_auto_no_overflow` (never more than `DEPTH` entries) and step checks `_auto_push_step` / `_auto_pop_step` / `_auto_hold_step` (the entry count rises by one on a push, falls by one on a pop, and otherwise holds). A dual-clock FIFO has no single count, so each clock domain gets a bound against the other side's synchronized pointer (`_auto_no_overflow` on the write clock, `_auto_no_underflow` on the read clock) and step checks on its own pointer (`_auto_push_step` / `_auto_push_hold`, `_auto_pop_step` / `_auto_pop_hold`). None of these read `push_ready` against `full` or `pop_valid` against `empty`: the FIFO drives those outputs from the flags, so such a check can never fail
 - `_auto_count_range` (`count_r <= MAX`) on every counter
 - `_auto_legal_state` (`state_r < N`) plus per-state reachability covers and per-transition covers on every FSM
 - Per-module and per-construct user `assert` / `cover` properties

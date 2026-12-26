@@ -119,73 +119,7 @@ impl<'a> Codegen<'a> {
         // Suppressed under `--no-auto-asserts` (issue #649) — the
         // user-written `assert`/`cover` block below is unaffected.
         if !self.suppress_auto_sva {
-            let clk_names: Vec<String> = f
-                .ports
-                .iter()
-                .filter(|p| matches!(&p.ty, TypeExpr::Clock(_)))
-                .map(|p| p.name.name.clone())
-                .collect();
-            let clk = clk_names
-                .first()
-                .cloned()
-                .unwrap_or_else(|| "clk".to_string());
-            let n = &f.name.name;
-
-            self.line("");
-            self.line("// synopsys translate_off");
-            if is_async {
-                // Async FIFO: assertions in write domain (wr_clk) and read domain (rd_clk)
-                let wr_clk = clk_names.first().map(|s| s.as_str()).unwrap_or("wr_clk");
-                let rd_clk = clk_names.get(1).map(|s| s.as_str()).unwrap_or("rd_clk");
-                self.line(&format!(
-                    "_auto_no_overflow: assert property (@(posedge {wr_clk}) !(push_valid && push_ready && full_r))"
-                ));
-                self.line(&format!(
-                    "  else $fatal(1, \"FIFO OVERFLOW: {n}.push while full\");"
-                ));
-                self.line(&format!(
-                    "_auto_no_underflow: assert property (@(posedge {rd_clk}) !(pop_valid && pop_ready && empty_r))"
-                ));
-                self.line(&format!(
-                    "  else $fatal(1, \"FIFO UNDERFLOW: {n}.pop while empty\");"
-                ));
-            } else if f.kind == FifoKind::Lifo {
-                // LIFO: sp-based full/empty
-                self.line(&format!(
-                    "_auto_no_overflow: assert property (@(posedge {clk}) !(push_valid && push_ready && full))"
-                ));
-                self.line(&format!(
-                    "  else $fatal(1, \"FIFO OVERFLOW: {n}.push while full\");"
-                ));
-                self.line(&format!(
-                    "_auto_no_underflow: assert property (@(posedge {clk}) !(pop_valid && pop_ready && empty))"
-                ));
-                self.line(&format!(
-                    "  else $fatal(1, \"FIFO UNDERFLOW: {n}.pop while empty\");"
-                ));
-            } else {
-                // Sync FIFO: pointer-based full/empty
-                if has_overflow_param {
-                    // Only assert overflow when OVERFLOW mode is disabled
-                    self.line(&format!(
-                        "_auto_no_overflow: assert property (@(posedge {clk}) OVERFLOW || !(push_valid && push_ready && full))"
-                    ));
-                } else {
-                    self.line(&format!(
-                        "_auto_no_overflow: assert property (@(posedge {clk}) !(push_valid && push_ready && full))"
-                    ));
-                }
-                self.line(&format!(
-                    "  else $fatal(1, \"FIFO OVERFLOW: {n}.push while full\");"
-                ));
-                self.line(&format!(
-                    "_auto_no_underflow: assert property (@(posedge {clk}) !(pop_valid && pop_ready && empty))"
-                ));
-                self.line(&format!(
-                    "  else $fatal(1, \"FIFO UNDERFLOW: {n}.pop while empty\");"
-                ));
-            }
-            self.line("// synopsys translate_on");
+            self.emit_fifo_auto_asserts(f, is_async, has_overflow_param, use_general_depth);
         }
 
         if !f.asserts.is_empty() {
@@ -206,6 +140,150 @@ impl<'a> Codegen<'a> {
         self.line("");
         self.line("endmodule");
         self.line("");
+    }
+
+    /// Auto-generated FIFO assertions.
+    ///
+    /// They check the pointers, not the handshake outputs. `push_ready` and
+    /// `pop_valid` are driven from `full` and `empty`, so "push accepted while
+    /// full" and "pop accepted while empty" can never be true and an assertion
+    /// on them checks nothing.
+    ///
+    /// Single-clock FIFOs get the number of stored entries (`_auto_occ`), a
+    /// bound on it, and three step checks: it rises by one on a push, falls by
+    /// one on a pop, and otherwise holds. A dual-clock FIFO has no single
+    /// count, so each domain gets a bound against the other side's
+    /// synchronized pointer and step checks on its own pointer.
+    fn emit_fifo_auto_asserts(
+        &mut self,
+        f: &FifoDecl,
+        is_async: bool,
+        has_overflow_param: bool,
+        use_general_depth: bool,
+    ) {
+        let clk_names: Vec<String> = f
+            .ports
+            .iter()
+            .filter(|p| matches!(&p.ty, TypeExpr::Clock(_)))
+            .map(|p| p.name.name.clone())
+            .collect();
+        let n = f.name.name.clone();
+        let (rst, _is_async_rst, is_low) = Self::extract_reset_info(&f.ports);
+        let rst_cond = Self::rst_condition(&rst, is_low);
+
+        self.line("");
+        self.line("// synopsys translate_off");
+        if is_async {
+            let wr_clk = clk_names.first().map(|s| s.as_str()).unwrap_or("wr_clk");
+            let rd_clk = clk_names.get(1).map(|s| s.as_str()).unwrap_or("rd_clk");
+            let wr = format!("@(posedge {wr_clk}) disable iff ({rst_cond})");
+            let rd = format!("@(posedge {rd_clk}) disable iff ({rst_cond})");
+            self.line("// Entries as each domain sees them, from its own pointer and the synchronized other");
+            self.line("logic [PTR_W-1:0] _auto_occ_wr, _auto_occ_rd;");
+            self.line("logic             _auto_push, _auto_pop;");
+            self.line("assign _auto_occ_wr = wr_ptr_bin - rd_ptr_bin_wr;");
+            self.line("assign _auto_occ_rd = wr_ptr_bin_rd - rd_ptr_bin;");
+            self.line("assign _auto_push   = push_valid && push_ready;");
+            self.line("assign _auto_pop    = pop_valid && pop_ready;");
+            self.line(&format!(
+                "_auto_no_overflow: assert property ({wr} _auto_occ_wr <= DEPTH[PTR_W-1:0])"
+            ));
+            self.line(&format!(
+                "  else $fatal(1, \"FIFO OVERFLOW: {n} write pointer is more than DEPTH ahead\");"
+            ));
+            self.line(&format!(
+                "_auto_no_underflow: assert property ({rd} _auto_occ_rd <= DEPTH[PTR_W-1:0])"
+            ));
+            self.line(&format!(
+                "  else $fatal(1, \"FIFO UNDERFLOW: {n} read pointer passed the write pointer\");"
+            ));
+            self.line(&format!(
+                "_auto_push_step: assert property ({wr} _auto_push |=> wr_ptr_bin == $past(wr_ptr_bin) + 1'b1)"
+            ));
+            self.line(&format!(
+                "  else $fatal(1, \"FIFO PUSH STEP: {n} write pointer did not advance by one\");"
+            ));
+            self.line(&format!(
+                "_auto_push_hold: assert property ({wr} !_auto_push |=> wr_ptr_bin == $past(wr_ptr_bin))"
+            ));
+            self.line(&format!(
+                "  else $fatal(1, \"FIFO PUSH HOLD: {n} write pointer moved without a push\");"
+            ));
+            self.line(&format!(
+                "_auto_pop_step: assert property ({rd} _auto_pop |=> rd_ptr_bin == $past(rd_ptr_bin) + 1'b1)"
+            ));
+            self.line(&format!(
+                "  else $fatal(1, \"FIFO POP STEP: {n} read pointer did not advance by one\");"
+            ));
+            self.line(&format!(
+                "_auto_pop_hold: assert property ({rd} !_auto_pop |=> rd_ptr_bin == $past(rd_ptr_bin))"
+            ));
+            self.line(&format!(
+                "  else $fatal(1, \"FIFO POP HOLD: {n} read pointer moved without a pop\");"
+            ));
+        } else {
+            let clk = clk_names.first().map(|s| s.as_str()).unwrap_or("clk");
+            let at = format!("@(posedge {clk}) disable iff ({rst_cond})");
+            let is_lifo = f.kind == FifoKind::Lifo;
+            // A push that overwrites the oldest entry leaves the count alone.
+            let drops = has_overflow_param && !is_lifo;
+            // One bit wider than the pointers, so a count that wraps past
+            // either end does not land back on a legal value.
+            self.line("// Entries stored, from the pointers");
+            self.line("logic [PTR_W-1:0] _auto_diff;");
+            self.line("logic [PTR_W:0]   _auto_occ;");
+            self.line("logic             _auto_push, _auto_pop;");
+            if is_lifo {
+                self.line("assign _auto_diff = sp;");
+            } else if use_general_depth {
+                self.line("assign _auto_diff = (wr_ptr >= rd_ptr) ? (wr_ptr - rd_ptr)");
+                self.line(
+                    "                                       : (wr_ptr - rd_ptr + PTR_LAST + 1'b1);",
+                );
+            } else {
+                self.line("assign _auto_diff = wr_ptr - rd_ptr;");
+            }
+            self.line("assign _auto_occ  = {1'b0, _auto_diff};");
+            self.line("assign _auto_push = push_valid && push_ready;");
+            self.line("assign _auto_pop  = pop_valid && pop_ready;");
+            let (grow, hold) = if drops {
+                self.line("logic             _auto_drop;");
+                self.line(
+                    "assign _auto_drop = (OVERFLOW != 0) && full && _auto_push && !_auto_pop;",
+                );
+                (
+                    "_auto_push && !_auto_pop && !_auto_drop",
+                    "(_auto_push == _auto_pop) || _auto_drop",
+                )
+            } else {
+                ("_auto_push && !_auto_pop", "_auto_push == _auto_pop")
+            };
+            self.line(&format!(
+                "_auto_no_overflow: assert property ({at} _auto_occ <= DEPTH[PTR_W:0])"
+            ));
+            self.line(&format!(
+                "  else $fatal(1, \"FIFO OVERFLOW: {n} holds more than DEPTH entries\");"
+            ));
+            self.line(&format!(
+                "_auto_push_step: assert property ({at} ({grow}) |=> _auto_occ == $past(_auto_occ) + 1'b1)"
+            ));
+            self.line(&format!(
+                "  else $fatal(1, \"FIFO PUSH STEP: {n} count did not rise by one after a push\");"
+            ));
+            self.line(&format!(
+                "_auto_pop_step: assert property ({at} (_auto_pop && !_auto_push) |=> _auto_occ == $past(_auto_occ) - 1'b1)"
+            ));
+            self.line(&format!(
+                "  else $fatal(1, \"FIFO POP STEP: {n} count did not fall by one after a pop\");"
+            ));
+            self.line(&format!(
+                "_auto_hold_step: assert property ({at} ({hold}) |=> _auto_occ == $past(_auto_occ))"
+            ));
+            self.line(&format!(
+                "  else $fatal(1, \"FIFO HOLD STEP: {n} count changed with no net push or pop\");"
+            ));
+        }
+        self.line("// synopsys translate_on");
     }
 
     fn emit_fifo_port_type(&self, ty: &TypeExpr, type_param_name: &Option<String>) -> String {
