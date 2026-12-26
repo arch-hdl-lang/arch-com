@@ -191,7 +191,15 @@ end fifo TxQueue
         default_sv.contains("_auto_no_overflow"),
         "got:\n{default_sv}"
     );
-    for name in ["_auto_push_step", "_auto_pop_step", "_auto_hold_step"] {
+    for name in [
+        "_auto_push_step",
+        "_auto_pop_step",
+        "_auto_hold_step",
+        "_auto_push_valid_hold",
+        "_auto_push_data_hold",
+        "_auto_cover_backpressure",
+        "_auto_cover_full",
+    ] {
         assert!(
             default_sv.contains(name),
             "missing {name}, got:\n{default_sv}"

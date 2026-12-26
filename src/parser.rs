@@ -16,6 +16,9 @@ pub struct Parser {
     /// Default init/reset applied to reg declarations that omit those clauses.
     /// Set by `reg default: init <expr> reset <...>;` within a module/pipeline body.
     reg_defaults: Option<(Option<Expr>, RegReset)>,
+    /// True while parsing a `ghost` block of a `bus`, whose code names no
+    /// clock and no reset: each module with a port of the bus supplies them.
+    bus_ghost: bool,
     /// Default clock/edge for seq blocks. Set by `default seq on <clk> rising|falling;`.
     seq_default: Option<(Ident, ClockEdge)>,
     /// Spans where the user wrote the deprecated `implies` keyword instead
@@ -33,6 +36,7 @@ impl Parser {
             no_angle: false,
             no_lteq: false,
             reg_defaults: None,
+            bus_ghost: false,
             seq_default: None,
             deprecated_implies_spans: Vec::new(),
         }
@@ -77,6 +81,8 @@ impl Parser {
         while !self.at_end() {
             items.push(self.parse_item()?);
         }
+        // Each port of a bus that declares rules gets its own copy of them.
+        crate::ghost::expand_bus_rules(&mut items)?;
         Ok(SourceFile {
             items,
             inner_doc,
@@ -278,8 +284,43 @@ impl Parser {
         let mut handshakes = Vec::new();
         let mut credit_channels = Vec::new();
         let mut tlm_methods = Vec::new();
+        let mut ghost_items = Vec::new();
+        let mut rules = Vec::new();
+        // A `reg default` of an earlier module does not reach into a bus.
+        self.reg_defaults = None;
+        let mut rules_source = Vec::new();
         while !self.check_end_keyword() {
-            if self.check_param() {
+            let from = self.peek_span().start;
+            if matches!(self.peek_kind(), Some(TokenKind::Ident(ref s)) if s == "ghost")
+                && matches!(self.peek_kind_at(self.pos + 1), Some(TokenKind::Ident(_)))
+            {
+                // Ghost code in a bus names no clock and no reset.
+                let outer = self.seq_default.replace((
+                    Ident::new(crate::ghost::BUS_CLOCK.to_string(), self.peek_span()),
+                    ClockEdge::Rising,
+                ));
+                self.bus_ghost = true;
+                let parsed = self.parse_ghost_block(&mut ghost_items);
+                self.bus_ghost = false;
+                self.seq_default = outer;
+                parsed?;
+                rules_source
+                    .push(self.source[from..self.tokens[self.pos - 1].span.end].to_string());
+            } else if matches!(
+                self.peek_kind(),
+                Some(TokenKind::Assert | TokenKind::Assume | TokenKind::Cover)
+            ) {
+                let rule = self.parse_assert_decl()?;
+                if rule.name.is_none() {
+                    return Err(CompileError::general(
+                        "a rule in a bus needs a name: each port labels its copy `<port>_<name>`",
+                        rule.span,
+                    ));
+                }
+                rules.push(rule);
+                rules_source
+                    .push(self.source[from..self.tokens[self.pos - 1].span.end].to_string());
+            } else if self.check_param() {
                 params.push(self.parse_param_decl()?);
             } else if self.check(TokenKind::GenerateIf) {
                 generates.push(self.parse_bus_generate_if(start)?);
@@ -315,6 +356,9 @@ impl Parser {
             handshakes,
             credit_channels,
             tlm_methods,
+            ghost_items,
+            rules,
+            rules_source,
             doc: None,
             inner_doc,
             // Default false; set post-parse for items loaded from `.archi`
@@ -1249,6 +1293,12 @@ impl Parser {
                 Some(TokenKind::Thread) => {
                     body.push(ModuleBodyItem::Thread(self.parse_thread_block()?));
                 }
+                Some(TokenKind::Ident(ref s))
+                    if s == "ghost"
+                        && matches!(self.peek_kind_at(self.pos + 1), Some(TokenKind::Ident(_))) =>
+                {
+                    self.parse_ghost_block(&mut body)?;
+                }
                 Some(TokenKind::Ident(ref s)) if s == "resource" => {
                     body.push(ModuleBodyItem::Resource(self.parse_resource_decl()?));
                 }
@@ -1858,7 +1908,17 @@ impl Parser {
         if self.eat(TokenKind::None) {
             return Ok(RegReset::None);
         }
-        let rst_signal = self.expect_ident()?;
+        let rst_signal = if self.bus_ghost {
+            if !self.check(TokenKind::FatArrow) {
+                return Err(CompileError::general(
+                    "ghost code in a bus names no reset: write `reset => VALUE`, and each module with a port of this bus supplies its reset",
+                    self.peek_span(),
+                ));
+            }
+            Ident::new(crate::ghost::BUS_RESET.to_string(), self.peek_span())
+        } else {
+            self.expect_ident()?
+        };
 
         // Parse `=> VALUE` — required reset value
         self.expect(TokenKind::FatArrow)?;
@@ -1941,6 +2001,71 @@ impl Parser {
         Ok(())
     }
 
+    /// `ghost Name ... end ghost Name` — verification-only modeling code.
+    /// `ghost` is contextual (an identifier everywhere else). The block's
+    /// items are flattened into the module body, each tagged with the block
+    /// name, so every pass sees ordinary regs/wires/lets/comb/seq.
+    fn parse_ghost_block(&mut self, body: &mut Vec<ModuleBodyItem>) -> Result<(), CompileError> {
+        self.advance(); // `ghost`
+        let name = self.expect_ident()?;
+        loop {
+            let tag = Some(name.clone());
+            match self.peek_kind() {
+                Some(TokenKind::End) => break,
+                Some(TokenKind::Reg) if !self.peek_default_at(1) => {
+                    let mut r = self.parse_reg_decl()?;
+                    r.ghost = tag;
+                    body.push(ModuleBodyItem::RegDecl(r));
+                }
+                Some(TokenKind::Seq) => {
+                    let mut b = self.parse_always_block()?;
+                    b.ghost = tag;
+                    body.push(ModuleBodyItem::RegBlock(b));
+                }
+                Some(TokenKind::Comb) => {
+                    let mut b = self.parse_comb_block()?;
+                    b.ghost = tag;
+                    body.push(ModuleBodyItem::CombBlock(b));
+                }
+                Some(TokenKind::Let) => {
+                    let mut l = self.parse_let_binding()?;
+                    l.ghost = tag;
+                    body.push(ModuleBodyItem::LetBinding(l));
+                }
+                Some(TokenKind::Wire) => {
+                    let mut w = self.parse_wire_decl()?;
+                    w.ghost = tag;
+                    body.push(ModuleBodyItem::WireDecl(w));
+                }
+                Some(other) => {
+                    return Err(CompileError::unexpected_token(
+                        "reg, wire, let, comb, seq, or end ghost (a ghost block holds only modeling code)",
+                        &other.to_string(),
+                        self.peek_span(),
+                    ));
+                }
+                None => return Err(CompileError::UnexpectedEof),
+            }
+        }
+        let closing_start = self.expect(TokenKind::End)?.span;
+        let keyword = self.expect_ident()?;
+        if keyword.name != "ghost" {
+            return Err(CompileError::general(
+                &format!("expected `end ghost {}`", name.name),
+                closing_start.merge(keyword.span),
+            ));
+        }
+        let closing_name = self.expect_ident()?;
+        if closing_name.name != name.name {
+            return Err(CompileError::mismatched_closing(
+                &name.name,
+                &closing_name.name,
+                closing_name.span,
+            ));
+        }
+        Ok(())
+    }
+
     fn parse_wire_decl(&mut self) -> Result<WireDecl, CompileError> {
         let start = self.expect(TokenKind::Wire)?.span;
         let name = self.expect_ident()?;
@@ -1976,6 +2101,7 @@ impl Parser {
             ));
         }
         Ok(WireDecl {
+            ghost: None,
             name,
             ty,
             unpacked,
@@ -2204,6 +2330,7 @@ impl Parser {
             .map(|t| t.span)
             .unwrap_or(start);
         Ok(RegDecl {
+            ghost: None,
             name,
             ty,
             init,
@@ -2242,6 +2369,12 @@ impl Parser {
     fn parse_always_block(&mut self) -> Result<RegBlock, CompileError> {
         let start = self.expect(TokenKind::Seq)?.span;
 
+        if self.bus_ghost && self.check(TokenKind::On) {
+            return Err(CompileError::general(
+                "ghost code in a bus names no clock: write `seq ... end seq`, and each module with a port of this bus supplies its clock",
+                self.peek_span(),
+            ));
+        }
         // Explicit clock: `seq on clk rising/falling ...`
         if self.check(TokenKind::On) {
             self.advance(); // consume `on`
@@ -2273,6 +2406,7 @@ impl Parser {
                 .map(|t| t.span)
                 .unwrap_or(start);
             return Ok(RegBlock {
+                ghost: None,
                 compiler_generated: false,
                 clock,
                 clock_edge,
@@ -2301,6 +2435,7 @@ impl Parser {
             .map(|t| t.span)
             .unwrap_or(start);
         Ok(RegBlock {
+            ghost: None,
             compiler_generated: false,
             clock,
             clock_edge,
@@ -3346,6 +3481,7 @@ impl Parser {
             .map(|t| t.span)
             .unwrap_or(start);
         Ok(CombBlock {
+            ghost: None,
             stmts,
             span: start.merge(end_span),
         })
@@ -3589,6 +3725,7 @@ impl Parser {
                 span: start,
             };
             return Ok(LetBinding {
+                ghost: None,
                 name: placeholder,
                 ty: None,
                 value,
@@ -3611,6 +3748,7 @@ impl Parser {
             .map(|t| t.span)
             .unwrap_or(start);
         Ok(LetBinding {
+            ghost: None,
             name,
             ty,
             value,

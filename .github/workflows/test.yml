@@ -17,8 +17,12 @@ name: test
 # distro-packaged versions of large external tools; it trades away some
 # coverage (Verilator/iverilog parity legs, z3 differential/SMT proofs, Lean
 # proof-replay tests) that already runs on contributor/agent machines with
-# those tools installed. If reviewers want that coverage in CI, it belongs in
-# a slower opt-in/nightly tier, not this PR gate.
+# those tools installed. Coverage that needs those tools belongs in a slower
+# opt-in/nightly tier, not this PR gate. Those tiers are:
+#   - nightly-equivalence.yml / nightly-portability.yml (Verilator, iverilog)
+#   - prove-tests.yml (Yosys, z3 and Lean: the `arch prove` / `arch
+#     prove-equiv` tests that are `#[ignore]`d here). Path-filtered and
+#     nightly, never a required check.
 on:
   push:
     branches: [main]

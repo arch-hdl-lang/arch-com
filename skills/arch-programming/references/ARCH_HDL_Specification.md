@@ -88,7 +88,7 @@ As a first-class construct, the compiler verifies both sides exist, enforces dat
 
 Because the compiler knows what a FIFO / counter / FSM is, it emits safety properties automatically:
 
-- On every FIFO, checks on the pointers: `_auto_no_overflow` (never more than `DEPTH` entries) and step checks `_auto_push_step` / `_auto_pop_step` / `_auto_hold_step` (the entry count rises by one on a push, falls by one on a pop, and otherwise holds). A dual-clock FIFO has no single count, so each clock domain gets a bound against the other side's synchronized pointer (`_auto_no_overflow` on the write clock, `_auto_no_underflow` on the read clock) and step checks on its own pointer (`_auto_push_step` / `_auto_push_hold`, `_auto_pop_step` / `_auto_pop_hold`). None of these read `push_ready` against `full` or `pop_valid` against `empty`: the FIFO drives those outputs from the flags, so such a check can never fail
+- On every FIFO, checks on the pointers: `_auto_no_overflow` (never more than `DEPTH` entries) and step checks `_auto_push_step` / `_auto_pop_step` / `_auto_hold_step` (the entry count rises by one on a push, falls by one on a pop, and otherwise holds). A dual-clock FIFO has no single count, so each clock domain gets a bound against the other side's synchronized pointer (`_auto_no_overflow` on the write clock, `_auto_no_underflow` on the read clock) and step checks on its own pointer (`_auto_push_step` / `_auto_push_hold`, `_auto_pop_step` / `_auto_pop_hold`). None of these read `push_ready` against `full` or `pop_valid` against `empty`: the FIFO drives those outputs from the flags, so such a check can never fail. Every FIFO also checks its producer: `_auto_push_valid_hold` and `_auto_push_data_hold` require that once `push_valid` is high with `push_ready` low, `push_valid` stays high and `push_data` stays unchanged until the word is taken. A producer that withdraws an offered word trips them; build with `--no-auto-asserts` if that is intended. They are left out of a FIFO in overwrite mode (`OVERFLOW != 0`), where `push_ready` is always high. Two covers, `_auto_cover_full` and `_auto_cover_backpressure`, record whether a run ever filled the FIFO and ever held a producer off
 - `_auto_count_range` (`count_r <= MAX`) on every counter
 - `_auto_legal_state` (`state_r < N`) plus per-state reachability covers and per-transition covers on every FSM
 - Per-module and per-construct user `assert` / `cover` properties
@@ -3989,6 +3989,14 @@ Every operation on a linklist has a latency declaration --- the number of clock 
 |                                                                             |
 | **end** linklist TaskQueue                                                  |
 +-----------------------------------------------------------------------------+
+
+**Status ports and `alloc`.** `alloc` takes a slot from the shared pool without linking it, and `free` returns one; a handle held this way is not a list node. On a list that declares `alloc` together with an insert or delete op, the pool and the list are counted apart:
+
+- `length` is the number of list nodes and `empty` is `length == 0`. An insert counts from the cycle its request is accepted, a delete from the cycle its response is valid. Handles held through `alloc` are not counted.
+- `full` means the pool has no free slot, whether the slots are list nodes or allocated handles. `alloc_req_ready` and the insert `req_ready` follow the pool.
+- `delete_head_req_ready` (and `delete_req_ready`) is high only when the list has a node.
+
+A list with no `alloc` op, and a list with only `alloc`/`free`, have one population, so there `length`, `empty` and `full` all describe it.
 
 **12.5 Declaration --- Doubly-Linked LRU List**
 
@@ -8900,6 +8908,75 @@ Arch includes three verification constructs built directly into the language. Th
 
   **assume name: expr**   Ignored          Input constraint     Restricts the input space for formal analysis
   -------------------------------------------------------------------------------------------------------------
+
+**Modeling state for rules: `ghost`.** A rule sometimes needs history that the design does not keep, such as how many beats of a burst have passed. A `ghost Name ... end ghost Name` block inside a `module` holds modeling code for that. It may contain `reg`, `wire`, `let`, `comb` and `seq`, written as anywhere else in a module.
+
+```
+ghost Beats
+  reg left: UInt<8> reset rst => 0;
+  let final_beat: Bool = left == 0;
+  seq on clk rising
+    if ar_valid and (not active)
+      left <= ar_len;
+    elsif r_valid and (left != 0)
+      left <= left -% 1;
+    end if
+  end seq
+end ghost Beats
+
+assert last_on_final_beat: (not (active and r_valid)) or (r_last == final_beat);
+```
+
+`arch build` emits ghost code inside `// synopsys translate_off` / `translate_on`, after the design's own logic and before the assertions that read it, so a synthesis tool reads exactly the design that has no ghost block. `arch sim` and `arch formal` compile it like any other module code, and `arch prove --power-up` keeps it so that an `assume` can read it. Four rules make skipping it sound, and each is a compile error:
+
+1. **Only `assert`, `assume`, `cover` and ghost code may read or assign a ghost signal.** A design `let`, `comb`, `seq`, instance connection (input or output) or `guard` that names one is rejected.
+2. **Ghost code may assign only ghost signals.** It reads design signals freely.
+3. **Every ghost `reg` has a reset.** `reset none` is rejected, because a rule that reads the register would then depend on its power-up value.
+4. **Ghost code stays in its region.** A ghost `reg` must be assigned in a ghost `seq` (a value that never changes is a `let`), ghost code may not hold a `log` statement, and a ghost signal may not have the name of a global declaration such as a function or a package constant.
+
+Ghost signals share the module's namespace, so a ghost name may not repeat a design name. `ghost` is a contextual keyword: it opens a block only at the start of a module item and followed by a name, and stays a legal identifier everywhere else. A ghost block is accepted in a `module` and in a `bus`; `fsm` and the other constructs do not take one yet.
+
+**Rules of a protocol: `assert`, `assume`, `cover` and `ghost` in a `bus`.** A bus may state the rules of its protocol once, next to its signals, with the state they need:
+
+```
+bus BurstRead
+  param LEN_W: const = 4;
+  ar_valid: out Bool;
+  ar_ready: in Bool;
+  ar_len: out UInt<LEN_W>;
+  r_valid: in Bool;
+  r_ready: out Bool;
+  r_last: in Bool;
+
+  ghost Beats
+    reg open: Bool reset => false;
+    reg left: UInt<LEN_W> reset => 0;
+    seq
+      if ar_valid and ar_ready
+        open <= true;
+        left <= ar_len;
+      elsif r_valid and r_ready
+        if left == 0
+          open <= false;
+        else
+          left <= left -% 1;
+        end if
+      end if
+    end seq
+  end ghost Beats
+
+  assert one_burst_at_a_time: (not ar_valid) or (not open);
+  assume last_on_final_beat: (not r_valid) or (r_last == (left == 0));
+end bus BurstRead
+```
+
+- **Role.** Rules are written from the initiator's side, like the signal directions: `assert` is a duty of the initiator, and `assume` is what the initiator may rely on, so a duty of the target. A module with an `initiator` port gets them as written; a module with a `target` port gets `assert` and `assume` swapped. `cover` is the same on both sides.
+- **One copy per port.** Every module port of the bus gets its own copy of the rules and of the ghost code, as if the module had declared them. For `port rd: initiator BurstRead;` the rule is named `rd_last_on_final_beat`, the ghost register `rd_left`, a bus signal `x` stands for `rd.x`, and a bus `param` takes the port's value. Everything said above about module ghost blocks then applies: the ghost code is emitted inside `translate_off`, and the design may not read it.
+- **Clock and reset.** A bus has neither, so ghost code in a bus names neither: write `seq ... end seq` with no `on` clause and `reset => VALUE` with no signal. The module that has the port supplies them and must have exactly one `Clock` port and exactly one `Reset` port; otherwise it is a compile error at the port.
+- **What a rule may read.** Only the signals, params and ghost signals of its own bus. A name of the module that has the port is an error, so a rule means the same at every port. It may call a function declared at the top level or in a package, not one declared inside a module. Ghost code in a bus cannot use a type `param` of the bus yet, and a `match` in it takes literals and `Enum::Variant` patterns only. Every rule has a name.
+- **Where the bus may come from.** The bus may be declared at the top level or in a `package`, and the port may name it through a `type` alias; the alias's params apply, and the port's own win.
+- **Separate compilation.** The `.archi` file of a bus carries its rules and ghost blocks, so a module compiled against the stub owes the same rules.
+- **Limits.** Only a `module` can have a port of a bus with rules; `fsm`, `pipeline` and the other constructs reject it. A `Vec` of bus ports (`initiator Vec<Bus, N>`) and a port declared inside `generate` reject it too. The protocol assertions that a `handshake_channel` adds automatically are separate and stay asserted on both sides.
 
 **Vacuity guarding (soundness).** A "proof" that holds only because its premise is never exercised is a trap, not a pass, and `arch formal` detects both classes. (1) *Unsatisfiable assumptions*: if the `assume` clauses are jointly unsatisfiable the constrained state space is empty and every property would prove trivially — `arch formal` runs one satisfiability check on the constrained system and, if it is empty, reports every property as **VACUOUS** (a hard failure, exit 1) rather than PROVED. (2) *Unreachable antecedent*: an implication `a |-> b` / `a |=> b` proves vacuously whenever the antecedent `a` is unreachable (the consequent is never tested — even a false consequent "passes"). After such a property discharges, `arch formal` checks whether the antecedent is satisfiable at any cycle of the unroll; if it never fires, the result is **VACUOUS**, not PROVED. Both checks are conservative: an inconclusive (`unknown`/timeout) reachability result leaves the property PROVED rather than falsely flagging vacuity.
 

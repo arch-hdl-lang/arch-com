@@ -501,6 +501,40 @@ end inst u
 
 Hierarchical refs **FORBIDDEN**: `inst_name.port` is a compile error. Connect outputs with `-> wire` and use `wire` in enclosing scope.
 
+**`ghost` — modeling state for rules (module or bus).** History a rule needs but the design does not keep goes in a ghost block; synthesis skips it (`translate_off`), `arch sim`, `arch formal` and `arch prove --power-up` keep it.
+
+```
+ghost Beats                               // reg, wire, let, comb, seq only
+  reg left: UInt<8> reset rst => 0;       // a ghost reg MUST have a reset
+  seq on clk rising
+    if start        left <= len;
+    elsif beat and (left != 0)  left <= left -% 1;
+    end if
+  end seq
+end ghost Beats
+assert last_on_time: (not beat) or (last == (left == 0));
+```
+
+Errors: design code (any `let`/`comb`/`seq`/inst connection/`guard`) reading or assigning a ghost signal; ghost code assigning a design signal; a ghost `reg` with `reset none` or never assigned in a ghost `seq`; `log` in ghost code; a ghost signal named like a global. `ghost` is contextual — still a legal identifier elsewhere.
+
+**Protocol rules in a `bus`.** A bus may hold `assert` / `assume` / `cover` (each named) and `ghost` blocks. Written from the INITIATOR's side: `assert` = initiator's duty, `assume` = target's duty; a `target` port swaps them. Each module port gets its own copy (`<port>_<rule>`, ghost signals `<port>_<name>`).
+```
+bus Stream
+  valid: out Bool;  ready: in Bool;  last: out Bool;
+  ghost Open
+    reg open: Bool reset => false;     // NO reset signal name in a bus
+    seq                                // NO `on clk` in a bus
+      if valid and ready
+        open <= not last;
+      end if
+    end seq
+  end ghost Open
+  assert last_with_valid: (not last) or valid;
+  assume ready_in_packet: (not ready) or valid or open;
+end bus Stream
+```
+Rules read only the bus's own signals, params and ghost signals. The module with the port must have exactly one `Clock` and one `Reset` port. Not on `Vec<Bus, N>` ports, ports inside `generate`, or non-`module` constructs.
+
 ---
 
 ### function
@@ -1108,7 +1142,7 @@ linklist Name
 end linklist Name
 ```
 
-Operations (via `op` port): `insert_head`, `insert_tail`, `insert_after`, `delete_head`, `delete`, `next`, `prev` (doubly), `alloc`, `free`, `read_data`, `write_data`. 2-cycle latency per operation.
+Operations (via `op` port): `insert_head`, `insert_tail`, `insert_after`, `delete_head`, `delete`, `next`, `prev` (doubly), `alloc`, `free`, `read_data`, `write_data`. 2-cycle latency per operation. A handle taken with `alloc` is not a list node: when `alloc` is declared next to an insert or delete op, `length`/`empty` count list nodes only, `full` and the `alloc`/insert `req_ready` follow the shared pool, and `delete_head_req_ready` needs a linked node.
 
 **Multi-head (NUM_HEADS > 1)**: add `param NUM_HEADS: const = N;` to turn the linklist into K homogeneous chains sharing one node pool + free list. Each head-addressed op (`insert_*`, `delete_*`) must then declare `port req_head_idx: in UInt<$clog2(NUM_HEADS)>`. Typical use: MSHR, per-flow queues, per-address pending tables. `NUM_HEADS == 1` (default) emits byte-identical SV to before. Today `insert_tail` + `delete_head` are fully supported in multi-head; other head-addressed ops stage in a follow-up. For *heterogeneous* named lists with different depths/types sharing a pool, use `linklist_pool` (spec §12.6).
 

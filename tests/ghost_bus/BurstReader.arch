@@ -1,0 +1,48 @@
+// Initiator. It counts the beats itself to know when the burst is over, but
+// keeps only the beat marked `r_last`, in a register with no reset. The
+// result is defined only if the target marks the final beat, which is the
+// bus rule `last_on_final_beat`.
+module BurstReader
+  port clk: in Clock<SysDomain>;
+  port rst: in Reset<Sync>;
+  port start: in Bool;
+  port len: in UInt<4>;
+  port rd: initiator BurstRead;
+  port done: out Bool;
+  port result: out UInt<8>;
+
+  reg busy: Bool reset rst => false;
+  reg left: UInt<4> reset rst => 0;
+  reg finished: Bool reset rst => false;
+  reg kept: UInt<8> reset none;
+
+  comb
+    rd.ar_valid = start and (not busy);
+    rd.ar_len = len;
+    rd.r_ready = busy;
+  end comb
+
+  seq on clk rising
+    if rd.ar_valid and rd.ar_ready
+      busy <= true;
+      left <= len;
+      finished <= false;
+    elsif rd.r_valid and busy
+      if left == 0
+        busy <= false;
+        finished <= true;
+      else
+        left <= left -% 1;
+      end if
+    end if
+  end seq
+
+  seq on clk rising
+    if rd.r_valid and busy and rd.r_last
+      kept <= rd.r_data;
+    end if
+  end seq
+
+  let done = finished;
+  let result = finished ? kept : 0;
+end module BurstReader

@@ -1,0 +1,39 @@
+// A read-burst consumer with a ghost beat counter. The counter exists only
+// for the rules that read it and is skipped by synthesis.
+module ReadBurst
+  port clk: in Clock<SysDomain>;
+  port rst: in Reset<Sync>;
+  port ar_valid: in Bool;
+  port ar_ready: out Bool;
+  port ar_len:   in UInt<8>;
+  port r_valid:  in Bool;
+  port r_last:   in Bool;
+  port busy:     out Bool;
+
+  reg active: Bool reset rst => false;
+  seq on clk rising
+    if ar_valid and (not active)
+      active <= true;
+    elsif r_valid and r_last
+      active <= false;
+    end if
+  end seq
+  comb
+    ar_ready = not active;
+    busy = active;
+  end comb
+
+  ghost Beats
+    reg left: UInt<8> reset rst => 0;
+    let final_beat: Bool = left == 0;
+    seq on clk rising
+      if ar_valid and (not active)
+        left <= ar_len;
+      elsif r_valid and (left != 0)
+        left <= left -% 1;
+      end if
+    end seq
+  end ghost Beats
+
+  assert last_on_final_beat: (not (active and r_valid)) or (r_last == final_beat);
+end module ReadBurst

@@ -2683,3 +2683,238 @@ fn combinational_auto_cuts_larger_design_and_mutations() {
         }
     }
 }
+
+const FIFO_QUEUE: &str = "tests/fifo_queue.arch";
+const LINK_QUEUE: &str = "tests/linklist_queue.arch";
+
+fn queues(gold: &Path, gate: &Path) -> Command {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_arch"));
+    cmd.args(["prove-equiv", "--gold"])
+        .arg(gold)
+        .arg("--gate")
+        .arg(gate);
+    cmd
+}
+
+#[test]
+fn queue_stream_checks_the_pair_before_proving() {
+    let fifo = Path::new(FIFO_QUEUE);
+    let list = Path::new(LINK_QUEUE);
+    for (gold, gate) in [(fifo, fifo), (list, list)] {
+        let out = queues(gold, gate).output().unwrap();
+        assert!(!out.status.success());
+        assert!(
+            log(&out).contains("expected one fifo and one linklist queue"),
+            "{}",
+            log(&out)
+        );
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let wide = dir.path().join("wide.arch");
+    let source = fs::read_to_string(FIFO_QUEUE).unwrap();
+    fs::write(&wide, source.replace("UInt<8>", "UInt<16>")).unwrap();
+    let out = queues(&wide, list).output().unwrap();
+    assert!(!out.status.success());
+    assert!(log(&out).contains("word widths differ"), "{}", log(&out));
+    let out = queues(fifo, list)
+        .args(["--top", "FifoQueue"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(
+        log(&out).contains("--power-up do not apply"),
+        "{}",
+        log(&out)
+    );
+}
+
+fn check_queue_proof(dir: &Path) -> Output {
+    Command::new("lake")
+        .current_dir("proofs/lean_yosys")
+        .args(["env", "lean", "-s131072"])
+        .arg(dir.join("Equiv.lean"))
+        .output()
+        .unwrap()
+}
+
+fn export_queue(dir: &Path, stem: &str) {
+    assert!(Command::new("yosys")
+        .current_dir(dir)
+        .arg("-qs")
+        .arg(format!("{stem}.ys"))
+        .status()
+        .unwrap()
+        .success());
+}
+
+// Change one side's RTL, export it again and check the unchanged proof. Both
+// models are restored afterwards so that each mutant is judged alone.
+fn reject_queue_rtl(dir: &Path, stem: &str, from: &str, to: &str) {
+    reject_queue_rtl_at(dir, stem, from, to, "same_stream");
+}
+
+// `theorem` names a result that must lose its support.
+fn reject_queue_rtl_at(dir: &Path, stem: &str, from: &str, to: &str, theorem: &str) {
+    let file = dir.join(format!("{stem}.sv"));
+    let rtl = fs::read_to_string(&file).unwrap();
+    let mutant = rtl.replace(from, to);
+    assert_ne!(rtl, mutant, "{from}");
+    fs::write(&file, mutant).unwrap();
+    export_queue(dir, stem);
+    let out = check_queue_proof(dir);
+    fs::write(&file, rtl).unwrap();
+    export_queue(dir, stem);
+    let text = log(&out);
+    assert!(!out.status.success(), "{to} survived");
+    assert!(
+        text.contains("The prover found a counterexample"),
+        "{to}: {text}"
+    );
+    // Each side's step law is one obligation, so a failure in any part of it
+    // leaves the stream theorem without support.
+    let stream = text
+        .split(&format!("'QueueStream.{theorem}' depends on axioms"))
+        .nth(1)
+        .and_then(|rest| rest.split(']').next())
+        .unwrap_or_else(|| panic!("{to}: {text}"));
+    assert!(stream.contains("sorryAx"), "{to}: {text}");
+}
+
+// Change the statement, not the RTL. The proof text must stop checking.
+fn reject_queue_statement(dir: &Path, from: &str, to: &str) {
+    let file = dir.join("Equiv.lean");
+    let proof = fs::read_to_string(&file).unwrap();
+    let mutant = proof.replace(from, to);
+    assert_ne!(proof, mutant, "{from}");
+    fs::write(&file, mutant).unwrap();
+    let out = check_queue_proof(dir);
+    fs::write(&file, proof).unwrap();
+    assert!(!out.status.success(), "{to} survived");
+    assert!(log(&out).contains("error"), "{to}: {}", log(&out));
+}
+
+// The FIFO pops in the cycle of its handshake and the linklist answers a
+// delete two cycles later, so the two are compared as word streams.
+#[test]
+#[ignore = "requires Yosys and the Lean toolchain pinned in proofs/lean_yosys"]
+fn queue_stream_fifo_matches_linklist_and_mutations() {
+    let tmp = tempfile::tempdir().unwrap();
+    // Either design may be the gold side.
+    for (gold, gate, name) in [
+        (LINK_QUEUE, FIFO_QUEUE, "swapped"),
+        (FIFO_QUEUE, LINK_QUEUE, "proof"),
+    ] {
+        let out = queues(Path::new(gold), Path::new(gate))
+            .arg("--out-dir")
+            .arg(tmp.path().join(name))
+            .output()
+            .unwrap();
+        let text = log(&out);
+        assert!(
+            out.status.success()
+                && text.contains(
+                    "PROVED FifoQueue (fifo, depth 4) and LinkQueue (linklist, depth 4) \
+                     deliver the same stream of 8-bit words"
+                )
+                && [
+                    "no_early_response",
+                    "same_stream",
+                    "same_word",
+                    "same_contents",
+                    "drained",
+                    "fifo_catches_up"
+                ]
+                .iter()
+                .all(|t| text.contains(&format!("'QueueStream.{t}' depends on axioms")))
+                && !text.contains("sorryAx"),
+            "{text}"
+        );
+    }
+    let dir = tmp.path().join("proof");
+    let dir = dir.as_path();
+
+    // FIFO: inverted word, word lost by accepting when full, neighbours
+    // swapped at the output, word delivered twice.
+    reject_queue_rtl(dir, "fifo", "<= push_data;", "<= ~push_data;");
+    reject_queue_rtl(
+        dir,
+        "fifo",
+        "assign push_ready  = !full;",
+        "assign push_ready  = 1'b1;",
+    );
+    reject_queue_rtl(
+        dir,
+        "fifo",
+        "= mem[rd_ptr[PTR_W-2:0]];",
+        "= mem[rd_ptr[PTR_W-2:0] ^ 1'b1];",
+    );
+    reject_queue_rtl(dir, "fifo", "rd_ptr <= rd_ptr + 1;", "rd_ptr <= rd_ptr;");
+
+    // Linklist: inverted word, insert lost when a delete finishes in the same
+    // cycle, wrong successor. The last one only breaks a status flag: it is
+    // rejected by the linklist's own status conjunct, and the stream theorem
+    // would hold without that conjunct.
+    reject_queue_rtl(
+        dir,
+        "linklist",
+        "<= insert_tail_req_data;",
+        "<= ~insert_tail_req_data;",
+    );
+    reject_queue_rtl(
+        dir,
+        "linklist",
+        "_fl_cnt <= _fl_cnt - CNT_W'(_ll_ins_take) + CNT_W'(_ll_del_give);",
+        "if (_ll_del_give) _fl_cnt <= _fl_cnt + 1'b1; else _fl_cnt <= _fl_cnt - CNT_W'(_ll_ins_take);",
+    );
+    reject_queue_rtl(
+        dir,
+        "linklist",
+        "_head_r <= _next_mem[_ctrl_delete_head_slot];",
+        "_head_r <= _next_mem[_head_r + 1'b1];",
+    );
+    reject_queue_rtl(
+        dir,
+        "linklist",
+        "assign full   = (_fl_cnt == '0);",
+        "assign full   = 1'b0;",
+    );
+
+    // A response in the cycle after reset would be a delivery nobody counts.
+    // Only `no_early_response` sees it: the step law does not cover reset.
+    reject_queue_rtl_at(
+        dir,
+        "linklist",
+        "_ctrl_delete_head_resp_v <= 1'b0;\n    end else begin",
+        "_ctrl_delete_head_resp_v <= 1'b1;\n    end else begin",
+        "no_early_response",
+    );
+
+    // Without the hypothesis on accepted words the conclusion does not follow.
+    reject_queue_statement(
+        dir,
+        "(same : Agree (Fifo.pushes x) (Linklist.pushes y))",
+        "(same : Agree (Fifo.pushes x) (Fifo.pushes x))",
+    );
+    // Count an offered FIFO word as accepted, or a valid one as delivered.
+    reject_queue_statement(
+        dir,
+        "def putBeat (s _t : State) := n_push_valid s && n_push_ready s",
+        "def putBeat (s _t : State) := n_push_valid s",
+    );
+    reject_queue_statement(
+        dir,
+        "def getBeat (s _t : State) := n_pop_valid s && n_pop_ready s",
+        "def getBeat (s _t : State) := n_pop_valid s",
+    );
+    // Read the linklist response inverted, or count a requested insert.
+    reject_queue_statement(
+        dir,
+        "(n_delete_head_resp_data (atCycle x (k+1)))",
+        "(~~~ n_delete_head_resp_data (atCycle x (k+1)))",
+    );
+    reject_queue_statement(
+        dir,
+        "def putBeat (s : State) := n_insert_tail_req_valid s && n_insert_tail_req_ready s",
+        "def putBeat (s : State) := n_insert_tail_req_valid s",
+    );
+}

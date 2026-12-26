@@ -761,6 +761,24 @@ fn bmc(dir: &Path, model: &str, stem: &str, script: &str, depth: u32) -> Result<
     Ok(Bmc::Hit(step))
 }
 
+/// Whether some run within the configured depth plus `extra` steps breaks an
+/// assertion of the constraint `script`. The last searched step is passed to
+/// `script`, so that it can constrain that step alone. No waveform is kept.
+pub(crate) fn reached(
+    dir: &Path,
+    model: &str,
+    stem: &str,
+    script: impl Fn(u32) -> String,
+    extra: u32,
+    plan: &Plan,
+) -> Option<Result<bool, String>> {
+    if plan.depth == 0 {
+        return None;
+    }
+    let depth = plan.depth + extra;
+    Some(bmc(dir, model, stem, &script(depth - 1), depth).map(|found| matches!(found, Bmc::Hit(_))))
+}
+
 /// Result of a bounded search for a run that breaks an assertion.
 pub(crate) enum Found {
     /// The step of the first violation, its waveform and the constraint line that failed.
@@ -900,6 +918,17 @@ fn describe(label: &str, verdict: &Verdict) -> String {
     }
 }
 
+/// The text that follows a verdict with a run. A run that prints exactly as an
+/// earlier one is not printed again; the earlier theorem is named instead.
+fn shown(runs: &mut Vec<(String, String)>, label: &str, run: String) -> String {
+    if let Some((first, _)) = runs.iter().find(|(_, earlier)| *earlier == run) {
+        return format!("\n  The run up to that cycle is the one printed above for {first}.");
+    }
+    let text = format!("\n  The run up to that cycle, one column per cycle, inputs first:\n{run}");
+    runs.push((label.to_owned(), run));
+    text
+}
+
 /// Report on each counterexample in a failed Lean run. Returns the lines printed.
 pub fn report(project: &Path, proof: &Path, log: &str, plan: &Plan) -> Vec<String> {
     let mut lines = Vec::new();
@@ -955,6 +984,7 @@ pub fn report(project: &Path, proof: &Path, log: &str, plan: &Plan) -> Vec<Strin
         }
     }
     let mut keep: Option<PathBuf> = None;
+    let mut runs: Vec<(String, String)> = Vec::new();
     for (i, failure) in found.iter().enumerate() {
         let place = match places.get(i) {
             Some(p) => p,
@@ -1034,9 +1064,7 @@ pub fn report(project: &Path, proof: &Path, log: &str, plan: &Plan) -> Vec<Strin
         };
         let mut text = describe(&label, &verdict);
         if let Some(run) = run {
-            text += &format!(
-                "\n  The run up to that cycle, one column per cycle, inputs first:\n{run}"
-            );
+            text += &shown(&mut runs, &label, run);
         } else if let (Ok(s), false) = (place, failure.spurious) {
             // With no run to print, name the state Lean reported.
             let state = fs::read_to_string(dir.join(&s.model)).ok().and_then(|smt| {
@@ -1058,6 +1086,21 @@ pub fn report(project: &Path, proof: &Path, log: &str, plan: &Plan) -> Vec<Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn equal_runs_print_once() {
+        let mut runs = Vec::new();
+        let first = shown(&mut runs, "Top.a", "cycle 0 1\n".into());
+        assert!(first.ends_with("inputs first:\ncycle 0 1\n"), "{first}");
+        let again = shown(&mut runs, "Top.b", "cycle 0 1\n".into());
+        assert_eq!(
+            again,
+            "\n  The run up to that cycle is the one printed above for Top.a."
+        );
+        let other = shown(&mut runs, "Top.c", "cycle 0 1 2\n".into());
+        assert!(other.ends_with("cycle 0 1 2\n"), "{other}");
+        assert_eq!(runs.len(), 2);
+    }
 
     // Two combinational models whose fields are numbered differently. Lean
     // marks gold's field only where gate has one of the same index.

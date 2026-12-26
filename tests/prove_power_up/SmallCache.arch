@@ -1,0 +1,45 @@
+// A 4-entry direct-mapped read cache for `arch prove --power-up`.
+// Only the valid bits are reset. Tags and data keep their power-up contents,
+// which is safe because a hit needs the valid bit that the fill sets.
+module SmallCache
+  port clk: in Clock<SysDomain>;
+  port rst: in Reset<Sync>;
+  port addr: in UInt<4>;
+  port strobe: in Bool;
+  port mem_data: in UInt<8>;
+  port mem_ready: in Bool;
+  port hit: out Bool;
+  port ready: out Bool;
+  port data: out UInt<8>;
+  port entry: out UInt<8>;
+
+  default seq on clk rising;
+
+  reg valid: Vec<Bool, 4> reset rst => false;
+  reg tags: Vec<UInt<2>, 4> reset none;
+  reg words: Vec<UInt<8>, 4> reset none;
+
+  wire idx: UInt<2>;
+  wire tag: UInt<2>;
+  wire hit_w: Bool;
+  wire miss_w: Bool;
+
+  comb
+    idx = addr[1:0];
+    tag = addr[3:2];
+    hit_w = strobe & valid[idx] & (tags[idx] == tag);
+    miss_w = strobe & ~(valid[idx] & (tags[idx] == tag));
+    hit = hit_w;
+    ready = hit_w | (miss_w & mem_ready);
+    data = hit_w ? words[idx] : mem_data;
+    entry = words[idx];
+  end comb
+
+  seq
+    if miss_w & mem_ready
+      tags[idx] <= tag;
+      words[idx] <= mem_data;
+      valid[idx] <= true;
+    end if
+  end seq
+end module SmallCache
