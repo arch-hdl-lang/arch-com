@@ -912,6 +912,20 @@ fn transaction_controller_failure_reports_trace() {
         line.contains("the obligation holds at every cycle from 1 to 6 after reset"),
         "{line}"
     );
+    // No run exists, so the state Lean reported is named instead.
+    let text = log(&out);
+    let state: Vec<&str> = text
+        .lines()
+        .skip_while(|l| !l.contains("The state Lean reported, by signal name:"))
+        .skip(1)
+        .take_while(|l| l.starts_with("    "))
+        .collect();
+    // `pins` is stated over one state, and the stuck flag is part of it.
+    assert!(
+        state[0].split_whitespace().eq(["value"])
+            && state.iter().any(|l| l.split_whitespace().eq(["dead", "1"])),
+        "{text}"
+    );
 
     // One cycle is too few for the defect to show.
     let out = run(

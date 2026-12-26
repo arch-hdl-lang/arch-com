@@ -310,7 +310,7 @@ pub(super) fn replay(
         return Err("the model holds a memory".to_owned());
     }
     let model = nets(&smt)?;
-    let (on, off) = level(&model, &site.reset)?;
+    let (on, off) = level(&model, site.reset.as_ref().map_err(Clone::clone)?)?;
     let mut cubes: Vec<Vec<String>> = vec![Vec::new(); cycle as usize + 1];
     for a in assigns {
         let at = cycle
