@@ -1,0 +1,32 @@
+//! Queue fixture with a depth that is not a power of two.
+/// Six-slot singly linked queue: the free list must wrap at six, not eight.
+linklist LinkQueue
+  param DEPTH: const = 6;
+  param DATA: type = UInt<8>;
+  port clk: in Clock<SysDomain>;
+  port rst: in Reset<Sync>;
+  kind singly;
+  track tail: true;
+  track length: true;
+
+  op insert_tail
+    latency: 2;
+    port req_valid:   in Bool;
+    port req_ready:   out Bool;
+    port req_data:    in DATA;
+    port resp_valid:  out Bool;
+    port resp_handle: out UInt<3>;
+  end op insert_tail
+
+  op delete_head
+    latency: 2;
+    port req_valid:  in Bool;
+    port req_ready:  out Bool;
+    port resp_valid: out Bool;
+    port resp_data:  out DATA;
+  end op delete_head
+
+  port empty:  out Bool;
+  port full:   out Bool;
+  port length: out UInt<3>;
+end linklist LinkQueue

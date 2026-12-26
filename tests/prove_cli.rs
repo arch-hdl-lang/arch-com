@@ -1482,3 +1482,294 @@ fn buf_mgr_banked_proof_and_mutations() {
         reject_rtl_mutation(&dir, "buf", "BufMgr.lean", from, to);
     }
 }
+
+fn power_up(args: &[&str]) -> (bool, String) {
+    let out = arch().arg("--power-up").args(args).output().unwrap();
+    (out.status.success(), report(out))
+}
+
+#[test]
+fn power_up_rejects_unsupported_modules_before_starting_tools() {
+    for (args, reason) in [
+        (
+            vec!["tests/verilog_eval/Prob080_timer.arch"],
+            "needs a reset input",
+        ),
+        (
+            vec!["tests/prove_power_up/SmallCache.arch", "--top", "Missing"],
+            "no module Missing",
+        ),
+        (
+            vec![
+                "tests/prove_power_up/SmallCache.arch",
+                "--reset-cycles",
+                "0",
+            ],
+            "--reset-cycles must be at least 1",
+        ),
+        (
+            vec!["tests/prove_power_up/SmallCache.arch", "--valid", "entry"],
+            "expected --valid PORT=SIGNAL",
+        ),
+    ] {
+        let (ok, text) = power_up(&args);
+        assert!(!ok && text.contains(reason), "{args:?}\n{text}");
+    }
+    let out = arch()
+        .args([
+            "tests/prove_power_up/SmallCache.arch",
+            "--valid",
+            "entry=hit",
+        ])
+        .output()
+        .unwrap();
+    assert!(!out.status.success(), "--valid needs --power-up");
+}
+
+#[test]
+#[ignore = "requires Yosys and z3"]
+fn power_up_rejects_falling_edge_registers() {
+    // Every register of the model steps on one rising edge. The SD controller
+    // has one clock input but samples the data lines on its falling edge.
+    let mut files: Vec<String> = std::fs::read_dir("tests/sdc")
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|x| x == "arch"))
+        .map(|p| p.to_str().unwrap().to_owned())
+        .collect();
+    files.sort();
+    let mut args: Vec<&str> = files.iter().map(String::as_str).collect();
+    args.extend(["--top", "sdc_controller"]);
+    let (ok, text) = power_up(&args);
+    assert!(
+        !ok && text.contains("models one rising-edge clock")
+            && !text.contains("no compared output differs"),
+        "{text}"
+    );
+}
+
+#[test]
+#[ignore = "requires Yosys and z3"]
+fn power_up_search_reads_ghost_state_in_assumptions() {
+    // The unreset holding register reaches the output only on a read, and the
+    // rule "no read before the first write" needs the ghost register.
+    let file = "tests/prove_power_up/GhostRule.arch";
+    let (ok, text) = power_up(&[file]);
+    assert!(
+        ok && text.contains("assuming read_after_write")
+            && text.contains("no compared output differs"),
+        "{text}"
+    );
+
+    let source = std::fs::read_to_string(file).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let variant = |from: &str, to: &str| {
+        assert!(source.contains(from), "fixture changed: {from}");
+        let path = dir.path().join("GhostRule.arch");
+        std::fs::write(&path, source.replace(from, to)).unwrap();
+        power_up(&[path.to_str().unwrap()])
+    };
+    let rule = "(not rd) or written;";
+
+    // Without the rule, and with a ghost register that starts set, the read
+    // exposes the power-up value.
+    for (from, to) in [
+        ("  assume read_after_write: (not rd) or written;\n", ""),
+        ("reset rst => false;", "reset rst => true;"),
+    ] {
+        let (ok, text) = variant(from, to);
+        assert!(!ok && text.contains("dout differs in cycle"), "{text}");
+    }
+
+    // The same rule as a same-cycle implication.
+    let (ok, text) = variant(rule, "rd |-> written;");
+    assert!(
+        ok && text.contains("assuming read_after_write")
+            && text.contains("no compared output differs"),
+        "{text}"
+    );
+
+    // An implication that says less than the rule must not hide the read.
+    let (ok, text) = variant(rule, "wr |-> written;");
+    assert!(!ok && text.contains("dout differs in cycle"), "{text}");
+
+    // A next-cycle implication is refused, not dropped.
+    let (ok, text) = variant(rule, "rd |=> written;");
+    assert!(
+        !ok && text.contains("--power-up cannot use this assumption")
+            && !text.contains("no compared output differs"),
+        "{text}"
+    );
+}
+
+#[test]
+#[ignore = "requires Yosys and z3"]
+fn power_up_search_assumes_only_what_the_top_module_assumes() {
+    // `Leaf` assumes its input low. Inside `Top` that input is an unreset
+    // register, so keeping the assumption would assume the register away.
+    let source = "module Leaf
+  port clk: in Clock<SysDomain>;
+  port rst: in Reset<Sync>;
+  port d: in Bool;
+  port q: out Bool;
+  assume quiet: not d;
+  let q = d;
+end module Leaf
+module Top
+  port clk: in Clock<SysDomain>;
+  port rst: in Reset<Sync>;
+  port en: in Bool;
+  port i: in Bool;
+  port o: out Bool;
+  reg u: Bool INIT reset none;
+  seq on clk rising
+    if en
+      u <= i;
+    end if
+  end seq
+  inst leaf: Leaf
+    clk <- clk;
+    rst <- rst;
+    d <- u;
+    q -> o;
+  end inst leaf
+end module Top
+";
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("top.arch");
+    // An `init` value is not a reset: both copies still start anywhere.
+    for init in ["", "init false"] {
+        std::fs::write(&path, source.replace("INIT", init)).unwrap();
+        let (ok, text) = power_up(&[path.to_str().unwrap(), "--top", "Top"]);
+        assert!(
+            !ok && text.contains("o differs in cycle")
+                && text.contains("not assuming Leaf.quiet")
+                && !text.contains("assuming quiet"),
+            "{init}: {text}"
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires Yosys and z3"]
+fn power_up_search_on_plain_modules() {
+    let cache = "tests/prove_power_up/SmallCache.arch";
+    let depth = ["--trace-depth", "8"];
+
+    // Unreset tags and data are safe behind the reset valid bits.
+    let (ok, text) = power_up(&[&[cache, "--valid", "entry=hit"], &depth[..]].concat());
+    assert!(
+        ok && text.contains("of which entry while hit is high")
+            && text.contains("no compared output differs within 8 cycles")
+            && text.contains("It is not a proof"),
+        "{text}"
+    );
+
+    // The raw entry is power-up state until it is filled.
+    let (ok, text) = power_up(&[&[cache], &depth[..]].concat());
+    assert!(
+        !ok && text.contains("SmallCache: entry differs in cycle"),
+        "{text}"
+    );
+
+    // Returning the entry on a miss exposes it while the output is ready.
+    let dir = tempfile::tempdir().unwrap();
+    let source = std::fs::read_to_string(cache).unwrap();
+    let original = "data = hit_w ? words[idx] : mem_data;";
+    assert!(source.contains(original));
+    let mutant = dir.path().join("SmallCache.arch");
+    std::fs::write(&mutant, source.replace(original, "data = words[idx];")).unwrap();
+    let kept = dir.path().join("kept");
+    let args = [
+        mutant.to_str().unwrap(),
+        "--valid",
+        "entry=hit",
+        "--valid",
+        "data=ready",
+        "--out-dir",
+        kept.to_str().unwrap(),
+    ];
+    let (ok, text) = power_up(&[&args[..], &depth[..]].concat());
+    assert!(
+        !ok && text.contains("data while ready is high differs in cycle")
+            && !text.contains("entry while hit is high differs")
+            && text.contains("1 output(s) of SmallCache depend on power-up state"),
+        "{text}"
+    );
+    assert!(kept.join("smallcache_powerup0.vcd").is_file(), "{text}");
+    // The correct design passes under the same two qualifiers.
+    let (ok, text) = power_up(
+        &[
+            &[cache, "--valid", "entry=hit", "--valid", "data=ready"],
+            &depth[..],
+        ]
+        .concat(),
+    );
+    assert!(ok, "{text}");
+
+    // An input assumption in the source rules out the illegal pop.
+    let queue = "tests/prove_power_up/TwoSlotQueue.arch";
+    let (ok, text) = power_up(&[queue, "--valid", "dout=has"]);
+    assert!(
+        ok && text.contains("assuming pop_legal") && text.contains("no compared output differs"),
+        "{text}"
+    );
+    let source = std::fs::read_to_string(queue).unwrap();
+    let assumed = "  assume pop_legal: (not pop) or has_w;\n";
+    assert!(source.contains(assumed));
+    let free = dir.path().join("TwoSlotQueue.arch");
+    std::fs::write(&free, source.replace(assumed, "")).unwrap();
+    let (ok, text) = power_up(&[free.to_str().unwrap(), "--valid", "dout=has"]);
+    assert!(
+        !ok && !text.contains("assuming") && text.contains("dout while has is high differs"),
+        "{text}"
+    );
+    // Without the qualifier the unwritten slot shows at once.
+    let (ok, text) = power_up(&[queue]);
+    assert!(
+        !ok && text.contains("TwoSlotQueue: dout differs in cycle"),
+        "{text}"
+    );
+    // A low-active qualifier names the same condition.
+    let (ok, text) = power_up(&[queue, "--valid", "dout=!has"]);
+    assert!(
+        !ok && text.contains("dout while has is low differs"),
+        "{text}"
+    );
+
+    // An assumption that no run satisfies must not read as a clean search.
+    let never = dir.path().join("never");
+    std::fs::create_dir(&never).unwrap();
+    let never = never.join("TwoSlotQueue.arch");
+    std::fs::write(
+        &never,
+        source.replace(assumed, "  assume pop_legal: pop and (not pop);\n"),
+    )
+    .unwrap();
+    let (ok, text) = power_up(&[never.to_str().unwrap(), "--valid", "dout=has"]);
+    assert!(
+        !ok && text.contains("no run of TwoSlotQueue satisfies its assumptions")
+            && !text.contains("no compared output differs"),
+        "{text}"
+    );
+
+    // A registered output is qualified by its own guard.
+    let guarded = "tests/prove_power_up/GuardedOutput.arch";
+    let (ok, text) = power_up(&[guarded]);
+    assert!(
+        ok && text.contains("of which data while valid is high"),
+        "{text}"
+    );
+    // Neither must a qualifier that never holds. Reset stays low once released.
+    let (ok, text) = power_up(&[guarded, "--valid", "data=rst"]);
+    assert!(
+        !ok && text.contains("rst is never high within the searched depth")
+            && !text.contains("no compared output differs"),
+        "{text}"
+    );
+    let (ok, text) = power_up(&[guarded, "--valid", "data=load"]);
+    assert!(
+        !ok && text.contains("data while load is high differs"),
+        "{text}"
+    );
+}

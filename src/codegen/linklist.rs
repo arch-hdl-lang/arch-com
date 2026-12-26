@@ -162,6 +162,12 @@ impl<'a> Codegen<'a> {
         self.line("logic [CNT_W-1:0]    _fl_rdp;");
         self.line("logic [CNT_W-1:0]    _fl_wrp;");
         self.line("logic [CNT_W-1:0]    _fl_cnt;");
+        // The pointers wrap at DEPTH, not at the next power of two, so a
+        // non-power-of-two DEPTH never indexes past the end of `_fl_mem`.
+        self.line("logic [CNT_W-1:0]    _fl_rdp_nxt;");
+        self.line("logic [CNT_W-1:0]    _fl_wrp_nxt;");
+        self.line("assign _fl_rdp_nxt = (_fl_rdp[HANDLE_W-1:0] == HANDLE_W'(DEPTH - 1)) ? '0 : _fl_rdp + 1'b1;");
+        self.line("assign _fl_wrp_nxt = (_fl_wrp[HANDLE_W-1:0] == HANDLE_W'(DEPTH - 1)) ? '0 : _fl_wrp + 1'b1;");
         self.line("");
 
         // ── Payload and link RAMs ─────────────────────────────────────────────
@@ -502,7 +508,7 @@ impl<'a> Codegen<'a> {
                 };
                 self.line(&format!("if ({guard}) begin"));
                 self.indent += 1;
-                self.line("_fl_rdp <= _fl_rdp + 1'b1;");
+                self.line("_fl_rdp <= _fl_rdp_nxt;");
                 self.line("_fl_cnt <= _fl_cnt - 1'b1;");
                 if has_resp_valid {
                     self.line(&format!("_ctrl_{on}_resp_v <= 1'b1;"));
@@ -527,7 +533,7 @@ impl<'a> Codegen<'a> {
                         "_fl_mem[_fl_wrp[HANDLE_W-1:0]] <= {on}_req_handle;"
                     ));
                 }
-                self.line("_fl_wrp <= _fl_wrp + 1'b1;");
+                self.line("_fl_wrp <= _fl_wrp_nxt;");
                 self.line("_fl_cnt <= _fl_cnt + 1'b1;");
                 self.indent -= 1;
                 self.line("end");
@@ -543,7 +549,7 @@ impl<'a> Codegen<'a> {
                     if has_req_data {
                         self.line(&format!("_data_mem[{slot}] <= {on}_req_data;"));
                     }
-                    self.line("_fl_rdp <= _fl_rdp + 1'b1;");
+                    self.line("_fl_rdp <= _fl_rdp_nxt;");
                     self.line("_fl_cnt <= _fl_cnt - 1'b1;");
                     // Empty check: single-head uses pool occupancy; multi-head
                     // uses the per-head length counter so chains from other
@@ -596,7 +602,7 @@ impl<'a> Codegen<'a> {
                     }
                     self.line(&format!("_next_mem[{slot}] <= _head_r;"));
                     self.line(&format!("_head_r <= {slot};"));
-                    self.line("_fl_rdp <= _fl_rdp + 1'b1;");
+                    self.line("_fl_rdp <= _fl_rdp_nxt;");
                     self.line("_fl_cnt <= _fl_cnt - 1'b1;");
                     if has_resp_valid {
                         self.line(&format!("_ctrl_{on}_resp_v <= 1'b1;"));
@@ -615,7 +621,7 @@ impl<'a> Codegen<'a> {
                 if has_req_data {
                     self.line(&format!("_data_mem[{slot}] <= {on}_req_data;"));
                 }
-                self.line("_fl_rdp <= _fl_rdp + 1'b1;");
+                self.line("_fl_rdp <= _fl_rdp_nxt;");
                 if !queue_pair {
                     self.line("_fl_cnt <= _fl_cnt - 1'b1;");
                 }
@@ -701,7 +707,7 @@ impl<'a> Codegen<'a> {
                 self.indent += 1;
                 // Free the old head slot
                 self.line("_fl_mem[_fl_wrp[HANDLE_W-1:0]] <= _ctrl_delete_head_slot;");
-                self.line("_fl_wrp <= _fl_wrp + 1'b1;");
+                self.line("_fl_wrp <= _fl_wrp_nxt;");
                 if !queue_pair {
                     self.line("_fl_cnt <= _fl_cnt + 1'b1;");
                 }
@@ -813,7 +819,7 @@ impl<'a> Codegen<'a> {
                 self.line(&format!("_ctrl_{on}_after_handle <= {on}_req_handle;"));
                 // new.next = after.next (the successor)
                 self.line(&format!("_next_mem[{slot}] <= _next_mem[{on}_req_handle];"));
-                self.line("_fl_rdp <= _fl_rdp + 1'b1;");
+                self.line("_fl_rdp <= _fl_rdp_nxt;");
                 self.line("_fl_cnt <= _fl_cnt - 1'b1;");
                 if multi_head {
                     self.line(&format!("_ctrl_{on}_head_idx <= {on}_req_head_idx;"));
@@ -866,7 +872,7 @@ impl<'a> Codegen<'a> {
                 self.line(&format!(
                     "_fl_mem[_fl_wrp[HANDLE_W-1:0]] <= _ctrl_{on}_slot;"
                 ));
-                self.line("_fl_wrp <= _fl_wrp + 1'b1;");
+                self.line("_fl_wrp <= _fl_wrp_nxt;");
                 self.line("_fl_cnt <= _fl_cnt + 1'b1;");
                 if multi_head {
                     self.line(&format!(

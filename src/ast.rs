@@ -96,6 +96,18 @@ pub struct BusDecl {
     /// the method surface here; elaboration/codegen materialize the flattened
     /// request/response wires and thread lowering. See doc/archive/plan_tlm_method.md.
     pub tlm_methods: Vec<TlmMethodMeta>,
+    /// Items of the `ghost` blocks declared in this bus, each tagged with its
+    /// block name. They read the bus signals by their bare names and use
+    /// placeholder clock and reset names. `ghost::expand_bus_rules` copies
+    /// them into every module that has a port of this bus.
+    pub ghost_items: Vec<ModuleBodyItem>,
+    /// `assert` / `assume` / `cover` declared in this bus, written from the
+    /// initiator's side: `assert` is a duty of the initiator, `assume` a duty
+    /// of the target. A `target` port swaps the two.
+    pub rules: Vec<AssertDecl>,
+    /// Source text of each ghost block and rule, in order, for the `.archi`
+    /// interface file: a module compiled against the stub owes the same rules.
+    pub rules_source: Vec<String>,
     /// True when this `bus` was loaded from a `.archi` interface stub
     /// rather than from real source. `arch build` emits a stub for every
     /// bus a design references, so a rebuild in the same directory
@@ -434,6 +446,29 @@ pub enum ModuleBodyItem {
     TypeAlias(TypeAliasDecl),
 }
 
+impl ModuleBodyItem {
+    /// Name of the `ghost` block this item was declared in, if any.
+    pub fn ghost(&self) -> Option<&Ident> {
+        match self {
+            ModuleBodyItem::RegDecl(r) => r.ghost.as_ref(),
+            ModuleBodyItem::RegBlock(b) => b.ghost.as_ref(),
+            ModuleBodyItem::CombBlock(b) => b.ghost.as_ref(),
+            ModuleBodyItem::LetBinding(l) => l.ghost.as_ref(),
+            ModuleBodyItem::WireDecl(w) => w.ghost.as_ref(),
+            ModuleBodyItem::LatchBlock(_)
+            | ModuleBodyItem::Inst(_)
+            | ModuleBodyItem::Generate(_)
+            | ModuleBodyItem::PipeRegDecl(_)
+            | ModuleBodyItem::Thread(_)
+            | ModuleBodyItem::Resource(_)
+            | ModuleBodyItem::Assert(_)
+            | ModuleBodyItem::Function(_)
+            | ModuleBodyItem::TlmConnect(_)
+            | ModuleBodyItem::TypeAlias(_) => None,
+        }
+    }
+}
+
 /// `type Name = <TypeExpr>;` — module-scope type alias declaration.
 ///
 /// The RHS is any TypeExpr — including parameterized bus types — captured
@@ -608,6 +643,10 @@ pub enum GenerateDecl {
 
 #[derive(Debug, Clone)]
 pub struct RegDecl {
+    /// Name of the enclosing `ghost` block, if any. Ghost items are
+    /// verification-only: emitted inside `translate_off`, readable only by
+    /// assert/assume/cover and other ghost code.
+    pub ghost: Option<Ident>,
     pub name: Ident,
     pub ty: TypeExpr,
     /// Optional SV declaration initializer (`logic [W-1:0] x = VALUE;`)
@@ -638,6 +677,10 @@ pub enum RegReset {
 
 #[derive(Debug, Clone)]
 pub struct RegBlock {
+    /// Name of the enclosing `ghost` block, if any. Ghost items are
+    /// verification-only: emitted inside `translate_off`, readable only by
+    /// assert/assume/cover and other ghost code.
+    pub ghost: Option<Ident>,
     /// True only for compiler-synthesized sequential logic (thread/TLM lowering).
     pub compiler_generated: bool,
     pub clock: Ident,
@@ -873,6 +916,10 @@ pub enum BlockKind {
 
 #[derive(Debug, Clone)]
 pub struct CombBlock {
+    /// Name of the enclosing `ghost` block, if any. Ghost items are
+    /// verification-only: emitted inside `translate_off`, readable only by
+    /// assert/assume/cover and other ghost code.
+    pub ghost: Option<Ident>,
     pub stmts: Vec<Stmt>,
     pub span: Span,
 }
@@ -897,6 +944,10 @@ pub type CombAssign = Assign;
 
 #[derive(Debug, Clone)]
 pub struct LetBinding {
+    /// Name of the enclosing `ghost` block, if any. Ghost items are
+    /// verification-only: emitted inside `translate_off`, readable only by
+    /// assert/assume/cover and other ghost code.
+    pub ghost: Option<Ident>,
     pub name: Ident,
     pub ty: Option<TypeExpr>,
     pub value: Expr,
@@ -912,6 +963,10 @@ pub struct LetBinding {
 
 #[derive(Debug, Clone)]
 pub struct WireDecl {
+    /// Name of the enclosing `ghost` block, if any. Ghost items are
+    /// verification-only: emitted inside `translate_off`, readable only by
+    /// assert/assume/cover and other ghost code.
+    pub ghost: Option<Ident>,
     pub name: Ident,
     pub ty: TypeExpr,
     /// `wire name: unpacked Vec<T,N>;` flips SV emission to unpacked-array
@@ -1693,6 +1748,12 @@ impl Item {
         match self {
             Item::Module(m) => {
                 m.is_interface = val;
+                if val {
+                    // A stub has no body; drop the copies of bus rules that
+                    // the parser gave its ports.
+                    m.body
+                        .retain(|i| i.ghost().is_none() && !matches!(i, ModuleBodyItem::Assert(_)));
+                }
                 true
             }
             Item::Fsm(f) => {

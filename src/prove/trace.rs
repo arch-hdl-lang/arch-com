@@ -94,6 +94,10 @@ struct Assign {
 struct Failure {
     line: usize,
     cube: Result<Vec<Assign>, String>,
+    /// Every state field Lean assigned, whether or not the search can use them.
+    state: Vec<Assign>,
+    /// Variables Lean assigned that are not state fields, as Lean printed them.
+    free: Vec<(String, String)>,
     /// Lean abstracted part of the goal, so its answer is not a real state.
     spurious: bool,
 }
@@ -168,15 +172,23 @@ fn failures(log: &str) -> Vec<Failure> {
             continue;
         };
         let mut cube = Ok(Vec::new());
+        let mut state = Vec::new();
+        let mut free = Vec::new();
         for next in &lines[i + 1..] {
             match assignment(next) {
                 None => break,
                 Some(Ok(a)) => {
+                    state.push(a.clone());
                     if let Ok(c) = &mut cube {
                         c.push(a);
                     }
                 }
-                Some(Err(e)) => cube = Err(e),
+                Some(Err(e)) => {
+                    if let Some((name, text)) = next.split_once(" = ") {
+                        free.push((name.to_owned(), text.trim().to_owned()));
+                    }
+                    cube = Err(e);
+                }
             }
         }
         if matches!(&cube, Ok(c) if c.is_empty()) {
@@ -191,6 +203,8 @@ fn failures(log: &str) -> Vec<Failure> {
         found.push(Failure {
             line,
             cube,
+            state,
+            free,
             spurious: text.contains("spurious"),
         });
     }
@@ -285,7 +299,8 @@ struct Reset {
 struct Site {
     theorem: String,
     model: String,
-    reset: Reset,
+    /// How a run asserts reset, or why the model has no such run.
+    reset: Result<Reset, String>,
     /// The theorem destructures `s` before `t`, so `✝¹` names the earlier state.
     ordered: bool,
 }
@@ -413,7 +428,7 @@ fn site(lean: &str, line: usize) -> Result<Site, String> {
     Ok(Site {
         theorem: format!("{}.{name}", here.join(".")),
         model: model.to_owned(),
-        reset: convention(&lines, &member)?,
+        reset: convention(&lines, &member),
         ordered,
     })
 }
@@ -746,6 +761,24 @@ fn bmc(dir: &Path, model: &str, stem: &str, script: &str, depth: u32) -> Result<
     Ok(Bmc::Hit(step))
 }
 
+/// Whether some run within the configured depth plus `extra` steps breaks an
+/// assertion of the constraint `script`. The last searched step is passed to
+/// `script`, so that it can constrain that step alone. No waveform is kept.
+pub(crate) fn reached(
+    dir: &Path,
+    model: &str,
+    stem: &str,
+    script: impl Fn(u32) -> String,
+    extra: u32,
+    plan: &Plan,
+) -> Option<Result<bool, String>> {
+    if plan.depth == 0 {
+        return None;
+    }
+    let depth = plan.depth + extra;
+    Some(bmc(dir, model, stem, &script(depth - 1), depth).map(|found| matches!(found, Bmc::Hit(_))))
+}
+
 /// Result of a bounded search for a run that breaks an assertion.
 pub(crate) enum Found {
     /// The step of the first violation, its waveform and the constraint line that failed.
@@ -821,7 +854,7 @@ fn search(
     }
     let nets = nets(&smt)?;
     let goal = cube(&nets, assigns, site.ordered)?;
-    let (on, off) = level(&nets, &site.reset)?;
+    let (on, off) = level(&nets, site.reset.as_ref().map_err(Clone::clone)?)?;
     let run = format!("initial\nassume {on}\nalways 1\nassume {off}\n");
     let script = format!("{run}always 1\nassert (not {goal})\n");
     if let Bmc::Hit(cycle) = bmc(dir, &site.model, stem, &script, depth)? {
@@ -921,7 +954,13 @@ pub fn report(project: &Path, proof: &Path, log: &str, plan: &Plan) -> Vec<Strin
         .iter()
         .enumerate()
         .filter(|(i, _)| !repeat[*i])
-        .filter_map(|(i, t)| Some((i, t.as_ref()?, &places[i].as_ref().ok()?.reset)))
+        .filter_map(|(i, t)| {
+            Some((
+                i,
+                t.as_ref()?,
+                places[i].as_ref().ok()?.reset.as_ref().ok()?,
+            ))
+        })
         .collect();
     let mut decided: HashMap<usize, bounded::Outcome> = HashMap::new();
     if !asked.is_empty() {
@@ -1016,6 +1055,15 @@ pub fn report(project: &Path, proof: &Path, log: &str, plan: &Plan) -> Vec<Strin
             text += &format!(
                 "\n  The run up to that cycle, one column per cycle, inputs first:\n{run}"
             );
+        } else if let (Ok(s), false) = (place, failure.spurious) {
+            // With no run to print, name the state Lean reported.
+            let state = fs::read_to_string(dir.join(&s.model)).ok().and_then(|smt| {
+                let model = nets(&smt).ok()?;
+                table::state(&smt, &model, &failure.state, s.ordered, &failure.free)
+            });
+            if let Some(state) = state {
+                text += &format!("\n  The state Lean reported, by signal name:\n{state}");
+            }
         }
         lines.push(text);
     }
@@ -1165,14 +1213,18 @@ end Both
         assert_eq!(s.model, "gold.smt2");
         assert_eq!(
             s.reset,
-            Reset {
+            Ok(Reset {
                 name: "rst_n".into(),
                 high: false
-            }
+            })
         );
         assert!(s.ordered);
         // An environment premise on the run is not reproduced by a free search.
-        assert!(site(LEAN, 23)
+        // The theorem and model are still known, so its state can be named.
+        let premised = site(LEAN, 23).unwrap();
+        assert_eq!(premised.theorem, "Top.pins");
+        assert!(premised
+            .reset
             .unwrap_err()
             .contains("beyond reset and step"));
         assert!(site(LEAN, 27)
@@ -1289,10 +1341,10 @@ endmodule
         let site = Site {
             theorem: "C.t".into(),
             model: "c.smt2".into(),
-            reset: Reset {
+            reset: Ok(Reset {
                 name: "rst".into(),
                 high: true,
-            },
+            }),
             ordered: true,
         };
         let count = |value: u32, earlier: bool| Assign {

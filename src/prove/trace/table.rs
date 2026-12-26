@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use super::{Assign, Model};
+use super::{bits, Assign, Model};
 
 /// Signals printed before the rest are left to the waveform.
 const ROWS: usize = 32;
@@ -98,10 +98,31 @@ fn shown(bits: &str, width: u32) -> String {
     format!("0x{}", if hex.is_empty() { "0" } else { hex })
 }
 
-/// The array and index of a name such as `ram.mem[3]`.
-fn word(name: &str) -> Option<(&str, u32)> {
+/// What Yosys appends to the name of a net whose last value it keeps as state.
+const SAMPLED: &str = "#sampled";
+
+/// The array, any `#sampled` mark and the index of a name such as `ram.mem[3]`.
+fn word(name: &str) -> Option<(&str, &str, u32)> {
+    let (name, mark) = match name.strip_suffix(SAMPLED) {
+        Some(name) => (name, SAMPLED),
+        None => (name, ""),
+    };
     let (base, index) = name.strip_suffix(']')?.rsplit_once('[')?;
-    Some((base, index.parse().ok()?))
+    Some((base, mark, index.parse().ok()?))
+}
+
+/// Fields in which `clk2fflogic` keeps the last value of a design net, by the
+/// name Yosys gives them: the net's own, marked `#sampled`.
+fn sampled(smt: &str, top: &str) -> HashMap<u32, String> {
+    let field = format!("(declare-fun |{top}#");
+    smt.lines()
+        .filter_map(|line| {
+            let (index, rest) = line.strip_prefix(&field)?.split_once('|')?;
+            let name = rest.split_once(":sample_data$\\")?.1.split_once(SAMPLED)?.0;
+            (!name.contains(['$', ' ']))
+                .then_some((index.parse().ok()?, format!("{name}{SAMPLED}")))
+        })
+        .collect()
 }
 
 /// Memory words of the top module by state field. The model leaves them out,
@@ -112,7 +133,7 @@ fn words<'a>(smt: &'a str, top: &str) -> HashMap<u32, &'a str> {
     smt.lines()
         .filter_map(|line| {
             let (name, body) = line.strip_prefix(&named)?.split_once("| ((state ")?;
-            word(name)?;
+            word(name).filter(|w| w.1.is_empty())?;
             let index = body.rsplit_once(&field)?.1.strip_suffix("| state))")?;
             Some((index.parse().ok()?, name))
         })
@@ -133,6 +154,221 @@ fn inputs(smt: &str) -> (Vec<&str>, Vec<&str>) {
         .filter(|n| !clocks.contains(n))
         .collect();
     (inputs, clocks)
+}
+
+/// Give neighbouring words of one array that print alike one row. Returns the
+/// label of each row that stands for several.
+fn merge<'a>(
+    rows: &mut Vec<&'a str>,
+    from: usize,
+    cells: &dyn Fn(&str) -> Vec<String>,
+) -> HashMap<&'a str, String> {
+    let mut words: Vec<(&str, &str, u32, &str)> = rows[from..]
+        .iter()
+        .filter_map(|n| word(n).map(|(base, mark, index)| (base, mark, index, *n)))
+        .collect();
+    words.sort_unstable();
+    let mut labels: HashMap<&str, String> = HashMap::new();
+    let mut at = 0;
+    while at < words.len() {
+        let (base, mark, low, name) = words[at];
+        let mut end = at;
+        while words.get(end + 1).is_some_and(|next| {
+            (next.0, next.1) == (base, mark)
+                && next.2 == words[end].2 + 1
+                && cells(next.3) == cells(name)
+        }) {
+            end += 1;
+        }
+        if end > at {
+            labels.insert(name, format!("{base}[{low}..{}]{mark}", words[end].2));
+            let merged: Vec<&str> = words[at + 1..=end].iter().map(|w| w.3).collect();
+            rows.retain(|n| !merged.contains(n));
+        }
+        at = end + 1;
+    }
+    labels
+}
+
+/// Right-aligned columns under a header row, with a rule after the inputs.
+fn render(grid: &[Vec<String>], inputs: usize) -> String {
+    let size = |cell: &String| cell.chars().count();
+    let wide: Vec<usize> = (0..grid[0].len())
+        .map(|c| grid.iter().map(|r| size(&r[c])).max().unwrap_or(0))
+        .collect();
+    let mut out = String::new();
+    for (at, row) in grid.iter().enumerate() {
+        // Inputs come first, then state.
+        if at == inputs + 1 && inputs > 0 && at < grid.len() {
+            out += "    --\n";
+        }
+        let mut line = format!("    {:<w$}", row[0], w = wide[0]);
+        for (cell, w) in row.iter().zip(&wide).skip(1) {
+            line += &format!("  {cell:>w$}");
+        }
+        out += line.trim_end();
+        out.push('\n');
+    }
+    out
+}
+
+/// A row of the reported state: its name, its place among the inputs if it
+/// is one (port, then low bit), and its state field.
+type Named = (String, Option<(usize, u32)>, u32);
+
+/// The state Lean reported as text, for a failure with no run to print: one
+/// row per signal, one column per state. `None` when no field has a name.
+pub(super) fn state(
+    smt: &str,
+    model: &Model,
+    assigns: &[Assign],
+    ordered: bool,
+    free: &[(String, String)],
+) -> Option<String> {
+    let (ports, clocks) = inputs(smt);
+    let words = words(smt, &model.top);
+    let sampled = sampled(smt, &model.top);
+    let mut backs: Vec<u32> = assigns.iter().map(|a| a.back).collect();
+    backs.sort_unstable_by(|a, b| b.cmp(a));
+    backs.dedup();
+    let pair = ordered && backs.iter().all(|b| *b <= 1) && backs.contains(&1);
+    if pair {
+        backs = vec![1, 0];
+    }
+    let mut fields: Vec<u32> = assigns.iter().map(|a| a.field).collect();
+    fields.sort_unstable();
+    fields.dedup();
+    let mut names: Vec<Named> = Vec::new();
+    let mut hidden = 0;
+    for field in fields {
+        let net = model.fields.get(&field);
+        let mut found: Vec<String> = model
+            .aliases
+            .iter()
+            .filter(|a| a.1 == field)
+            .map(|a| a.0.clone())
+            .chain(net.filter(|n| n.slice.is_none()).map(|n| n.name.clone()))
+            .chain(words.get(&field).map(|w| (*w).to_owned()))
+            .collect();
+        if found.iter().any(|n| clocks.contains(&n.as_str())) {
+            continue;
+        }
+        found.sort_by_key(|n| n.matches('.').count());
+        let port = |name: &str| ports.iter().position(|p| *p == name);
+        // A field that is part of a wider net is named with its bits.
+        let part = net.and_then(|n| {
+            let (hi, lo) = n.slice?;
+            let bits = if hi == lo {
+                format!("[{hi}]")
+            } else {
+                format!("[{hi}:{lo}]")
+            };
+            Some((
+                format!("{}{bits}", n.name),
+                port(&n.name).map(|at| (at, lo)),
+            ))
+        });
+        let whole = found.first().map(|name| {
+            let input = found.iter().find_map(|n| port(n)).map(|at| (at, 0));
+            (name.clone(), input)
+        });
+        match whole
+            .or(part)
+            .or(sampled.get(&field).map(|n| (n.clone(), None)))
+        {
+            // Two flops fed by one net sample it alike. Should they differ,
+            // the second has no name of its own.
+            Some((name, _)) if names.iter().any(|n| n.0 == name) => {
+                let values = |of: u32| -> Vec<(u32, &super::Value)> {
+                    let mut all: Vec<(u32, &super::Value)> = assigns
+                        .iter()
+                        .filter(|a| a.field == of)
+                        .map(|a| (a.back, &a.value))
+                        .collect();
+                    all.sort_by_key(|v| v.0);
+                    all
+                };
+                let first = names.iter().find(|n| n.0 == name).map(|n| n.2);
+                if first.map(values) != Some(values(field)) {
+                    hidden += 1;
+                }
+            }
+            Some((name, input)) => names.push((name, input, field)),
+            None => hidden += 1,
+        }
+    }
+    if names.is_empty() {
+        return None;
+    }
+    // Inputs first, in model order.
+    names.sort_by_key(|(_, input, _)| (input.is_none(), *input));
+    let inputs = names.iter().filter(|n| n.1.is_some()).count();
+    let cells = |name: &str| -> Vec<String> {
+        let field = names.iter().find(|n| n.0 == name).map(|n| n.2);
+        backs
+            .iter()
+            .map(|back| {
+                assigns
+                    .iter()
+                    .find(|a| Some(a.field) == field && a.back == *back)
+                    .and_then(|a| bits(&a.value))
+                    .map_or_else(
+                        || "-".to_owned(),
+                        |low| {
+                            let text: String = low
+                                .iter()
+                                .rev()
+                                .map(|b| if *b { '1' } else { '0' })
+                                .collect();
+                            shown(&text, low.len() as u32)
+                        },
+                    )
+            })
+            .collect()
+    };
+    let mut rows: Vec<&str> = names.iter().map(|n| n.0.as_str()).collect();
+    let labels = merge(&mut rows, inputs, &cells);
+    let more = rows.len().saturating_sub(ROWS);
+    rows.truncate(ROWS);
+    let inputs = inputs.min(rows.len());
+    let mut head = vec![String::new()];
+    head.extend(backs.iter().map(|back| match (pair, back) {
+        (true, 1) => "before".to_owned(),
+        (true, _) => "after".to_owned(),
+        (false, _) if backs.len() == 1 => "value".to_owned(),
+        // Lean's own mark for a state it does not order.
+        (false, 0) => "\u{271d}".to_owned(),
+        (false, n) => format!("\u{271d}{n}"),
+    }));
+    let mut grid = vec![head];
+    for name in &rows {
+        let mut row = vec![labels.get(name).cloned().unwrap_or((*name).to_owned())];
+        row.extend(cells(name));
+        grid.push(row);
+    }
+    let mut out = render(&grid, inputs);
+    let mut notes = Vec::new();
+    if grid.iter().skip(1).any(|r| r.iter().any(|c| c == "-")) {
+        notes.push("- where Lean gave no value".to_owned());
+    }
+    if more > 0 {
+        notes.push(format!("{more} more fields are not shown"));
+    }
+    if !free.is_empty() {
+        let list: Vec<String> = free.iter().map(|(n, v)| format!("{n} = {v}")).collect();
+        notes.push(format!("other variables: {}", list.join(", ")));
+    }
+    if hidden > 0 {
+        notes.push(format!(
+            "{hidden} state field{} Lean named {} no name in the design",
+            if hidden == 1 { "" } else { "s" },
+            if hidden == 1 { "has" } else { "have" }
+        ));
+    }
+    if !notes.is_empty() {
+        out += &format!("    {}\n", notes.join("; "));
+    }
+    Some(out.trim_end().to_owned())
 }
 
 /// The run in `vcd` up to `cycle` as text: the inputs of the design, then the
@@ -205,29 +441,7 @@ pub(super) fn table(
             })
             .collect()
     };
-    // Neighbouring words of one array that print alike share a row.
-    let mut words: Vec<(&str, u32, &str)> = rows[inputs..]
-        .iter()
-        .filter_map(|n| word(n).map(|(base, index)| (base, index, *n)))
-        .collect();
-    words.sort_unstable();
-    let mut labels: HashMap<&str, String> = HashMap::new();
-    let mut at = 0;
-    while at < words.len() {
-        let (base, low, name) = words[at];
-        let mut end = at;
-        while words.get(end + 1).is_some_and(|next| {
-            next.0 == base && next.1 == words[end].1 + 1 && cells(next.2) == cells(name)
-        }) {
-            end += 1;
-        }
-        if end > at {
-            labels.insert(name, format!("{base}[{low}..{}]", words[end].1));
-            let merged: Vec<&str> = words[at + 1..=end].iter().map(|w| w.2).collect();
-            rows.retain(|n| !merged.contains(n));
-        }
-        at = end + 1;
-    }
+    let labels = merge(&mut rows, inputs, &cells);
     // A register can live in a field a Yosys pass renamed, under its own net.
     let named = rows.len();
     for (name, _) in &wave.signals {
@@ -250,23 +464,7 @@ pub(super) fn table(
         row.extend(cells(name));
         grid.push(row);
     }
-    let columns = grid[0].len();
-    let wide: Vec<usize> = (0..columns)
-        .map(|c| grid.iter().map(|r| r[c].len()).max().unwrap_or(0))
-        .collect();
-    let mut out = String::new();
-    for (at, row) in grid.iter().enumerate() {
-        // Inputs come first, then state.
-        if at == inputs + 1 && inputs > 0 {
-            out += "    --\n";
-        }
-        let mut line = format!("    {:<w$}", row[0], w = wide[0]);
-        for (cell, w) in row.iter().zip(&wide).skip(1) {
-            line += &format!("  {cell:>w$}");
-        }
-        out += line.trim_end();
-        out.push('\n');
-    }
+    let mut out = render(&grid, inputs);
     let mut notes = Vec::new();
     if first > 0 {
         notes.push(format!("cycles before {first} are in the waveform"));
@@ -350,6 +548,136 @@ b10 n2
 (declare-fun |Top#2| (|Top_s|) (_ BitVec 136)) ; \\worker.word
 (define-fun |Top_n worker.word| ((state |Top_s|)) (_ BitVec 136) (|Top#2| state))
 ";
+
+    // With no run to print, the state Lean reported is named field by field.
+    #[test]
+    fn names_the_reported_state() {
+        let mut smt = "; yosys-smt2-module Top\n\
+            (declare-sort |Top_s| 0)\n\
+            ; yosys-smt2-input clk 1\n\
+            ; yosys-smt2-clock clk posedge\n\
+            ; yosys-smt2-input req 2\n\
+            ; yosys-smt2-input rst 1\n\
+            (declare-fun |Top#0| (|Top_s|) Bool) ; \\rst\n\
+            (define-fun |Top_n rst| ((state |Top_s|)) Bool (|Top#0| state))\n\
+            (declare-fun |Top#1| (|Top_s|) (_ BitVec 1)) ; \\req [1]\n\
+            (declare-fun |Top#2| (|Top_s|) (_ BitVec 1)) ; \\req [0]\n\
+            (define-fun |Top_n req| ((state |Top_s|)) (_ BitVec 2) \
+            (concat (|Top#1| state) (|Top#2| state)))\n\
+            (declare-fun |Top#3| (|Top_s|) (_ BitVec 8)) ; \\count\n\
+            (define-fun |Top_n count| ((state |Top_s|)) (_ BitVec 8) (|Top#3| state))\n\
+            (declare-fun |Top#4| (|Top_s|) (_ BitVec 1)) ; $auto$x.cc:1:run$7\n\
+            (declare-fun |Top#5| (|Top_s|) (_ BitVec 4)) ; \
+            $auto$clk2fflogic.cc:95:sample_data$\\ptr#sampled$9\n\
+            (declare-fun |Top#6| (|Top_s|) (_ BitVec 4)) ; \
+            $auto$clk2fflogic.cc:95:sample_data$\\ptr#sampled$11\n\
+            (declare-fun |Top#7| (|Top_s|) Bool) ; \\clk\n\
+            (define-fun |Top_n clk| ((state |Top_s|)) Bool (|Top#7| state))\n"
+            .to_owned();
+        for word in 0..3 {
+            smt += &format!(
+                "(declare-fun |Top#{at}| (|Top_s|) (_ BitVec 8)) ; \\mem[{word}]\n\
+                 (define-fun |Top_n mem[{word}]| ((state |Top_s|)) (_ BitVec 8) \
+                 (|Top#{at}| state))\n",
+                at = word + 8
+            );
+        }
+        let model = nets(&smt).unwrap();
+        let bits = |field, back, literal: &str, width| Assign {
+            field,
+            back,
+            value: Value::Bits {
+                literal: literal.to_owned(),
+                width,
+            },
+        };
+        let flag = |field, back, on| Assign {
+            field,
+            back,
+            value: Value::Bool(on),
+        };
+        let assigns = [
+            flag(0, 1, false),
+            bits(1, 1, "(_ bv1 1)", 1),
+            bits(2, 1, "(_ bv0 1)", 1),
+            bits(3, 1, "#xff", 8),
+            bits(3, 0, "#x00", 8),
+            bits(4, 0, "(_ bv1 1)", 1),
+            bits(5, 1, "#x9", 4),
+            bits(6, 1, "#x9", 4),
+            flag(7, 1, true),
+            bits(8, 1, "#x07", 8),
+            bits(8, 0, "#x07", 8),
+            bits(9, 1, "#x07", 8),
+            bits(9, 0, "#x07", 8),
+            bits(10, 1, "#x07", 8),
+            bits(10, 0, "#x08", 8),
+        ];
+        let free = [("a".to_owned(), "15#4".to_owned())];
+        let rows = |text: String| -> Vec<Vec<String>> {
+            text.lines()
+                .map(|l| l.split_whitespace().map(str::to_owned).collect())
+                .collect()
+        };
+        let line = |text: &str| -> Vec<String> { text.split(' ').map(str::to_owned).collect() };
+        assert_eq!(
+            rows(state(&smt, &model, &assigns, true, &free).unwrap()),
+            [
+                line("before after"),
+                line("req[0] 0 -"),
+                line("req[1] 1 -"),
+                line("rst 0 -"),
+                line("--"),
+                line("count 0xff 0x0"),
+                line("ptr#sampled 9 -"),
+                line("mem[0..1] 0x7 0x7"),
+                line("mem[2] 0x7 0x8"),
+                line(
+                    "- where Lean gave no value; other variables: a = 15#4; \
+                      1 state field Lean named has no name in the design"
+                ),
+            ]
+        );
+        // A theorem that does not order its two states keeps Lean's marks.
+        let unordered = rows(state(&smt, &model, &assigns[3..5], false, &[]).unwrap());
+        assert_eq!(
+            unordered,
+            [line("\u{271d}1 \u{271d}"), line("count 0xff 0x0")]
+        );
+        // A report without a named field prints nothing.
+        // A second sample of one net that differs is not folded into the first.
+        let differ = [bits(5, 1, "#x9", 4), bits(6, 1, "#x3", 4)];
+        assert_eq!(
+            rows(state(&smt, &model, &differ, true, &[]).unwrap()),
+            [
+                line("before after"),
+                line("ptr#sampled 9 -"),
+                line(
+                    "- where Lean gave no value; \
+                      1 state field Lean named has no name in the design"
+                ),
+            ]
+        );
+        // A long report stops at the row limit.
+        let mut wide = "; yosys-smt2-module Top\n".to_owned();
+        for word in 0..40 {
+            wide += &format!(
+                "(declare-fun |Top#{word}| (|Top_s|) (_ BitVec 8)) ; \\mem[{word}]\n\
+                 (define-fun |Top_n mem[{word}]| ((state |Top_s|)) (_ BitVec 8) \
+                 (|Top#{word}| state))\n"
+            );
+        }
+        let many: Vec<Assign> = (0..40u32)
+            .map(|word| bits(word, 0, &format!("(_ bv{word} 8)"), 8))
+            .collect();
+        let long = rows(state(&wide, &nets(&wide).unwrap(), &many, true, &[]).unwrap());
+        assert_eq!(long.len(), 1 + ROWS + 1);
+        assert_eq!(long[0], line("value"));
+        assert_eq!(long[ROWS], line("mem[31] 0x1f"));
+        assert_eq!(long[ROWS + 1], line("8 more fields are not shown"));
+        let hidden = [bits(4, 0, "(_ bv1 1)", 1)];
+        assert!(state(&smt, &model, &hidden, true, &[]).is_none());
+    }
 
     // The waveform spells a memory word `mem<3>`; the model spells it `mem[3]`.
     #[test]

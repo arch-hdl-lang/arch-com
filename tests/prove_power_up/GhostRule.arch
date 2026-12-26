@@ -1,0 +1,31 @@
+// A holding register with no reset. Its output is only meaningful after a
+// write, and the ghost block states that rule about the inputs.
+module GhostRule
+  port clk: in Clock<SysDomain>;
+  port rst: in Reset<Sync>;
+  port wr: in Bool;
+  port rd: in Bool;
+  port din: in UInt<8>;
+  port dout: out UInt<8>;
+
+  reg held: UInt<8> reset none;
+
+  seq on clk rising
+    if wr
+      held <= din;
+    end if
+  end seq
+
+  let dout = rd ? held : 0;
+
+  ghost Written
+    reg written: Bool reset rst => false;
+    seq on clk rising
+      if wr
+        written <= true;
+      end if
+    end seq
+  end ghost Written
+
+  assume read_after_write: (not rd) or written;
+end module GhostRule

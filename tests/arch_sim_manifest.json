@@ -819,6 +819,15 @@
       "tb_files": [
         "tests/linklist_queue_tb.cpp"
       ]
+    },
+    {
+      "name": "linklist_queue6",
+      "arch_files": [
+        "tests/linklist_queue6.arch"
+      ],
+      "tb_files": [
+        "tests/linklist_queue6_tb.cpp"
+      ]
     }
   ]
 }

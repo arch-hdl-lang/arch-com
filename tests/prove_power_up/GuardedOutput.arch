@@ -1,0 +1,16 @@
+// A registered output that is only meaningful while its guard is set.
+module GuardedOutput
+  port clk: in Clock<SysDomain>;
+  port rst: in Reset<Sync>;
+  port load: in Bool;
+  port din: in UInt<8>;
+  port valid: out pipe_reg<Bool, 1> reset rst => false;
+  port data: out pipe_reg<UInt<8>, 1> guard valid;
+
+  seq on clk rising
+    if load
+      data <= din;
+      valid <= true;
+    end if
+  end seq
+end module GuardedOutput

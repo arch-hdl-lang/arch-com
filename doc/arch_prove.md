@@ -29,6 +29,8 @@ after reset. They therefore reject an unreset policy register even when no
 output can observe it, and policy extraction reports it as an unsupported
 transition. Use `--power-up` to prove separately that
 [no output depends on power-up state](#power-up-independence-of-the-controllers).
+For a plain module, `arch prove --power-up` runs a
+[bounded search](#power-up-search-for-plain-modules) for the same dependence.
 
 The FIFO, arbiter, pipeline, wait-stage and BufMgrSm tests each inject a flag
 without reset that is only ever set and gates an output. Every such design is
@@ -588,6 +590,35 @@ with `yosys-smtbmc`:
 - **no search**, with the reason. The assignment must map completely to
   public nets of one model.
 
+A verdict with no run to print names the state Lean reported, one row per
+signal and one column per state:
+
+```
+TRACE Pipe.transition: the obligation holds at every cycle from 1 to 20 after reset.
+  The state Lean reported is therefore not reached within that depth. ...
+  The state Lean reported, by signal name:
+                         before  after
+    addr_in                 0x0      -
+    mem_valid                 1      -
+    rst                       0      0
+    --
+    fetch_valid_r             0      0
+    dataaccess_fsm_busy       1      0
+    dataaccess_valid_r        0      1
+    - where Lean gave no value
+```
+
+Inputs come first. `before` and `after` are the two states of a step theorem;
+a theorem over one state has a single `value` column, and one that does not
+order its two states keeps Lean's own marks. Lean reports only the fields the
+failure depends on, so a cell it left out shows `-`. Part of a wider net is
+named with its bits, as in `req_valid[2]`. Where `clk2fflogic` keeps the last
+value of a net as state, as in a dual-clock FIFO, the row carries Yosys's
+name for it, `wr_ptr_bin#sampled`. A variable of the theorem that is not a
+state field is listed after the table as Lean printed it. The table shows
+at most 32 rows and says how many fields it left out. It is omitted when
+Lean marks the counterexample as potentially spurious.
+
 Measured by mutating the RTL of these constructs. Other proof modes were
 not measured with this check:
 
@@ -997,6 +1028,100 @@ pairings and a second reset input.
 cargo test --test prove_equiv_cli power_up -- --include-ignored
 (cd proofs/lean_yosys && lake env lean -s131072 ../../power-up-proof/PowerUp.lean)
 ```
+
+## Power-up search for plain modules
+
+`arch prove --power-up` searches one module for an output that depends on
+power-up state. It is a bounded search with Yosys and z3. It does not use Lean
+and it is not a proof: finding nothing only covers the searched depth.
+
+```sh
+target/debug/arch prove --power-up tests/prove_power_up/SmallCache.arch \
+  --valid entry=hit --trace-depth 8
+```
+
+```text
+POWER-UP SmallCache: two copies receive the same inputs from different power-up states. Reset rst is high in the first 1 cycle(s), counted from 0, and low afterwards.
+POWER-UP SmallCache: comparing 4 output(s), of which entry while hit is high.
+POWER-UP SmallCache: no compared output differs within 8 cycles after reset. This search is bounded. It is not a proof.
+```
+
+The command builds every given file, flattens the selected module and
+instantiates it twice on shared inputs. Registers and memories start
+unconstrained in both copies. An `init` value is not a reset, so it is
+ignored here. Reset holds for the first `--reset-cycles` edges
+(default 1) and stays released afterwards. Each output must then be equal in
+the two copies. `--trace-depth` sets how many cycles after reset are searched
+(default 20). Pass `--top` when the input holds several modules; instances of
+modules from the other files are included.
+
+When an output differs the command names it with the cycle and a waveform,
+removes it from the comparison and searches again, for at most eight outputs.
+It then exits with an error:
+
+```text
+POWER-UP SmallCache: data while ready is high differs in cycle 1, waveform kept/smallcache_powerup0.vcd
+Error: 1 output(s) of SmallCache depend on power-up state; no other differs within 8 cycles after reset
+```
+
+In the waveform the two copies are `gold` and `gate`. Without `--out-dir`
+the waveform is copied to a kept temporary directory.
+
+**Which outputs count, and when.** An output is compared in every cycle
+unless it has a qualifier:
+
+- `--valid PORT=SIGNAL` compares `PORT` only while `SIGNAL` is high.
+  `PORT=!SIGNAL` compares it while `SIGNAL` is low. `SIGNAL` is a one-bit port
+  or internal signal of the selected module, read from the first copy.
+- A registered output declared with `guard g` is compared only while `g` is
+  high. `--valid` for the same port replaces this.
+
+A `guard` on an internal register does not qualify any output. A data output
+that is driven straight from unreset storage, such as `entry` above, differs
+at once unless it is qualified.
+
+**Input assumptions.** Every `assume name: expr;` of the top module
+constrains the inputs of both copies in each cycle outside reset, and the
+report lists the names. An assumption inside an instantiated module is not
+used, because it speaks about signals that the design around it drives; the
+report lists those as `not assuming Module.name`. Without one the search is free to drive any input
+sequence. `tests/prove_power_up/TwoSlotQueue.arch` passes only because it
+assumes that the environment never pops while empty. The assertions of the
+design itself are ignored.
+
+An assumption is one condition on the current cycle, optionally written
+`a |-> b`. A rule over several cycles keeps its history in a
+[`ghost` block](ARCH_HDL_Specification.md), which the search keeps in both
+copies although synthesis skips it.
+`tests/prove_power_up/GhostRule.arch` reads an unreset register only after
+the first write, and its ghost register records that a write happened. The
+command refuses an assumption with `|=>` or `$past` instead of dropping it.
+
+**A clean result is checked for being empty.** Before comparing, the command
+asks for one run that satisfies the assumptions up to the last searched cycle,
+and one run in which each qualifier holds. If there is none it stops with
+`no run of M satisfies its assumptions` or `S is never high within the
+searched depth`, because nothing would have been compared.
+
+**Limits.**
+
+- The module needs exactly one `Clock` input and one `Reset` input. Every
+  register steps on the rising edge of that clock in the model, so the command
+  refuses a design with a register on the falling edge and any input module
+  that has a clock output. A clock derived in another way is not detected and
+  is not modelled correctly.
+- The search stops after 60 seconds per run. An exhausted search over even a
+  small memory grows quickly with depth, so lower `--trace-depth` for
+  memories. Building the model stops after 300 seconds, which large memories
+  reach.
+- Reset is not asserted again after it is released.
+- Qualifiers come from the command line or a registered output's `guard`.
+  There is no per-element guard, so the qualifier for a memory read has to be
+  a signal that already exists in the design.
+
+`cargo test --release --test prove_cli power_up -- --include-ignored` runs the
+regressions. They mutate the cache to return its entry on a miss and remove
+the queue's assumption, and require both to be reported.
 
 ## Latency-aligned FP32 pipelines
 
