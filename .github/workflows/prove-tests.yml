@@ -1,0 +1,181 @@
+name: prove-tests
+
+# Opt-in tier for the `arch prove` / `arch prove-equiv` tests that need Yosys,
+# z3 and the Lean toolchain (tests/prove_cli.rs, tests/prove_equiv_cli.rs).
+# `cargo test` in test.yml leaves them `#[ignore]`d, because that gate
+# installs none of those tools (see its dependency policy).
+#
+# NOT a required check, and it must not become one as written: the
+# pull_request trigger is path-filtered, and a path-filtered workflow never
+# reports on PRs outside its filter, which would leave a required check
+# pending forever on them.
+#
+# Tiers (scripts/run_prove_tests.sh holds the lists):
+#   quick  12 tests, one proof-and-mutation test per kind of design. Pull
+#          requests that touch the prover, its Lean project, its tests or SV
+#          codegen, and pushes of the same paths to main (which also keep the
+#          caches below warm for PRs). About 5 minutes.
+#   full   64 tests: every test except the two below. Nightly, and on manual
+#          dispatch. About 27 minutes.
+# Not run here: gating_axi_dma_multi and gating_axi_dma_thread. Measured on a
+# fast desktop they take over 20 minutes each; the first runs three 6 GiB Lean
+# proofs at once, more than this runner's 15 GiB, and the second one 12 GiB
+# proof, which has not been tried alone here. Run them locally with
+# `scripts/run_prove_tests.sh all`.
+#
+# What keeps it short (measured on ubuntu-latest: 4 vCPU, 15 GiB):
+#   - The Lean toolchain is a prebuilt download (12-16 s), not cached: a
+#     0.7 GiB cache entry restores no faster.
+#   - The built Lean library (`.lake`, 41-60 s to build cold, 26 MiB cached)
+#     is keyed on the toolchain pin and the library sources only. Proof
+#     templates and tests are not in the key, so ordinary prover PRs restore
+#     it in 1-2 s and rebuild nothing.
+#   - Yosys, yosys-smtbmc and z3 come from one pinned, checksummed OSS CAD
+#     Suite archive (12 s). The distro Yosys is years older.
+#   - The cargo cache is test.yml's, restored read-only (9-16 s); building
+#     the two test binaries on top of it takes about a minute.
+#   - The tests run from prebuilt binaries, two at a time. One Lean proof is
+#     single-threaded and peaks near 2.7 GiB; the tests that start up to six
+#     proofs themselves run alone. Peak use in the full tier was 8.8 GiB.
+#     Three at a time was no faster on this runner.
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'src/prove.rs'
+      - 'src/prove/**'
+      - 'src/codegen/**'
+      - 'proofs/lean_yosys/**'
+      - 'tests/prove_cli.rs'
+      - 'tests/prove_equiv_cli.rs'
+      - 'tests/prove_equiv/**'
+      - 'scripts/run_prove_tests.sh'
+      - '.github/workflows/prove-tests.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'src/prove.rs'
+      - 'src/prove/**'
+      - 'src/codegen/**'
+      - 'proofs/lean_yosys/**'
+      - 'tests/prove_cli.rs'
+      - 'tests/prove_equiv_cli.rs'
+      - 'tests/prove_equiv/**'
+      - 'scripts/run_prove_tests.sh'
+      - '.github/workflows/prove-tests.yml'
+  schedule:
+    # 07:30 UTC nightly.
+    - cron: '30 7 * * *'
+  workflow_dispatch:
+    inputs:
+      tier:
+        description: Which tests to run
+        type: choice
+        options: [quick, full]
+        default: full
+
+permissions:
+  contents: read
+
+# A newer push to a PR replaces its run. Runs on main are never cancelled, and
+# the event is in the group so a merge cannot cancel the nightly.
+concurrency:
+  group: prove-tests-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # Dated release of github.com/YosysHQ/oss-cad-suite-build and its sha256.
+  OSS_CAD_SUITE_DATE: '2026-12-24'
+  OSS_CAD_SUITE_SHA256: e03ee55dc14c2a23e9b7d215fbf03199ae9698ed29b80eef66c91125a3f38ad5
+  # Release of github.com/leanprover/elan and the sha256 of its x86_64 Linux
+  # archive. The Lean version itself is pinned by proofs/lean_yosys/lean-toolchain.
+  ELAN_VERSION: v4.5.0
+  ELAN_SHA256: 797beeb1244d07a6887942f85b32b5c03339c5a69adbb24ffa6ca747eb6bd5e4
+  TIER: ${{ github.event_name == 'schedule' && 'full' || inputs.tier || 'quick' }}
+
+jobs:
+  proofs:
+    name: Lean proof tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Runner size
+        run: |
+          echo "cpus: $(nproc)"
+          free -g | sed -n 2p
+
+      # rust-toolchain.toml pins the compiler; rustup (preinstalled on the
+      # runner) installs it on first use.
+      - name: Install Rust toolchain
+        run: rustup show active-toolchain
+
+      # Same key and paths as the cargo-test job in test.yml, never saved
+      # from here, so this workflow adds no `target` cache of its own.
+      - name: Restore cargo cache (read-only, shared with test.yml)
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-test-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            cargo-test-${{ runner.os }}-
+
+      - name: Install Yosys, yosys-smtbmc and z3 (pinned OSS CAD Suite)
+        run: |
+          file="oss-cad-suite-linux-x64-${OSS_CAD_SUITE_DATE//-/}.tgz"
+          curl -fsSL -o "$RUNNER_TEMP/$file" \
+            "https://github.com/YosysHQ/oss-cad-suite-build/releases/download/$OSS_CAD_SUITE_DATE/$file"
+          echo "$OSS_CAD_SUITE_SHA256  $RUNNER_TEMP/$file" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$file" -C "$RUNNER_TEMP"
+          rm "$RUNNER_TEMP/$file"
+          echo "$RUNNER_TEMP/oss-cad-suite/bin" >> "$GITHUB_PATH"
+
+      - name: Install Lean toolchain (elan, pinned by lean-toolchain)
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/elan.tar.gz" \
+            "https://github.com/leanprover/elan/releases/download/$ELAN_VERSION/elan-x86_64-unknown-linux-gnu.tar.gz"
+          echo "$ELAN_SHA256  $RUNNER_TEMP/elan.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/elan.tar.gz" -C "$RUNNER_TEMP"
+          "$RUNNER_TEMP/elan-init" -y --no-modify-path --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          "$HOME/.elan/bin/elan" toolchain install "$(cat proofs/lean_yosys/lean-toolchain)"
+
+      - name: Tool versions
+        run: |
+          yosys -V
+          z3 --version
+          (cd proofs/lean_yosys && lean --version && lake --version)
+
+      # Keyed on what `lake build` reads and nothing else. Saved right after
+      # the build rather than at job end, so a failing proof does not cost the
+      # next run a cold build.
+      - name: Restore built Lean library
+        id: lake-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: proofs/lean_yosys/.lake
+          key: lake-${{ runner.os }}-${{ hashFiles('proofs/lean_yosys/lean-toolchain', 'proofs/lean_yosys/lakefile.toml', 'proofs/lean_yosys/lake-manifest.json', 'proofs/lean_yosys/YosysLean.lean', 'proofs/lean_yosys/YosysLean/**', 'proofs/lean_yosys/vendor/**') }}
+
+      - name: Build Lean library
+        working-directory: proofs/lean_yosys
+        run: |
+          lake build YosysLean YosysLean.Fifo YosysLean.Pipeline YosysLean.Ghost | tee "$RUNNER_TEMP/lake.log"
+          echo "modules rebuilt: $(grep -c 'Built ' "$RUNNER_TEMP/lake.log" || true)"
+
+      - name: Save built Lean library
+        if: steps.lake-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: proofs/lean_yosys/.lake
+          key: ${{ steps.lake-cache.outputs.cache-primary-key }}
+
+      - name: Run proof tests
+        env:
+          JOBS: '2'
+        run: |
+          ( while sleep 30; do free -m | awk '/^Mem:/ {print "memory used MiB " $3 ", available " $7}'; done ) &
+          scripts/run_prove_tests.sh "$TIER"

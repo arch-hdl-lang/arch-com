@@ -395,8 +395,9 @@ Skipping it does not fail cleanly — the two `construct_proof_lean_*` tests in
 being *built*, so they run and fail with `unknown module prefix
 'ArchConstructProof'`, which reads like a broken proof rather than a missing
 build. (Machines without `lake` skip these tests entirely and are unaffected;
-CI installs no Lean toolchain by design — see the dependency-policy note in
-`.github/workflows/test.yml`.)
+the required `cargo test` gate in CI installs no Lean toolchain by design — see
+the dependency-policy note in `.github/workflows/test.yml`. The `arch prove`
+tests run in their own opt-in workflow, `.github/workflows/prove-tests.yml`.)
 
 `proofs/lean_fp_equiv` is a standalone proof project — no cargo test depends
 on it, and it takes ~2.5min to build. See `proofs/lean_fp_equiv/README.md` if
