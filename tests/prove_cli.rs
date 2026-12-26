@@ -1097,6 +1097,51 @@ fn pipeline_custom_ram_top_and_wiring_mutations() {
     assert!(!out.status.success() && report(out).contains("RamTop/t:$*ff*"));
 }
 
+#[test]
+#[ignore = "requires Yosys, yosys-smtbmc, z3 and the Lean toolchain pinned in proofs/lean_yosys"]
+fn altered_ram_top_prints_the_failing_run() {
+    let tmp = tempfile::tempdir().unwrap();
+    let top = tmp.path().join("top.sv");
+    let good = include_str!("pipeline_ram_top.sv");
+    let bad = good.replace(".rd_port_en(read)", ".rd_port_en(occupied)");
+    assert_ne!(good, bad);
+    std::fs::write(&top, bad).unwrap();
+    let out = arch()
+        .args([
+            "tests/pipeline_multi_wait.arch",
+            "tests/buf_mgr_sm/data_mem_sm.arch",
+            "--ram",
+            "DataMemSm",
+            "--ram-top",
+        ])
+        .arg(&top)
+        .output()
+        .unwrap();
+    let failed = !out.status.success();
+    let log = report(out);
+    assert!(failed, "{log}");
+    let verdict = log
+        .lines()
+        .find(|l| l.starts_with("TRACE Top.pins:"))
+        .unwrap_or_else(|| panic!("no trace verdict:\n{log}"));
+    assert!(verdict.contains("the obligation fails 3 cycles after reset"));
+    // One run, printed once, with the RAM words named and sharing a row.
+    let header = "The run up to that cycle, one column per cycle, inputs first:";
+    assert_eq!(log.matches(header).count(), 1, "{log}");
+    let rows: Vec<Vec<&str>> = log
+        .lines()
+        .skip_while(|l| !l.contains(header))
+        .skip(1)
+        .take_while(|l| l.starts_with("    "))
+        .map(|l| l.split_whitespace().collect())
+        .collect();
+    let row = |name: &str| rows.iter().find(|r| r[0] == name);
+    assert_eq!(row("cycle").unwrap()[1..], ["0", "1", "2", "3"], "{log}");
+    assert_eq!(row("rst").unwrap()[1..], ["1", "0", "0", "0"], "{log}");
+    assert_eq!(row("ram.mem[0..15]").map(|r| r.len()), Some(5), "{log}");
+    assert!(!rows.iter().any(|r| r[0].starts_with("ram.mem<")), "{log}");
+}
+
 const BUFFERED: [&str; 2] = [
     "tests/pipeline_multi_wait.arch",
     "tests/buf_mgr_sm/data_mem_sm.arch",
