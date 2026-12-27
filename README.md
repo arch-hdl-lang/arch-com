@@ -119,7 +119,7 @@ arch prove tests/pipeline_multi_wait.arch tests/buf_mgr_sm/data_mem_sm.arch --ra
 arch prove tests/pipeline_wait_chain.arch          # independently waiting stages
 arch prove tests/pipeline_multi_wait.arch          # three independently timed waits
 arch prove tests/pipeline_wait_stage.arch          # request ID, sampled reply and writeback
-arch prove examples/cpu_pipeline.arch               # stalls, branch flushes and writeback
+arch prove examples/cpu_pipeline.arch --defs examples/cpu_pipeline.defs.lean  # stalls, flushes, writeback
 arch prove examples/nic400/Nic400ArbiterPolicy.arch  # highest QoS, rotate among ties
 arch prove examples/nic400/Nic400ArCdcFifo.arch     # independent read and write clocks
 arch prove tests/axi_dma/Mm2sFifo.arch --width 33    # include the packet boundary bit
