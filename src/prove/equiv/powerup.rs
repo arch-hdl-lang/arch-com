@@ -30,7 +30,9 @@ pub(super) struct Pair {
     /// Input pins with their widths. A width that is not a literal is `None`.
     inputs: Vec<(String, Option<u32>)>,
     observed: Vec<Observable>,
-    /// `rst` holds the controller in reset while it is 0.
+    /// The reset input.
+    rst: String,
+    /// The reset input holds the controller in reset while it is 0.
     low: bool,
 }
 
@@ -97,9 +99,9 @@ pub(super) fn verify(
     file: &Path,
     parent: &Path,
     ns: &str,
-    width: u32,
     cycles: u32,
     first_line: usize,
+    when: &[(String, String)],
 ) -> Result<(String, Vec<Lemma>, Pair)> {
     let mut files = vec![file.to_owned()];
     if parent != file {
@@ -137,20 +139,31 @@ pub(super) fn verify(
         bail!("expected a direct ingress flush input")
     };
 
-    // Any output that is not compared would be an unchecked observable.
+    // The clock and the reset are found by type. Every output is compared,
+    // so no observable is left unchecked.
     let mut inputs = Vec::new();
-    let mut low = false;
-    let mut needed = vec!["clk", "rst", "in_ready", "out_valid", "data_out"];
+    let mut outputs = Vec::new();
+    let (mut clock, mut reset) = (None, None);
     for port in &m.ports {
         use Direction::{In, Out};
         let pin = port.name.name.as_str();
-        match (pin, port.direction, &port.ty) {
-            ("clk", In, TypeExpr::Clock(_)) | ("in_ready" | "out_valid", Out, TypeExpr::Bool) => (),
-            ("rst", In, TypeExpr::Reset(_, level)) => low = *level == ResetLevel::Low,
-            ("data_out", Out, TypeExpr::UInt(n)) if literal(n) == Some(width) => (),
-            (_, In, TypeExpr::Bool | TypeExpr::Bit | TypeExpr::UInt(_))
-                if !needed.contains(&pin) => {}
-            _ => bail!("unexpected controller port {pin} in {name}"),
+        let twice =
+            |kind: &str| miette!("expected one {kind} input in {name}, found a second, {pin}");
+        match (port.direction, &port.ty) {
+            (In, TypeExpr::Clock(_)) => {
+                if clock.replace(pin).is_some() {
+                    return Err(twice("clock"));
+                }
+            }
+            (In, TypeExpr::Reset(_, level)) => {
+                if reset.replace((pin, *level == ResetLevel::Low)).is_some() {
+                    return Err(twice("reset"));
+                }
+            }
+            (In, TypeExpr::Bool | TypeExpr::Bit | TypeExpr::UInt(_)) => (),
+            (Out, TypeExpr::Bool | TypeExpr::Bit) => outputs.push((pin, true)),
+            (Out, TypeExpr::UInt(n)) if literal(n).is_some() => outputs.push((pin, false)),
+            _ => bail!("unsupported controller port {pin} in {name}"),
         }
         if port.direction == In {
             let bits = match &port.ty {
@@ -159,10 +172,36 @@ pub(super) fn verify(
             };
             inputs.push((pin, bits));
         }
-        needed.retain(|&s| s != pin);
     }
-    if !needed.is_empty() {
-        bail!("missing controller ports: {needed:?}")
+    if clock.is_none() {
+        bail!("expected a clock input in {name}")
+    }
+    let (rst, low) = reset.ok_or_else(|| miette!("expected a reset input in {name}"))?;
+    // An output is compared on every cycle unless it is paired with a valid
+    // output. `data_out` keeps its pairing with `out_valid`.
+    let mut pairs: Vec<(&str, &str)> = Vec::new();
+    for (pin, valid) in when {
+        if pairs.iter().any(|(p, _)| p == pin) {
+            bail!("output {pin} is paired twice")
+        }
+        if !outputs.iter().any(|(o, _)| o == pin) {
+            bail!("{pin} is not an output of {name}")
+        }
+        pairs.push((pin, valid));
+    }
+    if !pairs.iter().any(|(p, _)| *p == "data_out")
+        && outputs.contains(&("data_out", false))
+        && outputs.contains(&("out_valid", true))
+    {
+        pairs.push(("data_out", "out_valid"));
+    }
+    for (pin, valid) in &pairs {
+        if !outputs.contains(&(*valid, true)) {
+            bail!("{valid}, the valid of {pin}, is not a Bool output of {name}")
+        }
+        if pairs.iter().any(|(p, _)| p == valid) {
+            bail!("{valid}, the valid of {pin}, is not compared on every cycle")
+        }
     }
 
     let stem = ns.to_ascii_lowercase();
@@ -259,12 +298,12 @@ pub(super) fn verify(
         states("b").join(" ")
     );
     let mut cases = String::new();
-    // The level of `rst` that holds the controller in reset.
+    // The level of the reset input that holds the controller in reset.
     let on = !low;
     for i in 0..n {
         write!(
             binders,
-            "\n    (l{i} : s_t a{i} a{j}) (r{i} : s_t b{i} b{j}) (on{i} : n_rst a{i} = {on})",
+            "\n    (l{i} : s_t a{i} a{j}) (r{i} : s_t b{i} b{j}) (on{i} : n_{rst} a{i} = {on})",
             j = i + 1
         )
         .unwrap();
@@ -356,15 +395,20 @@ pub(super) fn verify(
         stem: stem.clone(),
         name: name.clone(),
         inputs: inputs.iter().map(|(p, w)| ((*p).to_owned(), *w)).collect(),
-        observed: vec![
-            always("in_ready"),
-            always("out_valid"),
-            always(&format!("{}.{kill}", inst.name.name)),
-            Observable {
-                pin: "data_out".to_owned(),
-                valid: Some("out_valid".to_owned()),
-            },
-        ],
+        observed: outputs
+            .iter()
+            .filter(|(o, _)| !pairs.iter().any(|(p, _)| p == o))
+            .map(|(o, _)| always(o))
+            .chain([always(&format!("{}.{kill}", inst.name.name))])
+            .chain(outputs.iter().filter_map(|(o, _)| {
+                let (_, valid) = pairs.iter().find(|(p, _)| p == o)?;
+                Some(Observable {
+                    pin: (*o).to_owned(),
+                    valid: Some((*valid).to_owned()),
+                })
+            }))
+            .collect(),
+        rst: rst.to_owned(),
         low,
     };
     let mut observed = Vec::new();
@@ -413,6 +457,7 @@ pub(super) fn verify(
             .replace("@OBSERVED@", &conj(observed.clone()))
             .replace("@SETTLE@", settle.trim_end())
             .replace("@ON@", &on.to_string())
+            .replace("@RST@", rst)
             .replace("@N@", &n.to_string())
             .replace("@NS@", ns)
             .replace("@STEM@", &stem)
@@ -434,6 +479,7 @@ fn impact(dir: &Path, pair: &Pair, cycles: u32, plan: &Plan) -> Option<String> {
         name,
         inputs,
         observed,
+        rst,
         low,
     } = pair;
     let label = format!("IMPACT {ns}");
@@ -480,9 +526,9 @@ write_smt2 -wires {stem}_pair.smt2
     // Reset holds on the first edges and stays released afterwards. Each
     // compared output is one assertion, so the failed line names it.
     let (held, released) = if *low {
-        ("(not [rst])", "[rst]")
+        (format!("(not [{rst}])"), format!("[{rst}]"))
     } else {
-        ("[rst]", "(not [rst])")
+        (format!("[{rst}]"), format!("(not [{rst}])"))
     };
     let head = format!(
         "state 0:{}\nassume {held}\nalways {cycles}\nassume {released}\n",
@@ -581,16 +627,16 @@ pub(super) fn run(
     dir: &Path,
     project: &Path,
     tops: [(&Path, &Path, &str); 2],
-    width: u32,
     cycles: u32,
     plan: &Plan,
+    when: &[(String, String)],
 ) -> Result<()> {
     let mut lean = "import YosysLean\n".to_owned();
     let mut lemmas = Vec::new();
     let mut pairs = Vec::new();
     for (file, parent, ns) in tops {
         let (text, found, pair) =
-            verify(dir, file, parent, ns, width, cycles, lean.lines().count())?;
+            verify(dir, file, parent, ns, cycles, lean.lines().count(), when)?;
         lean.push_str(&text);
         lemmas.extend(found);
         pairs.push(pair);
@@ -643,6 +689,28 @@ pub(super) fn run(
     println!(
         "PROVED power-up independence of both controllers via Lean after {cycles} reset {edges}"
     );
-    println!("  From any two power-up states with equal inputs, in_ready, out_valid and the ingress kill agree on every later cycle, and data_out agrees whenever out_valid is high.");
+    // Both tops passed the same port checks, so report what each one compares.
+    for pair in &pairs {
+        let (mut always, mut gated) = (Vec::new(), Vec::new());
+        for o in &pair.observed {
+            match &o.valid {
+                None if o.pin.contains('.') => always.push("the ingress kill".to_owned()),
+                None => always.push(o.pin.clone()),
+                Some(v) => gated.push(format!("{} agrees whenever {v} is high", o.pin)),
+            }
+        }
+        let mut line = format!(
+            "  {}: from any two power-up states with equal inputs, {} agree on every later cycle",
+            pair.name,
+            match always.split_last() {
+                Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+                _ => always.join(""),
+            }
+        );
+        for g in gated {
+            write!(line, ", and {g}").unwrap();
+        }
+        println!("{line}.");
+    }
     Ok(())
 }
