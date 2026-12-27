@@ -1281,6 +1281,123 @@ fn altered_ram_top_prints_the_failing_run() {
     assert!(!rows.iter().any(|r| r[0].starts_with("ram.mem<")), "{log}");
 }
 
+// The printed run of a failed proof, as rows of whitespace-separated cells.
+fn printed_runs(log: &str) -> Vec<Vec<Vec<&str>>> {
+    let header = "The run up to that cycle, one column per cycle, inputs first:";
+    let lines: Vec<&str> = log.lines().collect();
+    (0..lines.len())
+        .filter(|&i| lines[i].contains(header))
+        .map(|i| {
+            lines[i + 1..]
+                .iter()
+                .take_while(|l| l.starts_with("    "))
+                .map(|l| l.split_whitespace().collect())
+                .collect()
+        })
+        .collect()
+}
+
+#[test]
+fn reuse_sv_needs_an_output_directory() {
+    let out = arch()
+        .args(["tests/pipeline_multi_wait.arch", "--reuse-sv"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success() && report(out).contains("--out-dir"));
+}
+
+// No ARCH source makes these proofs fail, so alter the SystemVerilog the
+// compiler wrote and check it again with the hidden --reuse-sv option.
+#[test]
+#[ignore = "requires Yosys, yosys-smtbmc, z3 and the Lean toolchain pinned in proofs/lean_yosys"]
+fn altered_generated_sv_reports_power_up_replay_and_shared_run() {
+    let tmp = tempfile::tempdir().unwrap();
+    let good = tmp.path().join("good");
+    let prove = |dir: &std::path::Path, reuse: bool| {
+        let mut cmd = arch();
+        cmd.args(BUFFERED).args(["--ram", "DataMemSm"]);
+        if reuse {
+            cmd.arg("--reuse-sv");
+        }
+        let out = cmd.arg("--out-dir").arg(dir).output().unwrap();
+        (out.status.success(), report(out))
+    };
+    let (ok, log) = prove(&good, false);
+    assert!(ok && log.contains("PROVED MultiWait"), "{log}");
+    // Unaltered files pass, but the result is not reported as a proof.
+    let (ok, log) = prove(&good, true);
+    assert!(ok && log.contains("CHECKED MultiWait"), "{log}");
+    assert!(!log.contains("PROVED"), "{log}");
+    let altered = |name: &str, file: &str, from: &str, to: &str| {
+        let dir = tmp.path().join(name);
+        std::fs::create_dir(&dir).unwrap();
+        for entry in std::fs::read_dir(&good).unwrap() {
+            let entry = entry.unwrap();
+            if entry.path().extension().is_some_and(|e| e == "sv") {
+                std::fs::copy(entry.path(), dir.join(entry.file_name())).unwrap();
+            }
+        }
+        let path = dir.join(file);
+        let sv = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(sv.matches(from).count(), 1, "{from} in {file}");
+        std::fs::write(&path, sv.replace(from, to)).unwrap();
+        let (ok, log) = prove(&dir, true);
+        assert!(!ok, "{log}");
+        assert!(log.contains("NOTE: checking the SystemVerilog found in"));
+        assert!(!log.contains("PROVED") && !log.contains("CHECKED"), "{log}");
+        log
+    };
+    let verdict = |log: &str, theorem: &str| {
+        let start = format!("TRACE {theorem}:");
+        log.lines()
+            .find(|l| l.starts_with(&start))
+            .unwrap_or_else(|| panic!("no verdict for {theorem}:\n{log}"))
+            .to_owned()
+    };
+
+    // The RAM alone has no reset: the reported states are replayed from power-up.
+    let log = altered(
+        "ram",
+        "ram.sv",
+        "rd_port_data_r <= mem[rd_port_addr];",
+        "rd_port_data_r <= mem[~rd_port_addr];",
+    );
+    assert!(
+        verdict(&log, "Memory.ram_step").contains("fails one step after a power-up state"),
+        "{log}"
+    );
+    let runs = printed_runs(&log);
+    assert_eq!(runs.len(), 1, "{log}");
+    let row = |name: &str| runs[0].iter().find(|r| r[0] == name);
+    assert_eq!(row("cycle").unwrap()[1..], ["0", "1"], "{log}");
+    assert!(row("rst").is_none(), "{log}");
+    assert_eq!(row("rd_port_data_r").map(|r| r.len()), Some(3), "{log}");
+    assert!(runs[0].iter().any(|r| r[0].starts_with("mem[")), "{log}");
+    assert!(!runs[0].iter().any(|r| r[0].starts_with("mem<")), "{log}");
+    assert!(log.contains("\n  Other variables: a = "), "{log}");
+
+    // Two theorems fail on one run: it is printed under the first only.
+    let log = altered(
+        "pipeline",
+        "pipeline.sv",
+        "dataaccess_data <= mem_data;",
+        "dataaccess_data <= fetch_addr;",
+    );
+    for theorem in ["Pipe.phase_step", "Pipe.transition"] {
+        assert!(
+            verdict(&log, theorem).contains("the obligation fails 5 cycles after reset"),
+            "{log}"
+        );
+    }
+    let runs = printed_runs(&log);
+    assert_eq!(runs.len(), 1, "{log}");
+    assert_eq!(runs[0][0][1..], ["0", "1", "2", "3", "4", "5"], "{log}");
+    assert!(
+        log.contains("The run up to that cycle is the one printed above for Pipe.phase_step."),
+        "{log}"
+    );
+}
+
 const BUFFERED: [&str; 2] = [
     "tests/pipeline_multi_wait.arch",
     "tests/buf_mgr_sm/data_mem_sm.arch",
