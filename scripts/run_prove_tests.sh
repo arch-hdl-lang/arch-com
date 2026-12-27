@@ -112,10 +112,11 @@ phase "lake build" prebuild
 out="$(mktemp -d)"
 trap 'rm -rf "$out"' EXIT
 
-# Build both test binaries once and run them directly afterwards. Going
-# through `cargo test` per test recompiled `arch` every time in CI (about a
-# minute each), most likely because build.rs watches git's HEAD and index
-# files to stamp the version.
+# Build both test binaries once and run them directly afterwards: one
+# process per test is what makes the timeout and the memory figure per test
+# possible. (Going through `cargo test` per test also used to recompile
+# `arch` every time in CI, because the build script watched a git file that
+# a fresh checkout lacks; that is fixed in build_version.rs.)
 build_tests() {
   cargo test --color never --release --test prove_cli --test prove_equiv_cli \
     --no-run 2>&1 | tee "$out/build.log"
