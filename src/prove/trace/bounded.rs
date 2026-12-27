@@ -160,7 +160,7 @@ fn lean(project: &Path, dir: &Path, file: &Path) -> Result<String, String> {
     let errors = sink.try_clone().map_err(|e| e.to_string())?;
     let mut command = Command::new("lake");
     command
-        .args(["env", "lean", "-s131072"])
+        .args(["env", "lean", super::super::LEAN_STACK])
         .arg(file)
         .current_dir(project)
         .stdin(Stdio::null())

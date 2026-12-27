@@ -3076,8 +3076,8 @@ fn queue_stream_fifo_matches_linklist_and_mutations() {
     // Read the linklist response inverted, or count a requested insert.
     reject_queue_statement(
         dir,
-        "(n_delete_head_resp_data (atCycle x (k+1)))",
-        "(~~~ n_delete_head_resp_data (atCycle x (k+1)))",
+        "(respData (atCycle x (k+1)))",
+        "(~~~ respData (atCycle x (k+1)))",
     );
     reject_queue_statement(
         dir,

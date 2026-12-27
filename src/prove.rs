@@ -181,6 +181,9 @@ impl FifoShape {
     }
 }
 
+/// Lean's stack in KiB, 512 MB: a deep linklist queue overflows 128 MB.
+pub(crate) const LEAN_STACK: &str = "-s524288";
+
 // Lowering for one clock. Keeps registers without reset as free state.
 const SINGLE_CLOCK: &str = "async2sync\nopt -keepdc\ndffunmap";
 
@@ -564,7 +567,7 @@ fn lean_output(project: &Path, proof: &Path) -> Result<(std::process::ExitStatus
         .to_str()
         .ok_or_else(|| miette::miette!("expected UTF-8 proof path"))?;
     let out = Command::new("lake")
-        .args(["env", "lean", "-s131072", file])
+        .args(["env", "lean", LEAN_STACK, file])
         .current_dir(project)
         .output()
         .into_diagnostic()
