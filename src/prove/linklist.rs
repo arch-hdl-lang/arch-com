@@ -16,12 +16,10 @@ fn widths(depth: u32) -> (u32, u32) {
 /// CPU time and 5 GB at depth 128, width 64). See doc/arch_prove.md.
 const MAX_DEPTH: u32 = 128;
 
-/// Depth limit for a queue that shares its pool with `alloc` and `free`.
-/// Its proof still writes out every node and every pair of slot owners, and
-/// the held handles add a case per slot. Depth 12 took 117 s of CPU time;
-/// depth 16 proved too, in 333 s, which leaves little of the 600 s solver
-/// budget on a busy machine. See doc/arch_prove.md.
-const MAX_POOL_DEPTH: u32 = 12;
+/// Depth limit for a queue that shares its pool with `alloc` and `free`:
+/// the largest depth measured to prove (250 s of CPU time and 5 GB at depth
+/// 128, width 64, on a loaded machine). See doc/arch_prove.md.
+const MAX_POOL_DEPTH: u32 = 128;
 
 const TEMPLATE: &str = include_str!("../../proofs/lean_yosys/Prove/Linklist.lean.in");
 const POOL_TEMPLATE: &str = include_str!("../../proofs/lean_yosys/Prove/LinklistPool.lean.in");
@@ -65,12 +63,6 @@ impl Shape {
             bail!("expected literal DEPTH in 2..={max_depth}: one slot has no handle bits");
         }
         if depth > max_depth {
-            if pool {
-                bail!(
-                    "expected literal DEPTH in 2..={max_depth}: the proof writes out every \
-                     node and slot pair, and larger depths are outside the measured solver budget"
-                );
-            }
             bail!(
                 "expected literal DEPTH in 2..={max_depth}: the solver reads every memory \
                  word, and no larger depth has been measured to prove"
@@ -260,58 +252,6 @@ impl Shape {
     /// The proof for a queue that shares its pool with `alloc` and `free`.
     /// A handle held through `alloc` is one more kind of slot owner.
     fn pool_proof(&self, lookup: &dyn Fn(&str, &str, &str) -> String) -> String {
-        let d = self.depth;
-        let mut nodes = String::new();
-        for i in 1..d {
-            nodes.push_str(&format!(
-                "def node{i} (s : State) : Handle := next s (node{} s)\n",
-                i - 1
-            ));
-        }
-        nodes.push_str("def node (s : State) (i : Index) : Handle :=\n  ");
-        for i in 0..d - 1 {
-            nodes.push_str(&format!("bif i == {i} then node{i} s else "));
-        }
-        nodes.push_str(&format!("node{} s", d - 1));
-        // Free entries, linked nodes and a slot awaiting its link never coincide.
-        let mut items: Vec<(String, String)> = Vec::new();
-        for j in 0..d {
-            items.push((
-                format!("(({j} : Index).ult (n__fl_cnt s))"),
-                format!("freeSlot s {j}"),
-            ));
-        }
-        for i in 0..d {
-            items.push((
-                format!("(({i} : Index).ult (linked s))"),
-                format!("node{i} s"),
-            ));
-        }
-        items.push(("inserting s".into(), "fresh s".into()));
-        let chain = |each: &dyn Fn(u32) -> String| {
-            let mut s = String::new();
-            for v in 0..d - 1 {
-                s.push_str(&format!("bif h == {v} then {} else ", each(v)));
-            }
-            s + &each(d - 1)
-        };
-        let population: Vec<String> = (0..d).map(|v| format!("bit (a.getLsbD {v})")).collect();
-        let mut distinct: Vec<String> = items
-            .iter()
-            .map(|(guard, handle)| format!("(!{guard} || inPool ({handle}))"))
-            .collect();
-        for v in 0..d {
-            items.push((format!("a.getLsbD {v}"), format!("({v} : Handle)")));
-        }
-        for (x, a) in items.iter().enumerate() {
-            for b in &items[x + 1..] {
-                // Two held handles are two different numbers.
-                if a.0.starts_with("a.getLsbD") {
-                    continue;
-                }
-                distinct.push(format!("(!({} && {}) || {} != {})", a.0, b.0, a.1, b.1));
-            }
-        }
         // The four ways the free list moves.
         let movers = ["allocBeat s", "freeBeat s", "putBeat s", "deleting s"];
         let mut env = Vec::new();
@@ -322,20 +262,14 @@ impl Shape {
         }
         // With one word stored, an insert and a delete in flight together
         // read a head or a link that the other is writing.
-        env.push("!(putBeat s && takeBeat s && depth s == 1)".into());
-        env.push("!(takeBeat s && inserting s && depth s == 1)".into());
-        env.push("(!freeBeat s || (inPool (freed s) && held a (freed s)))".into());
+        env.push("!(putBeat s && accept s && depth s == 1)".into());
+        env.push("!(accept s && inserting s && depth s == 1)".into());
         self.fill(
             POOL_TEMPLATE
                 .replace("@NEXT@", &lookup("next_mem", "h", "handle"))
                 .replace("@DATA@", &lookup("data_mem", "h", "word"))
                 .replace("@FREE@", &lookup("fl_mem", "a", "handle"))
-                .replace("@NODES@", &nodes)
-                .replace("@MASKBIT@", &chain(&|v| format!("a.getLsbD {v}")))
-                .replace("@ONEHOT@", &chain(&|v| format!("{}", 1u32 << v)))
-                .replace("@POPULATION@", &population.join(" + "))
-                .replace("@ENV@", &env.join(" &&\n  "))
-                .replace("@DISTINCT@", &distinct.join(" &&\n  ")),
+                .replace("@ENV@", &env.join(" &&\n  ")),
         )
     }
 

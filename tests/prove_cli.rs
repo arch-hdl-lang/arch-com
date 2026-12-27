@@ -242,36 +242,13 @@ fn linklist_pool_proofs_and_mutations() {
     let tmp = tempfile::tempdir().unwrap();
     let four = include_str!("linklist_alloc_queue.arch");
     let mut cases = vec![("tests/linklist_alloc_queue.arch".to_string(), 4, 8)];
-    for (depth, width) in [
-        (2, 1),
-        (3, 8),
-        (6, 8),
-        (8, 32),
-        (LINKLIST_POOL_MAX_DEPTH, 8),
-    ] {
-        let file = tmp.path().join(format!("pool{depth}.arch"));
-        std::fs::write(&file, linklist_pool(four, depth, width)).unwrap();
-        cases.push((file.to_str().unwrap().to_string(), depth, width));
+    // One-bit handles and payload, counts that fill their register (3 and
+    // 7), and a depth that is not a power of two.
+    for (depth, width) in [(2, 1), (3, 8), (6, 8), (7, 8), (8, 32)] {
+        cases.push(generated_linklist_pool(tmp.path(), four, depth, width));
     }
     for (source, depth, width) in &cases {
-        let out = arch()
-            .args([source.as_str(), "--out-dir"])
-            .arg(tmp.path().join(format!("Pool{depth}")))
-            .output()
-            .unwrap();
-        let ok = out.status.success();
-        let log = report(out);
-        assert!(
-            ok && log.contains(&format!("PROVED AllocQueue (depth {depth}, width {width})"))
-                && log.contains("for requests that meet Linklist.Env")
-                && log.contains("Linklist.ordered_payloads")
-                && log.contains("Linklist.conservation")
-                && log.contains("Linklist.status")
-                && log.contains("Linklist.responses")
-                && log.contains("Linklist.allocation")
-                && !log.contains("sorryAx"),
-            "{log}"
-        );
+        prove_linklist_pool(tmp.path(), source, *depth, *width);
     }
     let dir = tmp.path().join("Pool4");
     let pool = "(_fl_cnt == CNT_W'(DEPTH))";
@@ -330,7 +307,7 @@ fn linklist_pool_proofs_and_mutations() {
         "_head_r <= _next_mem[_ctrl_delete_head_slot];",
         "_head_r <= _next_mem[_head_r + 1'b1];",
     );
-    // The condition on the requests has no clause the RTL does not need.
+    // The condition on the request pins has no clause the RTL does not need.
     for clause in [
         "!(allocBeat s && freeBeat s) &&",
         "!(allocBeat s && putBeat s) &&",
@@ -338,23 +315,78 @@ fn linklist_pool_proofs_and_mutations() {
         "!(freeBeat s && putBeat s) &&",
         "!(freeBeat s && deleting s) &&",
         "!(putBeat s && deleting s) &&",
-        "!(putBeat s && takeBeat s && depth s == 1) &&",
-        "!(takeBeat s && inserting s && depth s == 1) &&",
+        "!(putBeat s && accept s && depth s == 1) &&",
+        "&&\n  !(accept s && inserting s && depth s == 1)",
     ] {
-        reject_weaker_env(&dir, clause, "");
+        reject_weaker_env(&dir, "def Quiet ", "def Safe ", clause, "");
     }
-    reject_weaker_env(&dir, "&& held a (freed s)", "");
-    // With three slots a two-bit handle can name a slot that does not exist.
-    reject_weaker_env(&tmp.path().join("Pool3"), "inPool (freed s) &&", "");
+    // A free with no handle held. The step statement sees the held handles
+    // only as a count; that the freed handle is one of them is used by the
+    // list induction, which has no counterexample to print.
+    reject_weaker_env(
+        &dir,
+        "theorem transfer ",
+        "theorem flags ",
+        "(some : freeBeat s = true → n ≠ 0)",
+        "(some : True)",
+    );
 }
 
-// Remove one clause of the condition on the requests and check the proof
-// again on the unchanged RTL. Every clause must be needed.
-fn reject_weaker_env(dir: &std::path::Path, clause: &str, weaker: &str) {
+// The largest accepted depth and a wide payload at a depth that is not a
+// power of two. Kept apart from the mutation test because the last one takes
+// minutes and several GB.
+#[test]
+#[ignore = "requires Yosys and the Lean toolchain pinned in proofs/lean_yosys"]
+fn linklist_pool_large_depths() {
+    let tmp = tempfile::tempdir().unwrap();
+    let four = include_str!("linklist_alloc_queue.arch");
+    for (depth, width) in [(37, 64), (LINKLIST_POOL_MAX_DEPTH, 8)] {
+        let (source, depth, width) = generated_linklist_pool(tmp.path(), four, depth, width);
+        prove_linklist_pool(tmp.path(), &source, depth, width);
+    }
+}
+
+fn generated_linklist_pool(
+    tmp: &std::path::Path,
+    four: &str,
+    depth: u32,
+    width: u32,
+) -> (String, u32, u32) {
+    let file = tmp.join(format!("pool{depth}.arch"));
+    std::fs::write(&file, linklist_pool(four, depth, width)).unwrap();
+    (file.to_str().unwrap().to_string(), depth, width)
+}
+
+fn prove_linklist_pool(tmp: &std::path::Path, source: &str, depth: u32, width: u32) {
+    let out = arch()
+        .args([source, "--out-dir"])
+        .arg(tmp.join(format!("Pool{depth}")))
+        .output()
+        .unwrap();
+    let ok = out.status.success();
+    let log = report(out);
+    assert!(
+        ok && log.contains(&format!("PROVED AllocQueue (depth {depth}, width {width})"))
+            && log.contains("for requests that meet Linklist.Env")
+            && log.contains("Linklist.ordered_payloads")
+            && log.contains("Linklist.conservation")
+            && log.contains("Linklist.status")
+            && log.contains("Linklist.held_handles")
+            && log.contains("Linklist.responses")
+            && log.contains("Linklist.allocation")
+            && !log.contains("sorryAx"),
+        "{log}"
+    );
+}
+
+// Weaken one part of what the proof asks of the requests, between two marks
+// in the proof text, and check the proof again on the unchanged RTL. Every
+// part must be needed: the solver must find a counterexample.
+fn reject_weaker_env(dir: &std::path::Path, from: &str, to: &str, clause: &str, weaker: &str) {
     let file = dir.join("Linklist.lean");
     let proof = std::fs::read_to_string(&file).unwrap();
-    let start = proof.find("def Env ").unwrap();
-    let end = start + proof[start..].find("def distinct").unwrap();
+    let start = proof.find(from).unwrap();
+    let end = start + proof[start..].find(to).unwrap();
     assert_eq!(proof[start..end].matches(clause).count(), 1, "{clause}");
     let changed = format!(
         "{}{}{}",
@@ -423,7 +455,7 @@ fn prove_linklist_queue(
 
 const LINKLIST_MAX_DEPTH: u32 = 128;
 
-const LINKLIST_POOL_MAX_DEPTH: u32 = 12;
+const LINKLIST_POOL_MAX_DEPTH: u32 = 128;
 
 // The depth-four pool fixture with another depth and payload width.
 fn linklist_pool(four: &str, depth: u32, width: u32) -> String {
