@@ -136,7 +136,9 @@ fn transport(p: &PipelineDecl, waiting: &[bool]) -> Result<String> {
             }
         }
         let [Stmt::Assign(a)] = stmts.as_slice() else {
-            bail!("expected one registered pipeline copy per stage")
+            bail!(
+                "expected one registered pipeline copy per stage, or --defs describing the payload"
+            )
         };
         let reg = ident(&a.target)?;
         if reg == "valid_r" {
@@ -174,8 +176,9 @@ fn transport(p: &PipelineDecl, waiting: &[bool]) -> Result<String> {
 pub(super) fn prepare(
     p: &PipelineDecl,
     memory: Option<&super::ram::Memory>,
+    defs: Option<&std::path::Path>,
 ) -> Result<(String, String)> {
-    prepare_inner(p, memory, false)
+    prepare_inner(p, memory, false, defs)
 }
 
 // A single wait can also implement a transport, rather than the
@@ -238,7 +241,7 @@ pub(super) fn prepare_transport(
     if !drives_valid {
         bail!("last stage must drive {valid_out} directly from valid_r")
     }
-    let (proof, _) = prepare_inner(p, None, true)?;
+    let (proof, _) = prepare_inner(p, None, true, None)?;
     Ok((proof, p.stages.iter().any(has_wait)))
 }
 
@@ -252,6 +255,7 @@ fn prepare_inner(
     p: &PipelineDecl,
     memory: Option<&super::ram::Memory>,
     transport_only: bool,
+    defs: Option<&std::path::Path>,
 ) -> Result<(String, String)> {
     let n = p.stages.len();
     let clocks: Vec<_> = p
@@ -292,33 +296,27 @@ fn prepare_inner(
     let waiting: Vec<_> = p.stages.iter().map(has_wait).collect();
     let count = waiting.iter().filter(|w| **w).count();
     if count == 1 && !transport_only {
+        if defs.is_some() {
+            bail!("--defs applies to a pipeline without wait stages")
+        }
         return wait::prepare(p, &reset, memory);
     }
     if memory.is_some() {
         bail!("--ram requires a request/wait/writeback pipeline")
     }
     let multi = count > 0;
-    let names: Vec<_> = p.stages.iter().map(|a| a.name.name.as_str()).collect();
-    let cpu = !transport_only
-        && !multi
-        && p.name.name == "CpuPipe"
-        && names == ["Fetch", "Decode", "Execute", "Writeback"];
-    let (payload, desc) = if cpu {
-        (
-            include_str!("../../proofs/lean_yosys/Prove/CpuPayload.lean.in").to_owned(),
-            "PC, rd, write enable and local ALU equations",
-        )
-    } else if !transport_only
-        && !multi
-        && p.name.name == "pipelined_adder_32bit"
-        && names == ["Add0", "Add1", "Add2", "Add3"]
-    {
-        (
-            include_str!("../../proofs/lean_yosys/Prove/AdderPayload.lean.in").to_owned(),
-            "33-bit sum",
-        )
+    let (payload, stalls, desc) = if let Some(path) = defs {
+        if multi {
+            bail!("--defs applies to a pipeline without wait stages")
+        }
+        let (payload, stalls) = super::defs::pipeline(path, n)?;
+        (payload, stalls, format!("as defined by {}", path.display()))
     } else {
-        (transport(p, &waiting)?, "registered UInt copies")
+        (
+            transport(p, &waiting)?,
+            vec![],
+            "registered UInt copies".to_owned(),
+        )
     };
     let mut proof = if multi {
         chain::Chain::build(p, &waiting)?
@@ -352,8 +350,8 @@ fn prepare_inner(
         for c in &p.stall_conds {
             stop.push(control(p, &c.condition)?)
         }
-        if cpu && i == 1 {
-            stop.push("hazard s".into())
+        if stalls.contains(&i) {
+            stop.push(format!("stall{i} s"))
         } else if let Some(c) = &stage.stall_cond {
             stop.push(control(p, c)?)
         }
