@@ -1,0 +1,47 @@
+//! Fixture for `arch prove`: a queue whose pool is shared with `alloc`/`free`.
+/// Four-slot singly linked queue; slots can also be taken and returned by handle.
+linklist AllocQueue
+  param DEPTH: const = 4;
+  param DATA: type = UInt<8>;
+  port clk: in Clock<SysDomain>;
+  port rst: in Reset<Sync>;
+  kind singly;
+  track tail: true;
+  track length: true;
+
+  op alloc
+    latency: 1;
+    port req_valid:   in Bool;
+    port req_ready:   out Bool;
+    port resp_valid:  out Bool;
+    port resp_handle: out UInt<2>;
+  end op alloc
+
+  op free
+    latency: 1;
+    port req_valid:   in Bool;
+    port req_ready:   out Bool;
+    port req_handle:  in UInt<2>;
+  end op free
+
+  op insert_tail
+    latency: 2;
+    port req_valid:   in Bool;
+    port req_ready:   out Bool;
+    port req_data:    in DATA;
+    port resp_valid:  out Bool;
+    port resp_handle: out UInt<2>;
+  end op insert_tail
+
+  op delete_head
+    latency: 2;
+    port req_valid:  in Bool;
+    port req_ready:  out Bool;
+    port resp_valid: out Bool;
+    port resp_data:  out DATA;
+  end op delete_head
+
+  port empty:  out Bool;
+  port full:   out Bool;
+  port length: out UInt<3>;
+end linklist AllocQueue

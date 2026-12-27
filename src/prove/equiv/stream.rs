@@ -49,6 +49,11 @@ fn prepare(file: &Path) -> Result<Side> {
         }
         Item::Linklist(l) => {
             let shape = linklist::Shape::check(l)?;
+            if shape.pool {
+                // That proof holds under assumptions about the requests,
+                // which a FIFO has no counterpart for.
+                bail!("arch prove-equiv compares a linklist queue without `op alloc` and `op free`")
+            }
             Side {
                 stem: "linklist",
                 namespace: "Linklist",

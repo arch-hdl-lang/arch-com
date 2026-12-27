@@ -2883,6 +2883,13 @@ fn queue_stream_checks_the_pair_before_proving() {
     let out = queues(&wide, list).output().unwrap();
     assert!(!out.status.success());
     assert!(log(&out).contains("word widths differ"), "{}", log(&out));
+    // A queue that shares its pool with alloc and free is proved under a
+    // condition on its requests, so it is not compared with a FIFO.
+    let out = queues(fifo, Path::new("tests/linklist_alloc_queue.arch"))
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(log(&out).contains("without `op alloc`"), "{}", log(&out));
     let out = queues(fifo, list)
         .args(["--top", "FifoQueue"])
         .output()
