@@ -4,7 +4,7 @@ import YosysLean.Fifo
 namespace Linklist
 open YosysLean.Fifo
 set_option maxHeartbeats 30000000
-set_option maxRecDepth 65536
+set_option maxRecDepth 1000000
 #yosys_import "linklist.smt2"
 open Lean Elab Tactic in
 elab "unfold_rtl" : tactic => do
@@ -17,110 +17,412 @@ elab "unfold_rtl" : tactic => do
 abbrev Handle := BitVec @HANDLE@
 abbrev Index := BitVec @COUNT@
 abbrev Word := BitVec @WIDTH@
+-- One bit wider than a pointer or count, so that their sum does not overflow.
+abbrev Wide := BitVec @WIDE@
+-- Yosys exports a one-bit signal as a Bool.
+def handle (x : @HRAW@) : Handle := @HCAST@
+def word (x : @WRAW@) : Word := @WCAST@
 def reset (s : State) := @RESET@
 def next (s : State) (h : Handle) : Handle := @NEXT@
 def data (s : State) (h : Handle) : Word := @DATA@
+-- The free-list pointers wrap at the depth, which need not be a power of two.
+def wrap (x : Wide) : Wide := bif x.ult @DEPTH@ then x else x - @DEPTH@
 def freeSlot (s : State) (j : Index) : Handle :=
-  let a := (n__fl_rdp s + j).setWidth @HANDLE@
+  let a := wrap ((n__fl_rdp s).setWidth @WIDE@ + j.setWidth @WIDE@)
   @FREE@
+def inPool (h : Handle) : Bool := (h.setWidth @COUNT@).ult @DEPTH@
 def bit (b : Bool) : Index := if b then 1 else 0
-def num (b : Bool) : Nat := if b then 1 else 0
 def inserting (s : State) := n__ctrl_insert_tail_busy s
 def deleting (s : State) := n__ctrl_delete_head_busy s
-def fresh (s : State) : Handle := n__ctrl_insert_tail_resp_handle s
+def fresh (s : State) : Handle := handle (n__ctrl_insert_tail_resp_handle s)
+def cnt (s : State) : Index := n__fl_cnt s
 -- Stored items: linked nodes, then an insert that has a slot but no link yet.
-def depth (s : State) : Index := @DEPTH@ - n__fl_cnt s
+def depth (s : State) : Index := @DEPTH@ - cnt s
 def linked (s : State) : Index := depth s - bit (inserting s)
-def node0 (s : State) : Handle := n__head_r s
-@NODES@
-def slot (s : State) (i : Index) : Word :=
-  bif i.ult (linked s) then data s (node s i) else data s (fresh s)
-def distinct (s : State) : Bool :=
-  @DISTINCT@
-def Safe (s : State) : Prop :=
-  ((n__fl_cnt s).ule @DEPTH@ &&
-   (!inserting s || n__fl_cnt s != @DEPTH@) &&
-   (!deleting s || linked s != 0) &&
-   ((n__fl_wrp s - n__fl_rdp s).setWidth @HANDLE@ == (n__fl_cnt s).setWidth @HANDLE@) &&
-   (linked s == 0 || n__tail_r s == node s (linked s - 1)) &&
-   (!deleting s || (n__ctrl_delete_head_slot s == node0 s &&
-     n__ctrl_delete_head_resp_data s == data s (node0 s))) &&
-   distinct s) = true
+def hd (s : State) : Handle := handle (n__head_r s)
+def tl (s : State) : Handle := handle (n__tail_r s)
+def held (s : State) : Handle := handle (n__ctrl_delete_head_slot s)
+def heldWord (s : State) : Word := word (n__ctrl_delete_head_resp_data s)
+def reqData (s : State) : Word := word (n_insert_tail_req_data s)
+def respData (s : State) : Word := word (n_delete_head_resp_data s)
 def putBeat (s : State) := n_insert_tail_req_valid s && n_insert_tail_req_ready s
-def getBeat (s : State) := deleting s
-def tailSize (s : State) := depth s - bit (getBeat s)
+def accept (s : State) : Bool := n_delete_head_req_valid s && n_delete_head_req_ready s
+-- A busy insert links in this step. It is first when no linked node remains.
+def first (s : State) : Bool := linked s - bit (deleting s) == 0
+
+-- Counters, pointers and controller flags only. Which slots are linked is
+-- stated over lists further down, so nothing here grows with the depth.
+def Safe (s : State) : Prop :=
+  ((cnt s).ule @DEPTH@ &&
+   (!inserting s || cnt s != @DEPTH@) &&
+   (!deleting s || linked s != 0) &&
+   (n__fl_rdp s).ult @DEPTH@ && (n__fl_wrp s).ult @DEPTH@ &&
+   (wrap ((n__fl_rdp s).setWidth @WIDE@ + (cnt s).setWidth @WIDE@) ==
+     (n__fl_wrp s).setWidth @WIDE@)) = true
+
+theorem level {s : State} (bound : Safe s) :
+    (depth s).ule @DEPTH@ = true ∧ (inserting s = true → depth s ≠ 0) := by
+  cases s
+  unfold_rtl
+  bv_decide
+
+theorem pool0 : inPool (0 : Handle) = true := by decide
 
 variable {s t : State}
-theorem clear (step : s_t s t) (on : reset s = true) : depth t = 0 ∧ Safe t := by
+theorem clear (step : s_t s t) (on : reset s = true) (j k : Index) :
+    Safe t ∧ cnt t = @DEPTH@ ∧ inserting t = false ∧ deleting t = false ∧
+    (j.ult @DEPTH@ = true → inPool (freeSlot t j) = true) ∧
+    (j.ult @DEPTH@ = true → k.ult @DEPTH@ = true → j ≠ k → freeSlot t j ≠ freeSlot t k) := by
   cases s
   cases t
   unfold_rtl
   bv_decide
 
-theorem transfer (step : s_t s t) (off : reset s = false) (active : reset t = false)
-    (bound : Safe s) (i : Index) :
+-- What one active step does to each register, and to the memory cells of one
+-- slot `h` and one free-list entry `j`.
+theorem transfer (step : s_t s t) (off : reset s = false) (bound : Safe s) (h : Handle) (j : Index)
+    (pool : inPool h = true) :
     Safe t ∧
+    putBeat s = (n_insert_tail_req_valid s && !inserting s && cnt s != 0) ∧
+    accept s = (n_delete_head_req_valid s && !deleting s && cnt s != @DEPTH@) ∧
+    cnt t = cnt s - bit (putBeat s) + bit (deleting s) ∧
+    inserting t = putBeat s ∧
+    deleting t = accept s ∧
+    next t h = (bif inserting s && !first s && h == tl s then fresh s else next s h) ∧
+    data t h = (bif putBeat s && h == freeSlot s 0 then reqData s else data s h) ∧
+    ((deleting s = true → inPool (held s) = true) →
+      hd t = (bif inserting s && first s then fresh s
+              else bif deleting s then next s (held s) else hd s)) ∧
+    tl t = (bif inserting s then fresh s else tl s) ∧
+    fresh t = (bif putBeat s then freeSlot s 0 else fresh s) ∧
+    (accept s = true → held t = (bif inserting s && linked s == 0 then fresh s else hd s)) ∧
+    (accept s = true → inPool (held t) = true → heldWord t = data s (held t)) ∧
+    (j.ult (cnt s - bit (putBeat s)) = true → freeSlot t j = freeSlot s (j + bit (putBeat s))) ∧
+    (deleting s = true → freeSlot t (cnt s - bit (putBeat s)) = held s) ∧
+    n_delete_head_resp_valid t = deleting s ∧
+    (deleting s = true → respData t = heldWord s) ∧
+    linked t = linked s - bit (deleting s) + bit (inserting s) ∧
+    (linked s).ule @DEPTH@ = true ∧
+    (accept s = true → held t = hd t) ∧
+    (deleting s = true → linked s ≠ 0) ∧
+    (putBeat s = true → cnt s ≠ 0) ∧
+    (cnt s).ule @DEPTH@ = true ∧
+    (accept s = true → linked t ≠ 0) ∧
     (depth s).ule @DEPTH@ = true ∧
     (n_insert_tail_req_ready s = true ↔ (inserting s = false ∧ depth s ≠ @DEPTH@)) ∧
     (n_delete_head_req_ready s = true ↔ (deleting s = false ∧ depth s ≠ 0)) ∧
-    (getBeat s = true → depth s ≠ 0) ∧
-    depth t = tailSize s + bit (putBeat s) ∧
-    (getBeat s = true → n_delete_head_resp_data t = slot s 0) ∧
-    n_delete_head_resp_valid t = getBeat s ∧
-    (i.ult (tailSize s) = true → slot t i = slot s (i + bit (getBeat s))) ∧
-    (putBeat s = true → slot t (tailSize s) = n_insert_tail_req_data s) ∧
     n_insert_tail_resp_valid t = inserting s ∧
     (n_full s = true ↔ depth s = @DEPTH@) ∧
     (n_empty s = true ↔ depth s = 0) ∧
     n_length s = depth s ∧
-    inserting t = putBeat s ∧
-    deleting t = (n_delete_head_req_valid s && n_delete_head_req_ready s) := by
+    (inserting s = true → linked s ≠ @DEPTH@) ∧
+    (deleting s = true → cnt s ≠ @DEPTH@) := by
   cases s
   cases t
   unfold_rtl
-  bv_decide (config := {timeout := 120})
+  bv_decide (config := {timeout := 600})
 
-def queue (s : State) : List Word :=
-  List.ofFn fun i : Fin (depth s).toNat => slot s (BitVec.ofNat @COUNT@ i.val)
+/-! Lists. Nothing below depends on the depth. -/
 
-def event (b : Bool) (word : Word) : List Word := if b then [word] else []
+/-- The first `n` nodes reached from `a` by following `f`. -/
+def walk (f : Handle → Handle) : Handle → Nat → List Handle
+  | _, 0 => []
+  | a, n+1 => a :: walk f (f a) n
 
-private theorem arithmetic (d : Index) (p g : Bool) (cap : d.ule @DEPTH@ = true)
-    (ne : g = true → d ≠ 0) :
-    (d - bit g).toNat = d.toNat - g.toNat ∧
-    (d - bit g + bit p).toNat = d.toNat - g.toNat + p.toNat := by
-  have pos : g = true → d.toNat ≠ 0 := fun hg hz => ne hg (BitVec.eq_of_toNat_eq hz)
+theorem walk_length (f : Handle → Handle) (a : Handle) (n : Nat) : (walk f a n).length = n := by
+  induction n generalizing a with
+  | zero => rfl
+  | succ n ih => simp [walk, ih]
+
+theorem walk_congr {f g : Handle → Handle} (n : Nat) (a : Handle)
+    (same : ∀ x, x ∈ walk f a n → g x = f x) : walk g a n = walk f a n := by
+  induction n generalizing a with
+  | zero => rfl
+  | succ n ih =>
+    show a :: walk g (g a) n = a :: walk f (f a) n
+    rw [same a (by simp [walk]), ih (f a) (fun x m => same x (List.mem_cons_of_mem a m))]
+
+/-- Writing the successor of the last node appends one node and keeps the rest. -/
+theorem walk_update {f g : Handle → Handle} {z y : Handle} (k : Nat) (a : Handle)
+    (same : ∀ x, x ∈ walk f a (k+1) → x ≠ z → g x = f x) (hit : g z = y)
+    (nd : (walk f a (k+1)).Nodup) (last : (walk f a (k+1)).getLast? = some z) :
+    walk g a (k+2) = walk f a (k+1) ++ [y] := by
+  induction k generalizing a with
+  | zero =>
+    have e : a = z := by simpa [walk] using last
+    subst e
+    simp [walk, hit]
+  | succ k ih =>
+    have nd' := List.nodup_cons.mp (show (a :: walk f (f a) (k+1)).Nodup from nd)
+    have last' : (walk f (f a) (k+1)).getLast? = some z := by
+      have h : (a :: walk f (f a) (k+1)).getLast? = some z := last
+      simpa [walk, List.getLast?_cons_cons] using h
+    have ne : a ≠ z := fun e => by
+      have m := List.mem_of_getLast? last'
+      rw [← e] at m
+      exact nd'.1 m
+    show a :: walk g (g a) (k+2) = a :: walk f (f a) (k+1) ++ [y]
+    rw [same a (by simp [walk]) ne, ih (f a) (fun x m => same x (List.mem_cons_of_mem a m)) nd'.2 last']
+    rfl
+
+def nodes (s : State) : List Handle := walk (next s) (hd s) (linked s).toNat
+def free (s : State) : List Handle :=
+  List.ofFn fun i : Fin (cnt s).toNat => freeSlot s (BitVec.ofNat @COUNT@ i.val)
+def pend (s : State) : List Handle := if inserting s then [fresh s] else []
+
+/-- Every slot is free, linked or awaiting its link, and in one place only. -/
+abbrev slots (s : State) : List Handle := free s ++ (nodes s ++ pend s)
+def Inv (s : State) : Prop :=
+  Safe s ∧ (slots s).Nodup ∧ (∀ h, h ∈ slots s → inPool h = true) ∧
+  (nodes s ≠ [] → (nodes s).getLast? = some (tl s)) ∧
+  (deleting s = true → held s = hd s ∧ heldWord s = data s (hd s))
+
+-- The count register may be exactly wide enough for the depth, so adding
+-- one needs room below the depth.
+private theorem arith (a b : Index) (g p : Bool) (cap : a.ule @DEPTH@ = true)
+    (ne : g = true → a ≠ 0) (room : p = true → a ≠ @DEPTH@) (e : b = a - bit g + bit p) :
+    b.toNat = a.toNat - g.toNat + p.toNat ∧ (a - bit g).toNat = a.toNat - g.toNat := by
+  subst e
+  have pos : g = true → a.toNat ≠ 0 := fun hg hz => ne hg (BitVec.eq_of_toNat_eq hz)
+  have lim : p = true → a.toNat ≠ @DEPTH@ := fun hp hz =>
+    room hp (BitVec.eq_of_toNat_eq (by simp [hz]))
   cases p <;> cases g <;> simp [bit,BitVec.ule,BitVec.toNat_sub,BitVec.toNat_add] at * <;> omega
 
-theorem move (step : s_t s t) (off : reset s = false) (active : reset t = false) (bound : Safe s) :
-    event (n_delete_head_resp_valid t) (n_delete_head_resp_data t) ++ queue t =
-    queue s ++ event (putBeat s) (n_insert_tail_req_data s) := by
-  have law := transfer step off active bound
-  obtain ⟨_,cap,_,_,ne,update,head,valid,_,add,_⟩ := law 0
-  have len := arithmetic (depth s) (putBeat s) (getBeat s) cap ne
-  rw [valid]
-  apply shift (old := fun i => slot s (BitVec.ofNat @COUNT@ i)) (new := fun i => slot t (BitVec.ofNat @COUNT@ i))
+theorem head_mem (ne : linked s ≠ 0) : hd s ∈ nodes s := by
+  have nz : (linked s).toNat ≠ 0 := fun h => ne (BitVec.eq_of_toNat_eq h)
+  obtain ⟨m, hm⟩ := Nat.exists_eq_succ_of_ne_zero nz
+  simp [nodes, hm, walk]
+
+theorem nodes_step (step : s_t s t) (off : reset s = false) (inv : Inv s) :
+    nodes t = (nodes s).drop (deleting s).toNat ++ pend s := by
+  obtain ⟨ctl, own, pool, last, hold⟩ := inv
+  have c := fun h p => transfer step off ctl h 0 p
+  obtain ⟨_,_,_,_,_,_,_,_,hdEq,_,_,_,_,_,_,_,_,lnk,cap,_,pos,_,_,_,_,_,_,_,_,_,_,room,_⟩ := c 0 pool0
+  have inN : ∀ h, h ∈ nodes s → inPool h = true := fun h m =>
+    pool h (List.mem_append_right _ (List.mem_append_left _ m))
+  have hdEq := hdEq (fun d => by rw [(hold d).1]; exact inN _ (head_mem (pos d)))
+  have nxt : ∀ h, h ∈ nodes s →
+      next t h = (bif inserting s && !first s && h == tl s then fresh s else next s h) :=
+    fun h m => (c h (inN h m)).2.2.2.2.2.2.1
+  have sz := arith (linked s) (linked t) (deleting s) (inserting s) cap pos room lnk
+  have len := walk_length (next s) (hd s) (linked s).toNat
+  have ndL : (nodes s).Nodup := (List.nodup_append.mp (List.nodup_append.mp own).2.1).1
+  unfold nodes at ndL last nxt ⊢
+  rw [sz.1]
+  cases ins : inserting s
+  · have pe : pend s = [] := by simp [pend, ins]
+    have same : ∀ x, x ∈ walk (next s) (hd s) (linked s).toNat → next t x = next s x :=
+      fun x m => by rw [nxt x m]; simp [ins]
+    rw [pe]
+    cases del : deleting s
+    · have ht : hd t = hd s := by rw [hdEq]; simp [ins, del]
+      simp only [Bool.toNat_false, Nat.sub_zero, Nat.add_zero, List.drop_zero, List.append_nil]
+      rw [ht]
+      exact walk_congr _ _ same
+    · have nz : (linked s).toNat ≠ 0 := fun h => pos del (BitVec.eq_of_toNat_eq h)
+      obtain ⟨m, hm⟩ := Nat.exists_eq_succ_of_ne_zero nz
+      have ht : hd t = next s (hd s) := by rw [hdEq]; simp [ins, del, (hold del).1]
+      rw [hm] at same ⊢
+      rw [ht]
+      simp only [Bool.toNat_false, Bool.toNat_true, Nat.add_zero, List.append_nil]
+      show walk (next t) (next s (hd s)) m = walk (next s) (next s (hd s)) m
+      exact walk_congr _ _ (fun x mm => same x (List.mem_cons_of_mem _ mm))
+  · cases fst : first s
+    · have same : ∀ x, x ∈ walk (next s) (hd s) (linked s).toNat → x ≠ tl s →
+          next t x = next s x := fun x m ne => by rw [nxt x m]; simp [ne]
+      have hit : tl s ∈ walk (next s) (hd s) (linked s).toNat → next t (tl s) = fresh s :=
+        fun m => by rw [nxt _ m]; simp [ins, fst]
+      have m0 : (linked s).toNat - (deleting s).toNat ≠ 0 := by
+        intro z
+        rw [← sz.2] at z
+        have e0 : linked s - bit (deleting s) = 0 := BitVec.eq_of_toNat_eq (by simp [z])
+        have : first s = true := by simp [first, e0]
+        simp [fst] at this
+      cases del : deleting s
+      · simp [del] at m0
+        obtain ⟨k, hk⟩ := Nat.exists_eq_succ_of_ne_zero m0
+        have ht : hd t = hd s := by rw [hdEq]; simp [ins, fst, del]
+        rw [hk] at ndL last same hit ⊢
+        have lst := last (by simp [walk])
+        simp only [Bool.toNat_false, Bool.toNat_true, Nat.sub_zero, List.drop_zero]
+        rw [ht, walk_update k (hd s) same (hit (List.mem_of_getLast? lst)) ndL lst]
+        simp [pend, ins]
+      · have nz : (linked s).toNat ≠ 0 := fun h => pos del (BitVec.eq_of_toNat_eq h)
+        obtain ⟨j, hj⟩ := Nat.exists_eq_succ_of_ne_zero nz
+        rw [hj, del] at m0
+        have j0 : j ≠ 0 := by simpa using m0
+        obtain ⟨k, hk⟩ := Nat.exists_eq_succ_of_ne_zero j0
+        subst hk
+        have ht : hd t = next s (hd s) := by rw [hdEq]; simp [ins, fst, del, (hold del).1]
+        rw [hj] at ndL last same hit ⊢
+        have nd' := (List.nodup_cons.mp (show (hd s :: walk (next s) (next s (hd s)) (k+1)).Nodup from ndL)).2
+        have last' : (walk (next s) (next s (hd s)) (k+1)).getLast? = some (tl s) := by
+          have h := last (by simp [walk])
+          simpa [walk, List.getLast?_cons_cons] using h
+        have e : k + 1 + 1 - true.toNat + true.toNat = k + 2 := by simp
+        rw [e, ht, walk_update k _ (fun x m => same x (List.mem_cons_of_mem _ m))
+          (hit (List.mem_cons_of_mem _ (List.mem_of_getLast? last'))) nd' last']
+        simp [pend, ins, walk]
+    · have z : (linked s).toNat - (deleting s).toNat = 0 := by
+        rw [← sz.2]
+        have : linked s - bit (deleting s) = 0 := by simpa [first] using fst
+        simp [this]
+      have short : List.drop (deleting s).toNat (walk (next s) (hd s) (linked s).toNat) = [] :=
+        List.drop_eq_nil_of_le (by rw [len]; omega)
+      rw [z, short]
+      simp [walk, pend, ins, hdEq, fst]
+
+theorem free_step (step : s_t s t) (off : reset s = false) (inv : Inv s) :
+    pend t ++ free t = free s ++ (if deleting s then [held s] else []) := by
+  have c := fun j => transfer step off inv.1 0 j pool0
+  obtain ⟨_,_,_,cntEq,insEq,_,_,_,_,_,frEq,_,_,_,give,_,_,_,_,_,_,tpos,cap,_,_,_,_,_,_,_,_,_,room⟩ := c 0
+  have sz := arith (cnt s) (cnt t) (putBeat s) (deleting s) cap tpos room cntEq
+  have pe : pend t = if putBeat s then [freeSlot s 0] else [] := by
+    simp only [pend, insEq, frEq]
+    cases putBeat s <;> simp
+  rw [pe]
+  apply shift (old := fun i => freeSlot s (BitVec.ofNat @COUNT@ i)) (new := fun i => freeSlot t (BitVec.ofNat @COUNT@ i))
   · intro g h
-    exact ne g (BitVec.eq_of_toNat_eq h)
-  · intro g
-    simpa using head g
-  · rw [update]
-    exact len.2
+    exact tpos g (BitVec.eq_of_toNat_eq h)
+  · intro _
+    rfl
+  · exact sz.1
   · intro i hi
-    have small : i < @POW@ := by have := (depth s).isLt; omega
-    have lt : (BitVec.ofNat @COUNT@ i).ult (tailSize s) = true := by
-      simp only [BitVec.ult,tailSize,len.1,BitVec.toNat_ofNat,decide_eq_true_eq]
+    have small : i < @POW@ := by have := (cnt s).isLt; omega
+    have lt : (BitVec.ofNat @COUNT@ i).ult (cnt s - bit (putBeat s)) = true := by
+      simp only [BitVec.ult, sz.2, BitVec.toNat_ofNat, decide_eq_true_eq]
       rw [Nat.mod_eq_of_lt small]
       exact hi
-    rw [(law (BitVec.ofNat @COUNT@ i)).2.2.2.2.2.2.2.2.1 lt]
+    obtain ⟨_,_,_,_,_,_,_,_,_,_,_,_,_,keep,_⟩ := c (BitVec.ofNat @COUNT@ i)
+    rw [keep lt]
     congr 1
-    cases getBeat s <;> simp [bit,BitVec.ofNat_add]
+    cases putBeat s <;> simp [bit, BitVec.ofNat_add]
   · intro p
-    have tail : BitVec.ofNat @COUNT@ ((depth s).toNat - (getBeat s).toNat) = tailSize s := by
-      rw [← len.1]
-      exact BitVec.eq_of_toNat_eq (by simp [tailSize, BitVec.toNat_ofNat])
-    rw [tail]
-    exact add p
+    have e : BitVec.ofNat @COUNT@ ((cnt s).toNat - (putBeat s).toNat) = cnt s - bit (putBeat s) := by
+      rw [← sz.2]
+      exact BitVec.eq_of_toNat_eq (by simp [BitVec.toNat_ofNat])
+    rw [e]
+    exact give p
+
+/-- A busy delete holds the first linked node. -/
+theorem front (inv : Inv s) :
+    (if deleting s then [held s] else []) ++ (nodes s).drop (deleting s).toNat = nodes s := by
+  obtain ⟨ctl, _, _, _, hold⟩ := inv
+  cases del : deleting s
+  · simp
+  · have ne : linked s ≠ 0 := by
+      have h := ctl
+      simp only [Safe, del] at h
+      intro z
+      simp [z] at h
+    have nz : (linked s).toNat ≠ 0 := fun h => ne (BitVec.eq_of_toNat_eq h)
+    obtain ⟨m, hm⟩ := Nat.exists_eq_succ_of_ne_zero nz
+    simp [nodes, hm, walk, (hold del).1]
+
+theorem inv_step (step : s_t s t) (off : reset s = false) (inv : Inv s) : Inv t := by
+  have ns := nodes_step step off inv
+  have fs := free_step step off inv
+  have fr := front inv
+  obtain ⟨ctl, own, pool, last, hold⟩ := inv
+  obtain ⟨ctl',_,_,_,insEq,delEq,_,_,_,tlEq,frEq,_,wd,_,_,_,_,_,_,heldHd,_,_,_,some',_⟩ :=
+    transfer step off ctl 0 0 pool0
+  have dat : ∀ h, inPool h = true →
+      data t h = (bif putBeat s && h == freeSlot s 0 then reqData s else data s h) :=
+    fun h p => (transfer step off ctl h 0 p).2.2.2.2.2.2.2.1
+  -- One step moves slots between the three groups and adds or drops none.
+  have p1 : (slots t).Perm (slots s) := by
+    have p : (free t ++ (nodes t ++ pend t)).Perm (pend t ++ free t ++ nodes t) := by
+      rw [← List.append_assoc, List.append_assoc (pend t)]
+      exact List.perm_append_comm
+    have e : pend t ++ free t ++ nodes t = free s ++ (nodes s ++ pend s) := by
+      rw [fs, ns, List.append_assoc, ← List.append_assoc _ _ (pend s), fr]
+    rw [e] at p
+    exact p
+  have own' : (slots t).Nodup := p1.symm.nodup own
+  have pool' : ∀ h, h ∈ slots t → inPool h = true := fun h m => pool h (p1.subset m)
+  refine ⟨ctl', own', pool', ?_, ?_⟩
+  · rw [ns]
+    cases ins : inserting s
+    · simp only [pend, ins, Bool.false_eq_true, ite_false, List.append_nil, tlEq, Bool.cond_false]
+      intro ne
+      rw [List.getLast?_drop]
+      have long : ¬ (nodes s).length ≤ (deleting s).toNat := fun le => ne (List.drop_eq_nil_of_le le)
+      simp only [long, ↓reduceIte]
+      exact last (fun e => long (by simp [e]))
+    · intro _
+      simp [pend, ins, tlEq]
+  · intro dt
+    have acc : accept s = true := delEq ▸ dt
+    have hh := heldHd acc
+    have mem : hd t ∈ nodes t := head_mem (some' acc)
+    have inT : inPool (hd t) = true :=
+      pool' _ (List.mem_append_right _ (List.mem_append_left _ mem))
+    refine ⟨hh, ?_⟩
+    rw [wd acc (hh ▸ inT), hh, dat _ inT]
+    cases tk : putBeat s
+    · simp
+    · have pt : freeSlot s 0 ∈ pend t := by simp [pend, insEq, frEq, tk]
+      have ne := (List.nodup_append.mp (List.nodup_append.mp own').2.1).2.2 _ mem _ pt
+      rw [beq_eq_false_iff_ne.mpr ne]
+      simp
+
+def queue (s : State) : List Word := (nodes s ++ pend s).map (data s)
+def event (b : Bool) (word : Word) : List Word := if b then [word] else []
+
+theorem queue_length (inv : Inv s) : (queue s).length = (depth s).toNat := by
+  obtain ⟨cap, ne⟩ := level inv.1
+  have sz := (arith (depth s) (linked s) (inserting s) false cap ne (by simp) (by simp [linked, bit])).1
+  have pos : inserting s = true → (depth s).toNat ≠ 0 := fun h z => ne h (BitVec.eq_of_toNat_eq z)
+  simp only [queue, List.length_map, List.length_append, nodes, walk_length, pend]
+  cases ins : inserting s <;> simp [ins] at sz pos ⊢ <;> omega
+
+theorem move (step : s_t s t) (off : reset s = false) (inv : Inv s) :
+    event (n_delete_head_resp_valid t) (respData t) ++ queue t =
+    queue s ++ event (putBeat s) (reqData s) := by
+  have ns := nodes_step step off inv
+  have fr := front inv
+  obtain ⟨ctl, own, pool, last, hold⟩ := inv
+  obtain ⟨_,_,_,_,insEq,_,_,_,_,_,frEq,_,_,_,_,rv,rd,_,_,_,_,tpos,_,_⟩ :=
+    transfer step off ctl 0 0 pool0
+  have dat : ∀ h, inPool h = true →
+      data t h = (bif putBeat s && h == freeSlot s 0 then reqData s else data s h) :=
+    fun h p => (transfer step off ctl h 0 p).2.2.2.2.2.2.2.1
+  have fm : putBeat s = true → freeSlot s 0 ∈ free s := fun tk => by
+    have nz : (cnt s).toNat ≠ 0 := fun h => tpos tk (BitVec.eq_of_toNat_eq h)
+    exact List.mem_ofFn.mpr ⟨⟨0, by omega⟩, rfl⟩
+  -- A word already stored is not overwritten: the slot taken was free.
+  have keep : ∀ x, x ∈ nodes s ++ pend s → data t x = data s x := by
+    intro x mem
+    rw [dat x (pool x (List.mem_append_right _ mem))]
+    cases tk : putBeat s
+    · simp
+    · have ne := (List.nodup_append.mp own).2.2 _ (fm tk) _ mem
+      rw [beq_eq_false_iff_ne.mpr fun e => ne e.symm]
+      simp
+  have new : (pend t).map (data t) = event (putBeat s) (reqData s) := by
+    simp only [pend, insEq, frEq, event]
+    cases tk : putBeat s
+    · simp
+    · have d := dat _ (pool _ (List.mem_append_left _ (fm tk)))
+      simp [tk] at d
+      simp [d]
+  have old : ((nodes s).drop (deleting s).toNat ++ pend s).map (data t) =
+      ((nodes s).drop (deleting s).toNat ++ pend s).map (data s) := by
+    apply List.map_congr_left
+    intro x mem
+    apply keep
+    rcases List.mem_append.mp mem with h | h
+    · exact List.mem_append_left _ (List.mem_of_mem_drop h)
+    · exact List.mem_append_right _ h
+  have out : event (n_delete_head_resp_valid t) (respData t) =
+      (if deleting s then [held s] else []).map (data s) := by
+    rw [rv]
+    cases del : deleting s
+    · simp [event]
+    · simp [event, rd del, (hold del).2, (hold del).1]
+  unfold queue
+  rw [ns, List.map_append, new, old, out, ← List.append_assoc, ← List.map_append,
+    ← List.append_assoc, fr]
 
 -- x 0 is a sampled reset. Cycle zero is the first active state.
 structure Run (x : Nat → State) : Prop where
@@ -131,32 +433,61 @@ structure Run (x : Nat → State) : Prop where
 variable {x : Nat → State}
 abbrev atCycle (x : Nat → State) (k : Nat) := x (k+1)
 
-theorem init (r : Run x) : depth (x 1) = 0 := (clear (r.step 0) r.start).1
+theorem init (r : Run x) : Inv (x 1) ∧ queue (x 1) = [] := by
+  obtain ⟨ctl, full, ins, del, _⟩ := clear (r.step 0) r.start 0 0
+  have inside := fun j => (clear (r.step 0) r.start j 0).2.2.2.2.1
+  have apart := fun j k => (clear (r.step 0) r.start j k).2.2.2.2.2
+  have ln : linked (x 1) = 0 := by simp [linked, depth, full, ins, bit]
+  have nn : nodes (x 1) = [] := by simp [nodes, ln, walk]
+  have pn : pend (x 1) = [] := by simp [pend, ins]
+  have all : (@DEPTH@ : Index).toNat = @DEPTH@ := rfl
+  have e : slots (x 1) = free (x 1) := by simp [slots, nn, pn]
+  refine ⟨⟨ctl, ?_, ?_, by simp [nn], by simp [del]⟩, by simp [queue, nn, pn]⟩
+  · rw [e]
+    apply List.pairwise_iff_getElem.mpr
+    intro i j hi hj lt
+    simp only [free, List.length_ofFn, full] at hi hj
+    rw [all] at hi hj
+    simp only [free, List.getElem_ofFn]
+    apply apart
+    · simp [BitVec.ult]; omega
+    · simp [BitVec.ult]; omega
+    · intro e
+      have := congrArg BitVec.toNat e
+      simp [BitVec.toNat_ofNat] at this
+      omega
+  · intro h m
+    rw [e] at m
+    obtain ⟨i, rfl⟩ := List.mem_ofFn.mp m
+    have lt : i.val < @DEPTH@ := by
+      have h := i.isLt
+      have c : (cnt (x 1)).toNat = @DEPTH@ := by rw [full, all]
+      omega
+    apply inside
+    simp [BitVec.ult]; omega
 
-theorem bound (r : Run x) (k : Nat) : Safe (atCycle x k) := by
+theorem bound (r : Run x) (k : Nat) : Inv (atCycle x k) := by
   induction k with
-  | zero => exact (clear (r.step 0) r.start).2
-  | succ k ih => exact (transfer (r.step (k+1)) (r.active k) (r.active (k+1)) ih 0).1
+  | zero => exact (init r).1
+  | succ k ih => exact inv_step (r.step (k+1)) (r.active k) ih
 
--- An insert is counted when its request is accepted and a delete when its
--- response is presented.
 def pushes (x : Nat → State) (k : Nat) :=
-  event (putBeat (atCycle x k)) (n_insert_tail_req_data (atCycle x k))
+  event (putBeat (atCycle x k)) (reqData (atCycle x k))
 def pops (x : Nat → State) (k : Nat) :=
-  event (n_delete_head_resp_valid (atCycle x (k+1))) (n_delete_head_resp_data (atCycle x (k+1)))
+  event (n_delete_head_resp_valid (atCycle x (k+1))) (respData (atCycle x (k+1)))
 
 theorem ordered_payloads (r : Run x) (n : Nat) :
     history (pushes x) n = history (pops x) n ++ queue (atCycle x n) := by
   apply ordered (pending := fun i => queue (atCycle x i)) _ _ n
-  · simp [queue,atCycle,init r]
+  · exact (init r).2
   · intro k
-    exact move (r.step (k+1)) (r.active k) (r.active (k+1)) (bound r k)
+    exact move (r.step (k+1)) (r.active k) (bound r k)
 
 theorem conservation (r : Run x) (n : Nat) :
     (history (pushes x) n).length =
       (history (pops x) n).length + (depth (atCycle x n)).toNat := by
   rw [ordered_payloads r]
-  simp [queue]
+  simp [queue_length (bound r n)]
 
 theorem status (r : Run x) (k : Nat) :
     (depth (atCycle x k)).ule @DEPTH@ = true ∧
@@ -167,8 +498,8 @@ theorem status (r : Run x) (k : Nat) :
       (inserting (atCycle x k) = false ∧ depth (atCycle x k) ≠ @DEPTH@)) ∧
     (n_delete_head_req_ready (atCycle x k) = true ↔
       (deleting (atCycle x k) = false ∧ depth (atCycle x k) ≠ 0)) := by
-  obtain ⟨_,cap,put,get,_,_,_,_,_,_,_,full,empty,length,_⟩ :=
-    transfer (r.step (k+1)) (r.active k) (r.active (k+1)) (bound r k) 0
+  obtain ⟨_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,cap,put,get,_,full,empty,length,_⟩ :=
+    transfer (r.step (k+1)) (r.active k) (bound r k).1 0 0 pool0
   exact ⟨cap,length,full,empty,put,get⟩
 
 -- Each accepted request is answered two cycles later.
@@ -176,10 +507,10 @@ theorem responses (r : Run x) (k : Nat) :
     n_insert_tail_resp_valid (atCycle x (k+2)) = putBeat (atCycle x k) ∧
     n_delete_head_resp_valid (atCycle x (k+2)) =
       (n_delete_head_req_valid (atCycle x k) && n_delete_head_req_ready (atCycle x k)) := by
-  have first := transfer (r.step (k+1)) (r.active k) (r.active (k+1)) (bound r k) 0
-  have second := transfer (r.step (k+2)) (r.active (k+1)) (r.active (k+2)) (bound r (k+1)) 0
-  obtain ⟨_,_,_,_,_,_,_,_,_,_,_,_,_,_,ins,del⟩ := first
-  obtain ⟨_,_,_,_,_,_,_,valid,_,_,done,_⟩ := second
+  obtain ⟨_,_,_,_,ins,del,_⟩ :=
+    transfer (r.step (k+1)) (r.active k) (bound r k).1 0 0 pool0
+  obtain ⟨_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,valid,_,_,_,_,_,_,_,_,_,_,_,done,_⟩ :=
+    transfer (r.step (k+2)) (r.active (k+1)) (bound r (k+1)).1 0 0 pool0
   exact ⟨done.trans ins, valid.trans del⟩
 
 #print axioms ordered_payloads
