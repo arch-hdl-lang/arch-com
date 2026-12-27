@@ -1,0 +1,271 @@
+import YosysLean
+import YosysLean.Fifo
+
+/-! A linklist queue whose pool is shared with `alloc` and `free`.
+    The allocated handles are not RTL state: `Mask` follows them from the
+    accepted `alloc` and `free` requests. -/
+namespace Linklist
+open YosysLean.Fifo
+set_option maxHeartbeats 30000000
+set_option maxRecDepth 1000000
+#yosys_import "linklist.smt2"
+open Lean Elab Tactic in
+elab "unfold_rtl" : tactic => do
+  let env ← getEnv
+  let names : List Ident := env.constants.map₂.toList.filterMap fun (n, info) =>
+    if n.getPrefix == `Linklist && info.isDefinition then some (mkIdent n) else none
+  let ids := names.toArray
+  evalTactic (← `(tactic| simp only [$[$ids:ident],*, YosysLean.equalBits, YosysLean.equalBool] at *))
+
+abbrev Handle := BitVec @HANDLE@
+abbrev Index := BitVec @COUNT@
+abbrev Word := BitVec @WIDTH@
+-- One bit wider than a pointer or count, so that their sum does not overflow.
+abbrev Wide := BitVec @WIDE@
+-- One bit per slot: set while the handle is held through `alloc`.
+abbrev Mask := BitVec @DEPTH@
+-- Yosys exports a one-bit signal as a Bool.
+def handle (x : @HRAW@) : Handle := @HCAST@
+def word (x : @WRAW@) : Word := @WCAST@
+def reset (s : State) := @RESET@
+def next (s : State) (h : Handle) : Handle := @NEXT@
+def data (s : State) (h : Handle) : Word := @DATA@
+-- The free-list pointers wrap at the depth, which need not be a power of two.
+def wrap (x : Wide) : Wide := bif x.ult @DEPTH@ then x else x - @DEPTH@
+def freeSlot (s : State) (j : Index) : Handle :=
+  let a := wrap ((n__fl_rdp s).setWidth @WIDE@ + j.setWidth @WIDE@)
+  @FREE@
+def inPool (h : Handle) : Bool := (h.setWidth @COUNT@).ult @DEPTH@
+def bit (b : Bool) : Index := if b then 1 else 0
+def num (b : Bool) : Nat := if b then 1 else 0
+def held (a : Mask) (h : Handle) : Bool := @MASKBIT@
+def only (h : Handle) : Mask := @ONEHOT@
+-- Number of handles held through `alloc`.
+def holds (a : Mask) : Index := @POPULATION@
+def inserting (s : State) := n__ctrl_insert_tail_busy s
+def deleting (s : State) := n__ctrl_delete_head_busy s
+def fresh (s : State) : Handle := handle (n__ctrl_insert_tail_resp_handle s)
+def freed (s : State) : Handle := handle (n_free_req_handle s)
+def granted (s : State) : Handle := handle (n_alloc_resp_handle s)
+-- Stored items: linked nodes, then an insert that has a slot but no link yet.
+-- A held handle is not a stored item.
+def depth (s : State) : Index := n__len_r s
+def linked (s : State) : Index := depth s - bit (inserting s)
+def node0 (s : State) : Handle := handle (n__head_r s)
+@NODES@
+def slot (s : State) (i : Index) : Word :=
+  bif i.ult (linked s) then data s (node s i) else data s (fresh s)
+def reqData (s : State) : Word := word (n_insert_tail_req_data s)
+def respData (s : State) : Word := word (n_delete_head_resp_data s)
+def allocBeat (s : State) := n_alloc_req_valid s && n_alloc_req_ready s
+-- The RTL acts on a free request whether or not it is ready.
+def freeBeat (s : State) := n_free_req_valid s
+def putBeat (s : State) := n_insert_tail_req_valid s && n_insert_tail_req_ready s
+def takeBeat (s : State) := n_delete_head_req_valid s && n_delete_head_req_ready s
+def getBeat (s : State) := deleting s
+def tailSize (s : State) := depth s - bit (getBeat s)
+-- Slots in use: stored items and held handles.
+def used (s : State) (a : Mask) : Wide := (depth s).setWidth @WIDE@ + (holds a).setWidth @WIDE@
+def hold (s : State) (a : Mask) : Mask :=
+  (bif allocBeat s then a ||| only (freeSlot s 0) else a) &&&
+    (bif freeBeat s then ~~~ only (freed s) else -1)
+
+/-- What the proof asks of the surroundings in one cycle. The emitted
+    controllers each write the free list, so two of them must not move it
+    at one clock edge. While one word is stored, an insert and a delete
+    must not be in flight together. A freed handle must be one that `alloc`
+    returned and that has not been freed since. -/
+def Env (s : State) (a : Mask) : Bool :=
+  @ENV@
+def distinct (s : State) (a : Mask) : Bool :=
+  @DISTINCT@
+def Safe (s : State) (a : Mask) : Prop :=
+  ((n__fl_cnt s).ule @DEPTH@ &&
+   ((n__fl_cnt s).setWidth @WIDE@ + used s a == @DEPTH@) &&
+   (!inserting s || depth s != 0) &&
+   (!inserting s || (n__ctrl_insert_tail_was_empty s == (linked s == 0))) &&
+   (!deleting s || linked s != 0) &&
+   (!(inserting s && deleting s) || linked s != 1) &&
+   (n__fl_rdp s).ult @DEPTH@ && (n__fl_wrp s).ult @DEPTH@ &&
+   (wrap ((n__fl_rdp s).setWidth @WIDE@ + (n__fl_cnt s).setWidth @WIDE@) ==
+     (n__fl_wrp s).setWidth @WIDE@) &&
+   (linked s == 0 || handle (n__tail_r s) == node s (linked s - 1)) &&
+   (!deleting s || (handle (n__ctrl_delete_head_slot s) == node0 s &&
+     word (n__ctrl_delete_head_resp_data s) == data s (node0 s))) &&
+   distinct s a) = true
+
+variable {s t : State} {a : Mask}
+theorem clear (step : s_t s t) (on : reset s = true) : depth t = 0 ∧ Safe t 0 := by
+  cases s
+  cases t
+  unfold_rtl
+  bv_decide
+
+theorem transfer (step : s_t s t) (off : reset s = false) (active : reset t = false)
+    (bound : Safe s a) (env : Env s a = true) (i : Index) :
+    Safe t (hold s a) ∧
+    (depth s).ule @DEPTH@ = true ∧
+    (putBeat s = true → depth s ≠ @DEPTH@) ∧
+    (getBeat s = true → depth s ≠ 0) ∧
+    depth t = tailSize s + bit (putBeat s) ∧
+    (getBeat s = true → respData t = slot s 0) ∧
+    n_delete_head_resp_valid t = getBeat s ∧
+    (i.ult (tailSize s) = true → slot t i = slot s (i + bit (getBeat s))) ∧
+    (putBeat s = true → slot t (tailSize s) = reqData s) ∧
+    n_insert_tail_resp_valid t = inserting s ∧
+    inserting t = putBeat s ∧
+    deleting t = takeBeat s ∧
+    n_alloc_resp_valid t = allocBeat s ∧
+    (allocBeat s = true → (inPool (granted t) = true ∧ held a (granted t) = false ∧
+      held (hold s a) (granted t) = true)) := by
+  cases s
+  cases t
+  unfold_rtl
+  bv_decide (config := {timeout := 600})
+
+-- `length` and `empty` follow the list; `full` and the taking ops follow the pool.
+theorem flags (bound : Safe s a) :
+    n_length s = depth s ∧
+    (n_empty s = true ↔ depth s = 0) ∧
+    (n_full s = true ↔ used s a = @DEPTH@) ∧
+    (n_alloc_req_ready s = true ↔ used s a ≠ @DEPTH@) ∧
+    (n_insert_tail_req_ready s = true ↔ (inserting s = false ∧ used s a ≠ @DEPTH@)) ∧
+    (n_delete_head_req_ready s = true ↔ (deleting s = false ∧ depth s ≠ 0)) ∧
+    (n_free_req_ready s = true ↔ used s a ≠ 0) := by
+  cases s
+  unfold_rtl
+  bv_decide (config := {timeout := 600})
+
+def queue (s : State) : List Word :=
+  List.ofFn fun i : Fin (depth s).toNat => slot s (BitVec.ofNat @COUNT@ i.val)
+
+def event (b : Bool) (word : Word) : List Word := if b then [word] else []
+
+private theorem arithmetic (d : Index) (p g : Bool) (cap : d.ule @DEPTH@ = true)
+    (ne : g = true → d ≠ 0) (room : p = true → d ≠ @DEPTH@) :
+    (d - bit g).toNat = d.toNat - g.toNat ∧
+    (d - bit g + bit p).toNat = d.toNat - g.toNat + p.toNat := by
+  have pos : g = true → d.toNat ≠ 0 := fun hg hz => ne hg (BitVec.eq_of_toNat_eq hz)
+  have lim : p = true → d.toNat ≠ @DEPTH@ := fun hp hz =>
+    room hp (BitVec.eq_of_toNat_eq (by simp [hz]))
+  cases p <;> cases g <;> simp [bit,BitVec.ule,BitVec.toNat_sub,BitVec.toNat_add] at * <;> omega
+
+theorem move (step : s_t s t) (off : reset s = false) (active : reset t = false)
+    (bound : Safe s a) (env : Env s a = true) :
+    event (n_delete_head_resp_valid t) (respData t) ++ queue t =
+    queue s ++ event (putBeat s) (reqData s) := by
+  have law := transfer step off active bound env
+  obtain ⟨_,cap,room,ne,update,head,valid,_,add,_⟩ := law 0
+  have len := arithmetic (depth s) (putBeat s) (getBeat s) cap ne room
+  rw [valid]
+  apply shift (old := fun i => slot s (BitVec.ofNat @COUNT@ i)) (new := fun i => slot t (BitVec.ofNat @COUNT@ i))
+  · intro g h
+    exact ne g (BitVec.eq_of_toNat_eq h)
+  · intro g
+    simpa using head g
+  · rw [update]
+    exact len.2
+  · intro i hi
+    have small : i < @POW@ := by have := (depth s).isLt; omega
+    have lt : (BitVec.ofNat @COUNT@ i).ult (tailSize s) = true := by
+      simp only [BitVec.ult,tailSize,len.1,BitVec.toNat_ofNat,decide_eq_true_eq]
+      rw [Nat.mod_eq_of_lt small]
+      exact hi
+    rw [(law (BitVec.ofNat @COUNT@ i)).2.2.2.2.2.2.2.1 lt]
+    congr 1
+    cases getBeat s <;> simp [bit,BitVec.ofNat_add]
+  · intro p
+    have tail : BitVec.ofNat @COUNT@ ((depth s).toNat - (getBeat s).toNat) = tailSize s := by
+      rw [← len.1]
+      exact BitVec.eq_of_toNat_eq (by simp [tailSize, BitVec.toNat_ofNat])
+    rw [tail]
+    exact add p
+
+abbrev atCycle (x : Nat → State) (k : Nat) := x (k+1)
+
+/-- The handles held through `alloc` at each cycle, from the accepted
+    requests alone. -/
+def allocated (x : Nat → State) : Nat → Mask
+  | 0 => 0
+  | k+1 => hold (atCycle x k) (allocated x k)
+
+-- x 0 is a sampled reset. Cycle zero is the first active state.
+structure Run (x : Nat → State) : Prop where
+  start : reset (x 0) = true
+  active : ∀ k, reset (x (k+1)) = false
+  step : ∀ k, s_t (x k) (x (k+1)) = true
+  env : ∀ k, Env (atCycle x k) (allocated x k) = true
+
+variable {x : Nat → State}
+
+theorem init (r : Run x) : depth (x 1) = 0 := (clear (r.step 0) r.start).1
+
+theorem bound (r : Run x) (k : Nat) : Safe (atCycle x k) (allocated x k) := by
+  induction k with
+  | zero => exact (clear (r.step 0) r.start).2
+  | succ k ih => exact (transfer (r.step (k+1)) (r.active k) (r.active (k+1)) ih (r.env k) 0).1
+
+-- An insert is counted when its request is accepted and a delete when its
+-- response is presented.
+def pushes (x : Nat → State) (k : Nat) :=
+  event (putBeat (atCycle x k)) (reqData (atCycle x k))
+def pops (x : Nat → State) (k : Nat) :=
+  event (n_delete_head_resp_valid (atCycle x (k+1))) (respData (atCycle x (k+1)))
+
+theorem ordered_payloads (r : Run x) (n : Nat) :
+    history (pushes x) n = history (pops x) n ++ queue (atCycle x n) := by
+  apply ordered (pending := fun i => queue (atCycle x i)) _ _ n
+  · simp [queue,atCycle,init r]
+  · intro k
+    exact move (r.step (k+1)) (r.active k) (r.active (k+1)) (bound r k) (r.env k)
+
+theorem conservation (r : Run x) (n : Nat) :
+    (history (pushes x) n).length =
+      (history (pops x) n).length + (depth (atCycle x n)).toNat := by
+  rw [ordered_payloads r]
+  simp [queue]
+
+theorem status (r : Run x) (k : Nat) :
+    (depth (atCycle x k)).ule @DEPTH@ = true ∧
+    n_length (atCycle x k) = depth (atCycle x k) ∧
+    (n_empty (atCycle x k) = true ↔ depth (atCycle x k) = 0) ∧
+    (n_full (atCycle x k) = true ↔ used (atCycle x k) (allocated x k) = @DEPTH@) ∧
+    (n_alloc_req_ready (atCycle x k) = true ↔ used (atCycle x k) (allocated x k) ≠ @DEPTH@) ∧
+    (n_insert_tail_req_ready (atCycle x k) = true ↔
+      (inserting (atCycle x k) = false ∧ used (atCycle x k) (allocated x k) ≠ @DEPTH@)) ∧
+    (n_delete_head_req_ready (atCycle x k) = true ↔
+      (deleting (atCycle x k) = false ∧ depth (atCycle x k) ≠ 0)) ∧
+    (n_free_req_ready (atCycle x k) = true ↔ used (atCycle x k) (allocated x k) ≠ 0) := by
+  obtain ⟨_,cap,_⟩ :=
+    transfer (r.step (k+1)) (r.active k) (r.active (k+1)) (bound r k) (r.env k) 0
+  obtain ⟨length,empty,full,alloc,put,get,free⟩ := flags (bound r k)
+  exact ⟨cap,length,empty,full,alloc,put,get,free⟩
+
+-- An insert or delete is answered two cycles after it is accepted.
+theorem responses (r : Run x) (k : Nat) :
+    n_insert_tail_resp_valid (atCycle x (k+2)) = putBeat (atCycle x k) ∧
+    n_delete_head_resp_valid (atCycle x (k+2)) = takeBeat (atCycle x k) := by
+  have first := transfer (r.step (k+1)) (r.active k) (r.active (k+1)) (bound r k) (r.env k) 0
+  have second :=
+    transfer (r.step (k+2)) (r.active (k+1)) (r.active (k+2)) (bound r (k+1)) (r.env (k+1)) 0
+  obtain ⟨_,_,_,_,_,_,_,_,_,_,ins,del,_⟩ := first
+  obtain ⟨_,_,_,_,_,_,valid,_,_,done,_⟩ := second
+  exact ⟨done.trans ins, valid.trans del⟩
+
+-- `alloc` answers in the next cycle with a slot that was not held, and holds it.
+theorem allocation (r : Run x) (k : Nat) :
+    n_alloc_resp_valid (atCycle x (k+1)) = allocBeat (atCycle x k) ∧
+    (allocBeat (atCycle x k) = true →
+      (inPool (granted (atCycle x (k+1))) = true ∧
+       held (allocated x k) (granted (atCycle x (k+1))) = false ∧
+       held (allocated x (k+1)) (granted (atCycle x (k+1))) = true)) := by
+  obtain ⟨_,_,_,_,_,_,_,_,_,_,_,_,valid,grant⟩ :=
+    transfer (r.step (k+1)) (r.active k) (r.active (k+1)) (bound r k) (r.env k) 0
+  exact ⟨valid, grant⟩
+
+#print axioms ordered_payloads
+#print axioms conservation
+#print axioms status
+#print axioms responses
+#print axioms allocation
+end Linklist

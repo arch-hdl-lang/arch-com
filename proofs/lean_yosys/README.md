@@ -614,10 +614,10 @@ violation, so a single UNSAT proof covers the complete disjunction.
   These 66 SAT checks establish reachability in the model, without assuming
   protocol constraints. They are separate from Lean's safety proofs.
 
-To regenerate, build the compiler with `cargo build --bin arch` at the
-repository root and run `proofs/lean_yosys/Tests/Nic400/regenerate.sh`.
-The script uses the local debug binary unless ARCH_BIN specifies an absolute
-path. The pinned exports used the ARCH 0.74.2 (base 8cbb2f2cb) with split
+To regenerate, run `proofs/lean_yosys/Tests/Nic400/regenerate.sh`. The
+script first builds the debug compiler from this checkout with
+`cargo build --bin arch`, so it cannot run a binary older than the source.
+Set ARCH_BIN to an absolute path to use another compiler as it is. The pinned exports used the ARCH 0.74.2 (base 8cbb2f2cb) with split
 overlap assertions and symbolic vector reset coverage, sv2v 0.0.13 and Yosys 0.67+post (b8e7da6f4).
 Regeneration also uses awk and Z3. The script copies sources to a temporary
 directory. It exposes the two specific assertion templates as keep wires
