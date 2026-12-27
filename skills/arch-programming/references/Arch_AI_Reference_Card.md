@@ -517,7 +517,7 @@ assert last_on_time: (not beat) or (last == (left == 0));
 
 Errors: design code (any `let`/`comb`/`seq`/inst connection/`guard`) reading or assigning a ghost signal; ghost code assigning a design signal; a ghost `reg` with `reset none` or never assigned in a ghost `seq`; `log` in ghost code; a ghost signal named like a global. `ghost` is contextual — still a legal identifier elsewhere.
 
-**Protocol rules in a `bus`.** A bus may hold `assert` / `assume` / `cover` (each named) and `ghost` blocks. Written from the INITIATOR's side: `assert` = initiator's duty, `assume` = target's duty; a `target` port swaps them. Each module port gets its own copy (`<port>_<rule>`, ghost signals `<port>_<name>`).
+**Protocol rules in a `bus`.** A bus may hold `assert` / `assume` / `cover` (each named) and `ghost` blocks. Written from the INITIATOR's side: `assert` = initiator's duty, `assume` = target's duty; a `target` port swaps them. Each module port gets its own copy (`<port>_<rule>`, ghost signals `<port>_<name>`). A bus rule may use `past` / `rose` / `fell` (not bus ghost code; `--power-up` refuses them in an assumption — use a ghost `reg` there).
 ```
 bus Stream
   valid: out Bool;  ready: in Bool;  last: out Bool;

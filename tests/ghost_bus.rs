@@ -450,6 +450,17 @@ fn bus_rules_mean_the_same_at_every_port() {
             "  assert a: v or helper(v);\n".into(),
             "may call only a top-level or package function, and `helper` is not one",
         ),
+        // A history is legal in a rule only, as in a module.
+        (
+            "".into(),
+            ghost("reg g: Bool reset => false;", "g <= past(v, 1);"),
+            "`past` is legal only in a rule",
+        ),
+        (
+            "".into(),
+            ghost("reg g: Bool reset => false;", "g <= rose(v);"),
+            "`rose` is legal only in a rule",
+        ),
         (
             "".into(),
             format!("  param T: type = Bool;\n{}", ghost("reg g: T reset => false;", "g <= v;")),
@@ -511,4 +522,54 @@ end module Before
     std::fs::write(dir.path().join("e.arch"), &source).unwrap();
     let (ok, text) = arch(dir.path(), &["check", "e.arch"]);
     assert!(ok, "{text}");
+}
+
+#[test]
+fn a_bus_rule_may_read_earlier_cycles() {
+    // `past`, `rose` and `fell` are built in, so they mean the same at every
+    // port: each copy reads the signals of its own port.
+    let bus = "bus B
+  param BACK: const = 1;
+  v: out Bool;
+  r: in Bool;
+  assert held: (past(v, BACK) and not past(r, 1)) |-> v;
+  assume taken: fell(v) |-> past(r, 1);
+  cover began: rose(v);
+end bus B
+";
+    let module = "module M
+  port clk: in Clock<SysDomain>;
+  port rst: in Reset<Sync>;
+  port a: initiator B;
+  port b: target B<BACK=2>;
+  comb
+    a.v = b.v;
+    b.r = a.r;
+  end comb
+end module M
+";
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("B.arch"), bus).unwrap();
+    std::fs::write(dir.path().join("M.arch"), module).unwrap();
+    let (ok, text) = arch(dir.path(), &["build", "B.arch", "M.arch", "-o", "M.sv"]);
+    assert!(ok, "{text}");
+    let rtl = std::fs::read_to_string(dir.path().join("M.sv")).unwrap();
+    // The same from the interface file of the bus alone.
+    let apart = tempfile::tempdir().unwrap();
+    for file in ["B.archi", "M.arch"] {
+        std::fs::copy(dir.path().join(file), apart.path().join(file)).unwrap();
+    }
+    let (ok, text) = arch(apart.path(), &["build", "M.arch", "-o", "M.sv"]);
+    assert!(ok, "{text}");
+    let rtl = rtl + &std::fs::read_to_string(apart.path().join("M.sv")).unwrap();
+    for line in [
+        "a_held: assert property (@(posedge clk) disable iff (rst) ($past(a_v, 1) && !$past(a_r, 1)) |-> a_v)",
+        "a_taken: assume property (@(posedge clk) disable iff (rst) $fell(a_v) |-> $past(a_r, 1));",
+        "a_began: cover property (@(posedge clk) disable iff (rst) $rose(a_v));",
+        // The target port swaps assert and assume, and has its own `BACK`.
+        "b_held: assume property (@(posedge clk) disable iff (rst) ($past(b_v, 2) && !$past(b_r, 1)) |-> b_v);",
+        "b_taken: assert property (@(posedge clk) disable iff (rst) $fell(b_v) |-> $past(b_r, 1))",
+    ] {
+        assert_eq!(rtl.matches(line).count(), 2, "`{line}`:\n{rtl}");
+    }
 }

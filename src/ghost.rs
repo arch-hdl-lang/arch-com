@@ -302,6 +302,8 @@ struct PortNames<'a> {
     bound: Vec<String>,
     /// Functions declared at the top level or in a package.
     functions: &'a HashSet<String>,
+    /// The walk is inside a rule, where `past`, `rose` and `fell` are legal.
+    in_rule: bool,
     error: Option<CompileError>,
 }
 
@@ -445,7 +447,17 @@ impl PortNames<'_> {
             ExprKind::FunctionCall(name, parts) | ExprKind::PipelinedCall(name, parts, _) => {
                 // A function of the module would mean something else at
                 // every port.
-                if !self.functions.contains(name.as_str()) {
+                // The built-ins that read earlier cycles mean the same at
+                // every port. Like any rule they are legal only in a rule.
+                if matches!(name.as_str(), "past" | "rose" | "fell") {
+                    if !self.in_rule {
+                        let message = format!(
+                            "`{name}` is legal only in a rule (`assert`, `assume`, `cover`); \
+                             ghost code in a bus keeps an earlier value in a ghost register"
+                        );
+                        self.refuse(&message, span);
+                    }
+                } else if !self.functions.contains(name.as_str()) {
                     let message = format!(
                         "a rule or ghost code in a bus may call only a top-level or package \
                          function, and `{name}` is not one"
@@ -547,6 +559,7 @@ fn port_rules(
         params: HashMap::new(),
         bound: Vec::new(),
         functions,
+        in_rule: false,
         error: None,
     };
     // `<port>_<name>` is also the flattened name of a bus signal.
@@ -644,6 +657,7 @@ fn port_rules(
         }
         items.push(item);
     }
+    names.in_rule = true;
     for rule in &bus.rules {
         let mut rule = rule.clone();
         if let Some(name) = &mut rule.name {
