@@ -16,12 +16,22 @@ fn widths(depth: u32) -> (u32, u32) {
 /// CPU time and 4.5 GB at depth 16, width 64). See doc/arch_prove.md.
 const MAX_DEPTH: u32 = 16;
 
-const TEMPLATE: &str = include_str!("../../proofs/lean_yosys/Prove/Linklist.lean.in");
+/// Depth limit for a queue that shares its pool with `alloc` and `free`: the
+/// held handles add a case per slot. Depth 12 took 117 s of CPU time; depth
+/// 16 proved too, in 333 s, which leaves little of the 600 s solver budget
+/// on a busy machine. See doc/arch_prove.md.
+const MAX_POOL_DEPTH: u32 = 12;
 
-/// A single-head queue: `insert_tail` and `delete_head` on a singly linked list.
+const TEMPLATE: &str = include_str!("../../proofs/lean_yosys/Prove/Linklist.lean.in");
+const POOL_TEMPLATE: &str = include_str!("../../proofs/lean_yosys/Prove/LinklistPool.lean.in");
+
+/// A single-head queue: `insert_tail` and `delete_head` on a singly linked
+/// list, alone or after `alloc` and `free` on the same pool.
 pub(super) struct Shape {
     pub depth: u32,
     pub width: u32,
+    /// The list also declares `alloc` and `free`.
+    pub pool: bool,
     low: bool,
     payload: String,
 }
@@ -35,25 +45,28 @@ impl Shape {
             bail!("arch prove supports single-head linklists, without NUM_HEADS");
         }
         let ops: Vec<_> = l.ops.iter().map(|op| op.name.name.as_str()).collect();
-        if ops != ["insert_tail", "delete_head"] {
+        let pool = ops == ["alloc", "free", "insert_tail", "delete_head"];
+        if !pool && ops != ["insert_tail", "delete_head"] {
             bail!(
-                "arch prove supports linklists with exactly `op insert_tail` then `op delete_head`"
+                "arch prove supports linklists with exactly `op insert_tail` then `op delete_head`, \
+                 alone or after `op alloc` then `op free`"
             );
         }
+        let max_depth = if pool { MAX_POOL_DEPTH } else { MAX_DEPTH };
         let depth = l
             .params
             .iter()
             .find(|p| p.name.name == "DEPTH")
             .and_then(|p| p.default.as_ref())
             .and_then(literal)
-            .ok_or_else(|| miette::miette!("expected literal DEPTH in 2..={MAX_DEPTH}"))?;
+            .ok_or_else(|| miette::miette!("expected literal DEPTH in 2..={max_depth}"))?;
         if depth < 2 {
-            bail!("expected literal DEPTH in 2..={MAX_DEPTH}: one slot has no handle bits");
+            bail!("expected literal DEPTH in 2..={max_depth}: one slot has no handle bits");
         }
-        if depth > MAX_DEPTH {
+        if depth > max_depth {
             bail!(
-                "expected literal DEPTH in 2..={MAX_DEPTH}: the proof writes out every node \
-                 and slot pair, and no larger depth has been measured to prove"
+                "expected literal DEPTH in 2..={max_depth}: the proof writes out every node \
+                 and slot pair, and larger depths are outside the measured solver budget"
             );
         }
         let Some((payload, width)) = l.params.iter().find_map(|p| match &p.kind {
@@ -94,7 +107,11 @@ impl Shape {
         }
         let expect = |op: usize, ports: &[(&str, Direction, Option<u32>)]| -> Result<()> {
             let op = &l.ops[op];
-            if op.latency != 2 || op.pipelined || op.ports.len() != ports.len() {
+            let latency = match op.name.name.as_str() {
+                "alloc" | "free" => 1,
+                _ => 2,
+            };
+            if op.latency != latency || op.pipelined || op.ports.len() != ports.len() {
                 bail!("unsupported ports or latency on op {}", op.name.name)
             }
             for (name, dir, bits) in ports {
@@ -116,8 +133,28 @@ impl Shape {
             Ok(())
         };
         // Width 0 stands for the payload type.
+        let queue = if pool { 2 } else { 0 };
+        if pool {
+            expect(
+                0,
+                &[
+                    ("req_valid", Direction::In, None),
+                    ("req_ready", Direction::Out, None),
+                    ("resp_valid", Direction::Out, None),
+                    ("resp_handle", Direction::Out, Some(handle)),
+                ],
+            )?;
+            expect(
+                1,
+                &[
+                    ("req_valid", Direction::In, None),
+                    ("req_ready", Direction::Out, None),
+                    ("req_handle", Direction::In, Some(handle)),
+                ],
+            )?;
+        }
         expect(
-            0,
+            queue,
             &[
                 ("req_valid", Direction::In, None),
                 ("req_ready", Direction::Out, None),
@@ -127,7 +164,7 @@ impl Shape {
             ],
         )?;
         expect(
-            1,
+            queue + 1,
             &[
                 ("req_valid", Direction::In, None),
                 ("req_ready", Direction::Out, None),
@@ -138,6 +175,7 @@ impl Shape {
         Ok(Self {
             depth,
             width,
+            pool,
             low,
             payload,
         })
@@ -192,7 +230,6 @@ impl Shape {
     // Only numbers and fixed strings enter the Lean source.
     pub fn proof(&self) -> String {
         let d = self.depth;
-        let (handle, count) = widths(d);
         let lookup = |mem: &str, index: &str, cast: &str| {
             let mut s = String::new();
             for i in 0..d - 1 {
@@ -202,8 +239,6 @@ impl Shape {
             }
             s + &format!("{cast} («n__{mem}[{}]» s)", d - 1)
         };
-        let raw = |bits: u32, ty: &'static str| if bits == 1 { "Bool" } else { ty };
-        let cast = |bits: u32| if bits == 1 { "BitVec.ofBool x" } else { "x" };
         let mut nodes = String::new();
         for i in 1..d {
             nodes.push_str(&format!(
@@ -231,6 +266,9 @@ impl Shape {
             ));
         }
         items.push(("inserting s".into(), "fresh s".into()));
+        if self.pool {
+            return self.pool_proof(&lookup, &nodes, items);
+        }
         // A handle outside the pool would name no slot when the depth is
         // not a power of two.
         let mut distinct: Vec<String> = items
@@ -242,13 +280,82 @@ impl Shape {
                 distinct.push(format!("(!({} && {}) || {} != {})", a.0, b.0, a.1, b.1));
             }
         }
-        TEMPLATE
-            .replace("@NEXT@", &lookup("next_mem", "h", "handle"))
-            .replace("@DATA@", &lookup("data_mem", "h", "word"))
-            .replace("@FREE@", &lookup("fl_mem", "a", "handle"))
-            .replace("@NODES@", &nodes)
-            .replace("@DISTINCT@", &distinct.join(" &&\n  "))
-            .replace("@HRAW@", raw(handle, "Handle"))
+        self.fill(
+            TEMPLATE
+                .replace("@NEXT@", &lookup("next_mem", "h", "handle"))
+                .replace("@DATA@", &lookup("data_mem", "h", "word"))
+                .replace("@FREE@", &lookup("fl_mem", "a", "handle"))
+                .replace("@NODES@", &nodes)
+                .replace("@DISTINCT@", &distinct.join(" &&\n  ")),
+        )
+    }
+
+    /// The proof for a queue that shares its pool with `alloc` and `free`.
+    /// A handle held through `alloc` is one more kind of slot owner.
+    fn pool_proof(
+        &self,
+        lookup: &dyn Fn(&str, &str, &str) -> String,
+        nodes: &str,
+        mut items: Vec<(String, String)>,
+    ) -> String {
+        let d = self.depth;
+        let chain = |each: &dyn Fn(u32) -> String| {
+            let mut s = String::new();
+            for v in 0..d - 1 {
+                s.push_str(&format!("bif h == {v} then {} else ", each(v)));
+            }
+            s + &each(d - 1)
+        };
+        let population: Vec<String> = (0..d).map(|v| format!("bit (a.getLsbD {v})")).collect();
+        let mut distinct: Vec<String> = items
+            .iter()
+            .map(|(guard, handle)| format!("(!{guard} || inPool ({handle}))"))
+            .collect();
+        for v in 0..d {
+            items.push((format!("a.getLsbD {v}"), format!("({v} : Handle)")));
+        }
+        for (x, a) in items.iter().enumerate() {
+            for b in &items[x + 1..] {
+                // Two held handles are two different numbers.
+                if a.0.starts_with("a.getLsbD") {
+                    continue;
+                }
+                distinct.push(format!("(!({} && {}) || {} != {})", a.0, b.0, a.1, b.1));
+            }
+        }
+        // The four ways the free list moves.
+        let movers = ["allocBeat s", "freeBeat s", "putBeat s", "deleting s"];
+        let mut env = Vec::new();
+        for (x, a) in movers.iter().enumerate() {
+            for b in &movers[x + 1..] {
+                env.push(format!("!({a} && {b})"));
+            }
+        }
+        // With one word stored, an insert and a delete in flight together
+        // read a head or a link that the other is writing.
+        env.push("!(putBeat s && takeBeat s && depth s == 1)".into());
+        env.push("!(takeBeat s && inserting s && depth s == 1)".into());
+        env.push("(!freeBeat s || (inPool (freed s) && held a (freed s)))".into());
+        self.fill(
+            POOL_TEMPLATE
+                .replace("@NEXT@", &lookup("next_mem", "h", "handle"))
+                .replace("@DATA@", &lookup("data_mem", "h", "word"))
+                .replace("@FREE@", &lookup("fl_mem", "a", "handle"))
+                .replace("@NODES@", nodes)
+                .replace("@MASKBIT@", &chain(&|v| format!("a.getLsbD {v}")))
+                .replace("@ONEHOT@", &chain(&|v| format!("{}", 1u32 << v)))
+                .replace("@POPULATION@", &population.join(" + "))
+                .replace("@ENV@", &env.join(" &&\n  "))
+                .replace("@DISTINCT@", &distinct.join(" &&\n  ")),
+        )
+    }
+
+    fn fill(&self, text: String) -> String {
+        let d = self.depth;
+        let (handle, count) = widths(d);
+        let raw = |bits: u32, ty: &'static str| if bits == 1 { "Bool" } else { ty };
+        let cast = |bits: u32| if bits == 1 { "BitVec.ofBool x" } else { "x" };
+        text.replace("@HRAW@", raw(handle, "Handle"))
             .replace("@HCAST@", cast(handle))
             .replace("@WRAW@", raw(self.width, "Word"))
             .replace("@WCAST@", cast(self.width))

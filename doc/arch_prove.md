@@ -2029,9 +2029,11 @@ A `linklist` with exactly `op insert_tail` then `op delete_head` is a queue
 whose words sit in a shared pool and are chained through `_next_mem`. The
 proof covers `kind singly` with `track tail: true`, one head, a literal
 `DEPTH` from 2 to 16, a `UInt` payload of 1 to 64 bits, a synchronous reset,
-two-cycle ops and the `empty`, `full` and `length` ports. Other op sets,
-doubly linked and circular kinds and `NUM_HEADS` are refused before any tool
-runs.
+two-cycle ops and the `empty`, `full` and `length` ports. The same queue with
+`op alloc` and `op free` before the two queue ops is proved under a condition
+on its requests, described [below](#queues-that-share-the-pool-with-alloc-and-free).
+Other op sets, doubly linked and circular kinds and `NUM_HEADS` are refused
+before any tool runs.
 
 **What is proved.** An insert is counted in the cycle its request is
 accepted, and a delete in the cycle its response is valid.
@@ -2129,6 +2131,112 @@ fairness theorem: nothing is proved about a delete eventually being
 requested. Linklists with any other op set keep their sequential controllers
 and are not covered. Their controllers share the free count and head
 registers in the same way, so overlapping ops on them are unverified.
+
+### Queues that share the pool with `alloc` and `free`
+
+```sh
+target/debug/arch prove tests/linklist_alloc_queue.arch --out-dir pool-proof
+cargo test --test prove_cli linklist_pool -- --include-ignored
+```
+
+A `linklist` with exactly `op alloc`, `op free`, `op insert_tail` and
+`op delete_head`, in that order, is the same queue with a second user of its
+pool: `alloc` takes a slot by handle without linking it and `free` returns
+one. The other conditions are those of the queue above, with one-cycle
+`alloc` and `free` and a literal `DEPTH` from 2 to 12. `read_data`,
+`write_data` and the other ops are still refused: `write_data` can change a
+stored word, which the payload theorem does not model.
+
+**The held handles.** Which handles are held is not RTL state. The proof
+follows it in `Linklist.allocated`, one bit per slot: set when an `alloc`
+request is accepted, for the slot at the front of the free list, and cleared
+when a `free` request names it. The theorems below are stated against that
+set.
+
+**What the surroundings must do.** Unlike the two-op queue, this proof holds
+only for runs whose requests meet `Linklist.Env` in every cycle. `arch prove`
+prints the condition in its `PROVED` line. In each cycle:
+
+- At most one of these happens: an `alloc` is accepted, a `free` is
+  requested, an insert is accepted, a delete finishes (the cycle after it is
+  accepted). Each of the four writes the free count and a free-list pointer,
+  and the emitted controllers do not combine their writes.
+- While exactly one word is stored (`length == 1`), an insert and a delete
+  are not accepted in the same cycle, and a delete is not accepted in the
+  cycle after an insert is accepted. In the first case the delete removes the
+  node the insert links behind, and in the second the insert is the first
+  node and the head register is still being written.
+- A `free` names a handle below `DEPTH` that is held. The RTL acts on
+  `free_req_valid` alone, whatever the handle and whether or not
+  `free_req_ready` is high; for a held handle it is always high.
+
+The condition is stricter than ready/valid: `delete_head_req_ready` is high
+in both cycles the second item excludes. Each clause is necessary for this
+proof. With any one removed, at depth 3 and at depth 4, an obligation fails
+with a counterexample (the bound on the freed handle only at depth 3, where
+a two-bit handle can name a slot that does not exist).
+
+Everything else may overlap: an `alloc` or `free` with the acceptance of a
+delete or the second cycle of an insert, and an insert with a delete when the
+list holds no word or more than one. Runs that break the condition are
+outside the theorem, and the emitted RTL is wrong on some of them: it loses
+words, returns a slot twice, or miscounts. That is a limit of the RTL,
+measured with a reference model in both simulators, not of the proof.
+
+**What is proved,** for every run from reset that meets the condition:
+
+- **Order, payload, conservation and latency.** `Linklist.ordered_payloads`,
+  `Linklist.conservation` and `Linklist.responses`, as for the queue above.
+  The stored words are the list's words only.
+- **Status.** `Linklist.status` states that `length` is the number of stored
+  words and `empty` is `length == 0`, whatever is held; that `full` is high
+  exactly when the stored words and the held handles together fill the pool;
+  that `alloc` is ready exactly when they do not, and an insert exactly when
+  they do not and no insert is busy; that a delete is ready exactly when no
+  delete is busy and a word is stored; and that `free` is ready exactly when
+  a slot is in use.
+- **Allocation.** `Linklist.allocation` states that an accepted `alloc` is
+  answered in the next cycle with a handle below `DEPTH` that was not held,
+  and that it is held from then on. The invariant states that held handles,
+  free entries, linked nodes and a slot awaiting its link are pairwise
+  distinct, so a held handle is never a list node.
+
+**The defect this proof was written for.** Before the list's nodes were
+counted apart from the pool, `empty`, `length`, the delete ready and the test
+for the first node all read the free count, which also counts held handles.
+With requests fully spaced, which meets the condition above, `alloc`, then
+`insert_tail(x)`, then `delete_head` returned a word other than `x` and put
+the held slot back on the free list. Each of those four reads, put back alone
+in the emitted text, makes an obligation fail with a counterexample: the
+three status reads fail `Linklist.flags`, and the first-node test and the
+delete guard fail the step obligation with a handle held. Further mutations
+cover the pool side: `full` computed from the list alone, an `alloc` that
+answers with the head, a `free` that returns the head, an inverted word and
+a wrong successor.
+
+**Depth.** Each held handle adds a case per slot, so the limit is lower than
+for the two-op queue. Measured one proof at a time, wall time and peak memory
+for the whole `arch prove` run, with other proofs running on the machine:
+
+| `DEPTH` | payload bits | wall time | peak memory |
+|---|---|---|---|
+| 2 | 1 | 10 s | 1.5 GB |
+| 3 | 8 | 10 s | 1.5 GB |
+| 4 | 8 | 10 s | 1.5 GB |
+| 6 | 8 | 21 s | 1.8 GB |
+| 8 | 32 | 65 s | 2.2 GB |
+| 12 | 8 | 316 s (117 s CPU) | 2.8 GB |
+| 16 | 64 | 1306 s (333 s CPU) | 4.0 GB |
+
+Depth 16 proved, but used more than half of the 600 s solver budget in CPU
+time on a loaded machine, so depths above 12 are refused before any tool
+runs. Depths 13 to 15 were not measured.
+
+**Not covered.** Overlapping requests outside the condition, the six-op
+example `examples/linklist_basic.arch`, doubly linked lists and
+`insert_head`, `insert_after`, `delete`, `next` and `prev`. `prove-equiv`
+does not compare this shape with a FIFO, because a FIFO has no counterpart of
+the condition.
 
 ## FIFOs
 

@@ -2716,6 +2716,13 @@ fn queue_stream_checks_the_pair_before_proving() {
     let out = queues(&wide, list).output().unwrap();
     assert!(!out.status.success());
     assert!(log(&out).contains("word widths differ"), "{}", log(&out));
+    // A queue that shares its pool with alloc and free is proved under a
+    // condition on its requests, so it is not compared with a FIFO.
+    let out = queues(fifo, Path::new("tests/linklist_alloc_queue.arch"))
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(log(&out).contains("without `op alloc`"), "{}", log(&out));
     let out = queues(fifo, list)
         .args(["--top", "FifoQueue"])
         .output()
@@ -2909,8 +2916,8 @@ fn queue_stream_fifo_matches_linklist_and_mutations() {
     // Read the linklist response inverted, or count a requested insert.
     reject_queue_statement(
         dir,
-        "(n_delete_head_resp_data (atCycle x (k+1)))",
-        "(~~~ n_delete_head_resp_data (atCycle x (k+1)))",
+        "(respData (atCycle x (k+1)))",
+        "(~~~ respData (atCycle x (k+1)))",
     );
     reject_queue_statement(
         dir,

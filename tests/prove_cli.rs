@@ -99,6 +99,20 @@ fn rejects_unsupported_targets_before_starting_tools() {
             "{log}"
         );
     }
+    for depth in [1, LINKLIST_POOL_MAX_DEPTH + 1] {
+        let file = tmp.path().join(format!("pool{depth}.arch"));
+        let rtl = linklist_pool(include_str!("linklist_alloc_queue.arch"), depth, 8);
+        std::fs::write(&file, rtl).unwrap();
+        let out = arch().arg(file).output().unwrap();
+        assert!(!out.status.success());
+        let log = report(out);
+        assert!(
+            log.contains(&format!(
+                "expected literal DEPTH in 2..={LINKLIST_POOL_MAX_DEPTH}"
+            )),
+            "{log}"
+        );
+    }
 }
 
 #[test]
@@ -223,7 +237,166 @@ fn linklist_queue_proofs_and_mutations() {
     );
 }
 
+// A queue that shares its pool with `alloc` and `free`. A handle taken with
+// `alloc` is not a list node: the first group of mutations puts back, one
+// piece at a time, the RTL that read the free count for the list's state.
+#[test]
+#[ignore = "requires Yosys and the Lean toolchain pinned in proofs/lean_yosys"]
+fn linklist_pool_proofs_and_mutations() {
+    let tmp = tempfile::tempdir().unwrap();
+    let four = include_str!("linklist_alloc_queue.arch");
+    let mut cases = vec![("tests/linklist_alloc_queue.arch".to_string(), 4, 8)];
+    for (depth, width) in [
+        (2, 1),
+        (3, 8),
+        (6, 8),
+        (8, 32),
+        (LINKLIST_POOL_MAX_DEPTH, 8),
+    ] {
+        let file = tmp.path().join(format!("pool{depth}.arch"));
+        std::fs::write(&file, linklist_pool(four, depth, width)).unwrap();
+        cases.push((file.to_str().unwrap().to_string(), depth, width));
+    }
+    for (source, depth, width) in &cases {
+        let out = arch()
+            .args([source.as_str(), "--out-dir"])
+            .arg(tmp.path().join(format!("Pool{depth}")))
+            .output()
+            .unwrap();
+        let ok = out.status.success();
+        let log = report(out);
+        assert!(
+            ok && log.contains(&format!("PROVED AllocQueue (depth {depth}, width {width})"))
+                && log.contains("for requests that meet Linklist.Env")
+                && log.contains("Linklist.ordered_payloads")
+                && log.contains("Linklist.conservation")
+                && log.contains("Linklist.status")
+                && log.contains("Linklist.responses")
+                && log.contains("Linklist.allocation")
+                && !log.contains("sorryAx"),
+            "{log}"
+        );
+    }
+    let dir = tmp.path().join("Pool4");
+    let pool = "(_fl_cnt == CNT_W'(DEPTH))";
+    // The list's state read from the free count, which also counts held handles.
+    reject_mutation(
+        &dir,
+        "assign empty  = (_len_r == '0);",
+        &format!("assign empty  = {pool};"),
+    );
+    reject_mutation(
+        &dir,
+        "assign length = _len_r;",
+        "assign length = CNT_W'(DEPTH) - _fl_cnt;",
+    );
+    reject_mutation(
+        &dir,
+        "assign delete_head_req_ready = !_ctrl_delete_head_busy && (_len_r != '0);",
+        &format!("assign delete_head_req_ready = !_ctrl_delete_head_busy && !{pool};"),
+    );
+    // A delete accepted on an empty list returns a held slot to the free list.
+    reject_mutation(
+        &dir,
+        "if (!_ctrl_delete_head_busy && delete_head_req_valid && (_len_r != '0)) begin",
+        &format!("if (!_ctrl_delete_head_busy && delete_head_req_valid && !{pool}) begin"),
+    );
+    // With a handle held, the first insert is not taken for the first node,
+    // so the head register is not written and the delete returns another slot.
+    reject_mutation(
+        &dir,
+        "_ctrl_insert_tail_was_empty <= (_len_r == '0);",
+        &format!("_ctrl_insert_tail_was_empty <= {pool};"),
+    );
+    // The pool side of the contract.
+    reject_mutation(
+        &dir,
+        "assign full   = (_fl_cnt == '0);",
+        "assign full   = (_len_r == CNT_W'(DEPTH));",
+    );
+    reject_mutation(
+        &dir,
+        "_ctrl_alloc_resp_handle <= _fl_mem[_fl_rdp[HANDLE_W-1:0]];",
+        "_ctrl_alloc_resp_handle <= _head_r;",
+    );
+    reject_mutation(
+        &dir,
+        "_fl_mem[_fl_wrp[HANDLE_W-1:0]] <= free_req_handle;",
+        "_fl_mem[_fl_wrp[HANDLE_W-1:0]] <= _head_r;",
+    );
+    reject_mutation(
+        &dir,
+        "<= insert_tail_req_data;",
+        "<= ~insert_tail_req_data;",
+    );
+    reject_mutation(
+        &dir,
+        "_head_r <= _next_mem[_ctrl_delete_head_slot];",
+        "_head_r <= _next_mem[_head_r + 1'b1];",
+    );
+    // The condition on the requests has no clause the RTL does not need.
+    for clause in [
+        "!(allocBeat s && freeBeat s) &&",
+        "!(allocBeat s && putBeat s) &&",
+        "!(allocBeat s && deleting s) &&",
+        "!(freeBeat s && putBeat s) &&",
+        "!(freeBeat s && deleting s) &&",
+        "!(putBeat s && deleting s) &&",
+        "!(putBeat s && takeBeat s && depth s == 1) &&",
+        "!(takeBeat s && inserting s && depth s == 1) &&",
+    ] {
+        reject_weaker_env(&dir, clause, "");
+    }
+    reject_weaker_env(&dir, "&& held a (freed s)", "");
+    // With three slots a two-bit handle can name a slot that does not exist.
+    reject_weaker_env(&tmp.path().join("Pool3"), "inPool (freed s) &&", "");
+}
+
+// Remove one clause of the condition on the requests and check the proof
+// again on the unchanged RTL. Every clause must be needed.
+fn reject_weaker_env(dir: &std::path::Path, clause: &str, weaker: &str) {
+    let file = dir.join("Linklist.lean");
+    let proof = std::fs::read_to_string(&file).unwrap();
+    let start = proof.find("def Env ").unwrap();
+    let end = start + proof[start..].find("def distinct").unwrap();
+    assert_eq!(proof[start..end].matches(clause).count(), 1, "{clause}");
+    let changed = format!(
+        "{}{}{}",
+        &proof[..start],
+        proof[start..end].replace(clause, weaker),
+        &proof[end..]
+    );
+    std::fs::write(&file, changed).unwrap();
+    let out = Command::new("lake")
+        .current_dir("proofs/lean_yosys")
+        .args(["env", "lean", "-s131072"])
+        .arg(&file)
+        .output()
+        .unwrap();
+    std::fs::write(file, proof).unwrap();
+    assert!(!out.status.success(), "{clause}");
+    let log = report(out);
+    assert!(
+        log.contains("The prover found a counterexample"),
+        "{clause}: {log}"
+    );
+}
+
 const LINKLIST_MAX_DEPTH: u32 = 16;
+const LINKLIST_POOL_MAX_DEPTH: u32 = 12;
+
+// The depth-four pool fixture with another depth and payload width.
+fn linklist_pool(four: &str, depth: u32, width: u32) -> String {
+    let handle = depth.next_power_of_two().ilog2();
+    let count = (depth + 1).next_power_of_two().ilog2();
+    let text = four
+        .replace("DEPTH: const = 4", &format!("DEPTH: const = {depth}"))
+        .replace("UInt<8>", &format!("UInt<{width}>"))
+        .replace("UInt<2>", &format!("UInt<{handle}>"))
+        .replace("length: out UInt<3>", &format!("length: out UInt<{count}>"));
+    assert_ne!(text, four);
+    text
+}
 
 // The depth-six fixture with another depth and payload width.
 fn linklist_queue(six: &str, depth: u32, width: u32) -> String {
