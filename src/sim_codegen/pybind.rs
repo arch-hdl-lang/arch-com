@@ -31,6 +31,7 @@ impl<'a> SimCodegen<'a> {
             inputs_start_uninit: false,
             check_uninit_ram: false,
             cdc_random: false,
+            check_rules: true,
             debug: false,
             debug_depth: 1,
             debug_fsm: false,
@@ -77,6 +78,13 @@ impl<'a> SimCodegen<'a> {
 
     pub fn cdc_random(mut self, enabled: bool) -> Self {
         self.cdc_random = enabled;
+        self
+    }
+
+    /// Check `assert` / `assume` rules and count `cover` hits at run time
+    /// (on by default; `arch sim --no-asserts` turns it off).
+    pub fn check_rules(mut self, enabled: bool) -> Self {
+        self.check_rules = enabled;
         self
     }
 
@@ -1097,6 +1105,40 @@ static inline _arch_u128 _arch_repeat_u128(_arch_u128 val, uint32_t n, uint32_t 
 #define _ARCH_BCHK(idx, limit, loc) \
     ((unsigned long long)(idx) < (unsigned long long)(limit) \
         ? (void)0 : _arch_bounds_abort((unsigned long long)(idx), (unsigned long long)(limit), (loc)))
+
+/// A failed `assert` / `assume` rule — hard abort, after flushing open
+/// output streams so buffered testbench output is not lost.
+[[noreturn]] static inline void _arch_rule_abort(const char* what, const char* name) {
+    fprintf(stderr, "ARCH-ERROR: %s FAILED: %s\n", what, name);
+    fflush(NULL);
+    abort();
+}
+
+/// `cover` hit counters, one per `Module.label`, shared by every instance
+/// of the module and printed once when the process exits normally.
+struct _ArchCoverSlot {
+    const char* name;
+    unsigned long long hits;
+    _ArchCoverSlot* next;
+};
+inline _ArchCoverSlot*& _arch_cover_head() {
+    static _ArchCoverSlot* head = nullptr;
+    return head;
+}
+inline void _arch_cover_report() {
+    for (_ArchCoverSlot* s = _arch_cover_head(); s; s = s->next) {
+        if (s->hits) fprintf(stderr, "ARCH-COVER: %s: hit %llu times\n", s->name, s->hits);
+        else fprintf(stderr, "ARCH-COVER: %s: never hit\n", s->name);
+    }
+}
+inline unsigned long long* _arch_cover_slot(const char* name) {
+    _ArchCoverSlot** at = &_arch_cover_head();
+    if (!*at) atexit(_arch_cover_report);
+    while (*at && strcmp((*at)->name, name) < 0) at = &(*at)->next;
+    if (*at && strcmp((*at)->name, name) == 0) return &(*at)->hits;
+    *at = new _ArchCoverSlot{name, 0, *at};
+    return &(*at)->hits;
+}
 
 /// Runtime divide-by-zero check — hard abort when a `/` or `%` runtime
 /// divisor is zero. Constant divisors are verified at compile time, so

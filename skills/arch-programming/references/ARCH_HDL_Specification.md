@@ -7004,6 +7004,7 @@ Arch's 2-state simulation eliminates X/Z propagation by construction, but severa
 | Out-of-range bit-select `val[i]` on `UInt<W>`/`SInt<W>` at runtime | `arch sim`: hard abort. Generated SV: auto-emitted `assert property (idx < W)`. Same scope/flag story as Vec. EBMC-verified. | ✅ Implemented |
 | Out-of-range variable part-select `val[start +:W]` / `val[start -:W]` | `arch sim`: hard abort on over/underflow. Generated SV: `assert property (start + W <= W_base)` for `+:`, and `start < W_base && start >= W - 1` for `-:`. | ✅ Implemented |
 | Division by zero in a `const` expression (param default, const let initializer) | `arch check`: compile-time error `divide by zero in constant expression: divisor evaluates to 0` — catches `param X: const = A / 0;` and transitive cases where a param folds to zero. | ✅ Implemented |
+| `assert` / `assume` rule false at a clock edge | `arch sim`: hard abort, `ARCH-ERROR: ASSERTION FAILED: Module.rule` (`ASSUMPTION FAILED` for `assume`). On by default; `--no-asserts` turns it off. Same-cycle rules in a `module` only — see *Rule checking in `arch sim`* below. Generated SV: the rule's `assert property` / `assume property`. | ✅ Implemented |
 | Division by zero at runtime (`/` or `%` with a non-const divisor) | `arch sim`: hard abort via `_ARCH_DCHK` (always on). Generated SV: auto-emitted `_auto_div0_div0_<n>: assert property ((divisor) != 0)` in `translate_off/on`. Seq/latch contexts only. Const divisors (literals, const-param refs, folded arithmetic) are exempt from both runtime check and SVA. Verified with EBMC 5.11: PROVED when the divisor is structurally non-zero (e.g., `den \| 1`); REFUTED for unconstrained inputs. | ✅ Implemented |
 | Undriven output port | Compile-time error (single-driver rule) | ✅ Static |
 | Implicit latch (incomplete `comb`) | Compile-time error | ✅ Static |
@@ -7017,6 +7018,17 @@ The first column lists sources of undefined values. The second column indicates 
 (All items from earlier plans have been implemented. This list is retained for historical reference; see the table above for current coverage.)
 
 > ◈ These runtime checks are simulation-only; they have no effect on generated SystemVerilog. The goal is to detect, at simulation time, the undefined behaviors that a 4-state simulator would expose via X propagation, without the overhead of a full 4-state simulation kernel.
+
+**Rule checking in `arch sim`.** `arch sim` checks the `assert` and `assume` rules of every `module` and counts its `cover` hits, with no flag. The check uses the clock, reset and sampling point of the `assert property` that `arch build` emits for the same rule, so the two agree on which clock edge a rule fails at:
+
+- A rule is evaluated at each rising edge of the module's first `Clock` port, on the settled values from just before the edge — before any register updates. An input the testbench changes in the same `eval()` as the clock rise is the value the rule reads.
+- Nothing is evaluated while the module's reset is active. A module with no `Reset` port is checked at every edge; a module with no `Clock` port is not checked.
+- A false `assert` prints `ARCH-ERROR: ASSERTION FAILED: Module.rule` to stderr and aborts; a false `assume` prints `ARCH-ERROR: ASSUMPTION FAILED: Module.rule` and aborts. Under simulation an `assume` is a check on the testbench.
+- Each `cover` is counted. When the run ends normally, one line per cover goes to stderr: `ARCH-COVER: Module.rule: hit N times` or `ARCH-COVER: Module.rule: never hit`. Counts are summed over the instances of a module; nothing is printed after an abort.
+- Rules declared in a `bus` are checked as the port's own copy (`Module.<port>_<rule>`), and `ghost` code runs in simulation so rules can read it.
+- `--no-asserts` turns all of this off.
+
+Not checked, with a note naming the rule when the model is built: a rule that looks at another cycle (`past`, `rose`, `fell`, `|=>`, `##N`), and a rule that names a signal the simulation model does not hold (a credit channel's `__chwire_*` counters). Not checked, silently: `assert<bound_err>` (specification-only), rules declared in `fsm`, `pipeline` and the other non-`module` constructs, the compiler's own auto-emitted assertions (`_auto_*`, `--auto-thread-asserts`), and rules in a thread-bearing module under `--thread-sim parallel` (`--thread-sim both` checks none). Those remain checked by Verilator `--assert` on the emitted SV and by `arch formal`.
 
 **20.2 Arch Intermediate Representation (FIR)**
 
@@ -9022,7 +9034,7 @@ Backend behavior:
 
 - **`arch build`** emits the SV equivalents directly (`$past`, `$rose`, `$fell`, `|=>`, `##N`). Verilator (`--assert`) accepts `$past`, `$rose`, `$fell`, and `|=>`; `##N` is full-SVA and goes to EBMC / commercial tools (Verilator 5.x rejects it as "unsupported sequence expression").
 - **`arch formal`** BMC encoder supports all five via cycle-shifted term references: `past(expr, N)` at cycle `t` evaluates `expr` at `t - N`; `rose(a)` / `fell(a)` are depth-1 past edges; `##N expr` evaluates `expr` at `t + N`; top-level `a |=> b` checks `a@t → b@(t + 1 + future_depth(a))`. Cycles below `max_past_depth` and above `bound − max_future_depth − (1 if top-level |=> else 0)` are skipped under SVA's vacuous-true / vacuous-no-hit semantics.
-- **`arch sim`** does not currently lower `assert`/`cover` to runtime checks, so all temporal forms drop with the assertion.
+- **`arch sim`** checks same-cycle rules only (see *Rule checking in `arch sim`* in §Simulation). A rule that uses any of the five temporal forms is not checked; `arch sim` prints a note naming each such rule when it builds the model.
 
 Out of scope (intentionally): sequence composition (`##[a:b]`, `[*n]`, `throughout`, `within`, `first_match`) and unbounded-liveness (`s_eventually`, strong/weak property operators). Those are left to a dedicated SVA sidecar or model-checking tool — ARCH's philosophy keeps the verification surface small enough that an LLM can generate correct usage without prior training.
 
