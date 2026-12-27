@@ -2053,6 +2053,7 @@ target/debug/arch prove tests/linklist_queue.arch --out-dir queue-proof
 target/debug/arch prove tests/linklist_queue6.arch
 target/debug/arch prove tests/cvdp/hw_task_queue.arch
 target/debug/arch prove examples/pkt_queue.arch --top TaskQueue
+target/debug/arch prove tests/linklist_multi_queue.arch
 cargo test --test prove_cli linklist -- --include-ignored
 ```
 
@@ -2063,8 +2064,9 @@ proof covers `kind singly` with `track tail: true`, one head, a literal
 two-cycle ops and the `empty`, `full` and `length` ports. The same queue with
 `op alloc` and `op free` before the two queue ops is proved under a condition
 on its requests, described [below](#queues-that-share-the-pool-with-alloc-and-free).
-Other op sets, doubly linked and circular kinds and `NUM_HEADS` are refused
-before any tool runs.
+With `NUM_HEADS` the op pair is several queues on one pool, described under
+[Several queues on one pool](#several-queues-on-one-pool). Other op sets and
+doubly linked and circular kinds are refused before any tool runs.
 
 **What is proved.** An insert is counted in the cycle its request is
 accepted, and a delete in the cycle its response is valid.
@@ -2292,6 +2294,125 @@ example `examples/linklist_basic.arch`, doubly linked lists and
 `insert_head`, `insert_after`, `delete`, `next` and `prev`. `prove-equiv`
 does not compare this shape with a FIFO, because a FIFO has no counterpart of
 the condition.
+
+### Several queues on one pool
+
+```sh
+target/debug/arch prove tests/linklist_multi_queue.arch --out-dir multi-proof
+cargo test --test prove_cli linklist_multi -- --include-ignored
+```
+
+With `param NUM_HEADS: const = K;` the two ops each take a `req_head_idx`,
+and the linklist is K queues that share one node pool and one free list. The
+proof covers the same shape as above with a literal `NUM_HEADS` of 2, 4 or 8.
+`empty`, `full` and `length` describe the pool, not one queue.
+
+**What is proved.** The statements name one queue `a`, and hold for every `a`.
+
+- **Order and payload per queue.** `Linklist.ordered_payloads` states that
+  the words accepted with `req_head_idx == a` equal the responses to the
+  deletes accepted with `req_head_idx == a`, followed by the words queue `a`
+  still stores, in order. A delete response carries no queue number, so the
+  statement takes the queue from the request and the word from the response
+  two cycles later.
+- **Conservation per queue.** `Linklist.conservation` gives the same
+  statement for counts. Queue `a` stores its linked nodes, counted by its
+  length register, plus an insert for `a` that is not linked yet.
+- **Pool status and handshakes.** `Linklist.status` states that at most
+  `DEPTH` words are stored in all queues together, `length` equals that
+  number, `full` and `empty` match it, and the length registers of all queues
+  plus an insert not yet linked add up to it. An insert is ready exactly when
+  no insert is busy and a slot is free. A delete is ready exactly when no
+  delete is busy and the queue it names has a linked node.
+- **Latency.** `Linklist.responses` states that each accepted request is
+  answered two cycles later.
+
+The delete ready reads the length register, which counts linked nodes. A
+word accepted into an empty queue in cycle k is linked in cycle k+1, so a
+delete for that queue is ready from cycle k+2. The single queue above
+differs: there a delete may be accepted while the first node is being linked.
+
+**How.** The proof text is
+[LinklistMulti.lean.in](../proofs/lean_yosys/Prove/LinklistMulti.lean.in), with
+the same two parts as the single queue.
+
+- `Linklist.transfer` states one step for the registers of one arbitrary
+  queue `a`, one arbitrary slot and one arbitrary free-list entry.
+  `Linklist.Safe` adds that the length registers, an insert not yet linked
+  and the free count add up to `DEPTH`.
+- `Linklist.Inv` is stated per queue instead of over one list: the free
+  entries and a slot awaiting its link have no repeats, the nodes of each
+  queue have no repeats, no node is free or awaiting its link, and no node
+  belongs to two queues. The last fact is what makes a link written for one
+  queue leave the walk of every other queue unchanged.
+
+The solver goals grow with the number of queues, because each length, head
+and tail register is read once per queue. The list part is the same text for
+every depth and every number of queues.
+
+Measured one proof at a time on a machine shared with other jobs (load
+average about 20), CPU time and peak memory for the whole `arch prove` run:
+
+| `DEPTH` | payload bits | `NUM_HEADS` | CPU time | peak memory |
+|---|---|---|---|---|
+| 2 | 1 | 2 | 8 s | 1.5 GB |
+| 3 | 8 | 2 | 8 s | 1.5 GB |
+| 4 | 8 | 2 | 7 s | 1.5 GB |
+| 6 | 8 | 4 | 11 s | 1.6 GB |
+| 7 | 8 | 8 | 14 s | 1.6 GB |
+| 8 | 8 | 4 | 10 s | 1.6 GB |
+| 16 | 8 | 2 | 13 s | 1.7 GB |
+| 16 | 32 | 4 | 15 s | 1.7 GB |
+| 32 | 8 | 8 | 37 s | 2.2 GB |
+| 64 | 8 | 2 | 47 s | 2.6 GB |
+| 64 | 64 | 4 | 33 s | 2.9 GB |
+| 128 | 8 | 2 | 111 s | 4.6 GB |
+| 128 | 64 | 8 | 174 s | 5.1 GB |
+
+The depth limit is the same as for the single queue, 2 to 128. More than
+eight queues were not measured and are refused.
+
+**Overlap.** Before this proof the emitted RTL for several queues was wrong
+when the two ops overlapped. Both controllers assigned the free count, so an
+insert accepted in the cycle a delete finished kept its slot but the count
+did not move. Both assigned the length register of one queue, so an insert
+linking in the cycle a delete on the same queue finished was not counted, and
+its word could not be deleted. An insert decided whether it was the first
+node of its queue when it was accepted, so an insert accepted while the last
+node of its queue was being deleted linked behind a freed node. `arch sim`
+ran the controllers one after the other and differed from the SV; it also
+executed a delete that had not been ready. The emitted RTL now has one update
+for the free count and one write per head and length register, and decides
+whether an insert is first when it links. `req_ready` is unchanged. `arch sim`
+applies the same handling.
+[linklist_multi_queue_tb.cpp](../tests/linklist_multi_queue_tb.cpp) checks
+each case and 20,000 random cycles on two queues against one reference queue
+per head, in `arch sim` and in Verilator.
+
+The regression runs twenty changes to the emitted RTL at depth 4 with two
+queues and at depth 6 with four. It restores the old free-count update and
+the old length writes, ignores the finishing delete when deciding whether an
+insert is first, drops the head write of a first node, serves an insert, a
+delete or its word on a queue the request did not name, takes the delete
+ready from the pool, freezes the tail or moves another queue's tail, inverts
+the stored word, frees a linked slot, follows the wrong link, advances
+another queue's head, writes a new link into a slot that is not the tail,
+resets the free list to one slot repeated, resets a length to one and ties
+`full` low. Each is rejected with a counterexample. The emitted RTL of the
+compiler before this change, taken as a whole, is rejected too; that was
+checked once by hand and is not a test, because the test rewrites the
+current text.
+
+**`NUM_HEADS` that is not a power of two** is refused. A request may then
+name a queue past the last one, and the emitted RTL does not define what that
+does: it indexes outside the head registers.
+
+**Scope.** As for the single queue, this is one proof run per depth and
+number of queues, and there is no fairness theorem. Nothing is proved about
+one queue being served while another holds every slot. Multi-head lists
+that are doubly linked, have no `track tail`, or declare other ops
+(`insert_head`, `insert_after`, `delete`, `alloc`, `free`) are refused, and
+their emitted RTL keeps the previous controllers.
 
 ## FIFOs
 

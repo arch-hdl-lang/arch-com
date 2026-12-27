@@ -23,14 +23,20 @@ const MAX_DEPTH: u32 = 128;
 /// budget on a busy machine. See doc/arch_prove.md.
 const MAX_POOL_DEPTH: u32 = 12;
 
+/// Most queues on one pool: each proof run covers every head in one solver call.
+const MAX_HEADS: u32 = 8;
+
 const TEMPLATE: &str = include_str!("../../proofs/lean_yosys/Prove/Linklist.lean.in");
+const MULTI_TEMPLATE: &str = include_str!("../../proofs/lean_yosys/Prove/LinklistMulti.lean.in");
 const POOL_TEMPLATE: &str = include_str!("../../proofs/lean_yosys/Prove/LinklistPool.lean.in");
 
-/// A single-head queue: `insert_tail` and `delete_head` on a singly linked
-/// list, alone or after `alloc` and `free` on the same pool.
+/// A queue: `insert_tail` and `delete_head` on a singly linked list, alone,
+/// after `alloc` and `free` on the same pool, or as several queues on one pool.
 pub(super) struct Shape {
     pub depth: u32,
     pub width: u32,
+    /// 1 for a single queue, else `NUM_HEADS`.
+    pub heads: u32,
     /// The list also declares `alloc` and `free`.
     pub pool: bool,
     low: bool,
@@ -42,11 +48,28 @@ impl Shape {
         if !matches!(l.kind, LinklistKind::Singly) || !l.track_tail {
             bail!("arch prove supports `kind singly` linklists with `track tail: true`");
         }
-        if l.params.iter().any(|p| p.name.name == "NUM_HEADS") {
-            bail!("arch prove supports single-head linklists, without NUM_HEADS");
-        }
+        let heads = match l.params.iter().find(|p| p.name.name == "NUM_HEADS") {
+            None => 1,
+            Some(p) => {
+                let heads = p
+                    .default
+                    .as_ref()
+                    .and_then(literal)
+                    .filter(|k| (2..=MAX_HEADS).contains(k) && k.is_power_of_two());
+                // A request for a head past the last one would index outside
+                // the head registers, which the emitted RTL leaves undefined.
+                heads.ok_or_else(|| {
+                    miette::miette!(
+                        "expected literal NUM_HEADS that is a power of two in 2..={MAX_HEADS}"
+                    )
+                })?
+            }
+        };
         let ops: Vec<_> = l.ops.iter().map(|op| op.name.name.as_str()).collect();
         let pool = ops == ["alloc", "free", "insert_tail", "delete_head"];
+        if pool && heads > 1 {
+            bail!("arch prove supports `op alloc` and `op free` on single-head linklists only");
+        }
         if !pool && ops != ["insert_tail", "delete_head"] {
             bail!(
                 "arch prove supports linklists with exactly `op insert_tail` then `op delete_head`, \
@@ -118,7 +141,9 @@ impl Shape {
                 "alloc" | "free" => 1,
                 _ => 2,
             };
-            if op.latency != latency || op.pipelined || op.ports.len() != ports.len() {
+            // With several heads each queue op also names its head.
+            let index = usize::from(heads > 1);
+            if op.latency != latency || op.pipelined || op.ports.len() != ports.len() + index {
                 bail!("unsupported ports or latency on op {}", op.name.name)
             }
             for (name, dir, bits) in ports {
@@ -136,6 +161,17 @@ impl Shape {
                 if !ok {
                     bail!("unsupported or missing port {name} on op {}", op.name.name)
                 }
+            }
+            let head = op.ports.iter().any(|p| {
+                p.name.name == "req_head_idx"
+                    && p.direction == Direction::In
+                    && matches!(&p.ty, TypeExpr::UInt(w) if literal(w) == Some(heads.ilog2()))
+            });
+            if heads > 1 && !head {
+                bail!(
+                    "unsupported or missing port req_head_idx on op {}",
+                    op.name.name
+                )
             }
             Ok(())
         };
@@ -182,6 +218,7 @@ impl Shape {
         Ok(Self {
             depth,
             width,
+            heads,
             pool,
             low,
             payload,
@@ -249,11 +286,53 @@ impl Shape {
         if self.pool {
             return self.pool_proof(&lookup);
         }
+        if self.heads > 1 {
+            return self.multi_proof(&lookup);
+        }
         self.fill(
             TEMPLATE
                 .replace("@NEXT@", &lookup("next_mem", "h", "handle"))
                 .replace("@DATA@", &lookup("data_mem", "h", "word"))
                 .replace("@FREE@", &lookup("fl_mem", "a", "handle")),
+        )
+    }
+
+    /// The proof for several queues on one pool. Each queue has its own head,
+    /// tail and length register, selected by a head index.
+    fn multi_proof(&self, lookup: &dyn Fn(&str, &str, &str) -> String) -> String {
+        let k = self.heads;
+        let bits = k.ilog2();
+        let (_, count) = widths(self.depth);
+        let sum = count + bits + 1;
+        let per_head = |reg: &str, cast: &str| {
+            let mut s = String::new();
+            for i in 0..k - 1 {
+                s.push_str(&format!(
+                    "bif a == {i} then {cast} («n__{reg}[{i}]» s) else "
+                ));
+            }
+            s + &format!("{cast} («n__{reg}[{}]» s)", k - 1)
+        };
+        let total = (0..k)
+            .map(|i| format!("(«n__length_r[{i}]» s).setWidth {sum}"))
+            .collect::<Vec<_>>()
+            .join(" + ");
+        let raw = if bits == 1 { "Bool" } else { "Head" };
+        let cast = if bits == 1 { "BitVec.ofBool x" } else { "x" };
+        self.fill(
+            MULTI_TEMPLATE
+                .replace("@NEXT@", &lookup("next_mem", "h", "handle"))
+                .replace("@DATA@", &lookup("data_mem", "h", "word"))
+                .replace("@FREE@", &lookup("fl_mem", "a", "handle"))
+                .replace("@HD@", &per_head("head_r", "handle"))
+                .replace("@TL@", &per_head("tail_r", "handle"))
+                .replace("@LEN@", &per_head("length_r", ""))
+                .replace("@SUM@", &total)
+                .replace("@KRAW@", raw)
+                .replace("@KCAST@", cast)
+                .replace("@KW@", &bits.to_string())
+                .replace("@SUMW@", &sum.to_string())
+                .replace("@HEADS@", &k.to_string()),
         )
     }
 

@@ -357,6 +357,13 @@ pub fn run(args: Args) -> Result<()> {
                      conservation and ordered payloads from accepted inserts to delete responses",
                     shape.depth, shape.width
                 )
+            } else if shape.heads > 1 {
+                format!(
+                    "(depth {}, width {}, {} heads) via Lean: reset, slot ownership, capacity, \
+                     pool status flags, two-cycle responses, and for each head conservation and \
+                     ordered payloads from its accepted inserts to its delete responses",
+                    shape.depth, shape.width, shape.heads
+                )
             } else {
                 format!(
                     "(depth {}, width {}) via Lean: reset, slot ownership, capacity, status \
