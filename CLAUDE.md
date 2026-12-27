@@ -232,6 +232,12 @@ Clock and Reset input ports are excluded (they're driven by the test harness lif
 
 A sibling flag `--check-uninit-ram` does the same for RAM cells — per-cell valid bitmap, `init:` cells pre-marked, warns once per RAM on the first read of an address that was never written. ROMs are exempt (they require `init:` at compile time). Both `--inputs-start-uninit` and `--check-uninit-ram` imply `--check-uninit`.
 
+### Rule checking (`assert` / `assume` / `cover`, on by default)
+
+`arch sim` checks every same-cycle `assert` and `assume` in a `module` at each rising clock edge while reset is inactive, on the values from before the edge (the sampling point of the emitted `assert property`). A false rule prints `ARCH-ERROR: ASSERTION FAILED: Module.rule` (`ASSUMPTION FAILED` for `assume`) and aborts. `cover` hits are counted and printed at exit as `ARCH-COVER: Module.rule: hit N times` / `never hit`. Turn it off with `--no-asserts`.
+
+Not checked: rules using `past` / `rose` / `fell` / `|=>` / `##N` (a note names them when the model is built), rules inside `fsm` / `pipeline` / other non-`module` constructs, the compiler's auto-emitted assertions, and thread-bearing modules under `--thread-sim parallel`. Use Verilator `--assert` on the emitted SV for those.
+
 ### Runtime bounds checking (always on)
 
 Out-of-range access is a hard-abort in arch sim, no flag needed. Three cases:
