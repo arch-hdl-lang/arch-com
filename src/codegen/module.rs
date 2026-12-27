@@ -477,11 +477,58 @@ impl<'a> Codegen<'a> {
                     declared_names.insert(w.name.name.clone());
                     // For bus-typed wires, also pre-populate flattened signal
                     // names so that inst auto-wire-decl doesn't duplicate them.
-                    if let TypeExpr::Named(id) = &w.ty {
-                        if let Some((Symbol::Bus(info), _)) = self.symbols.globals.get(&id.name) {
-                            let param_map = info.default_param_map();
-                            for (sname, _sdir, _sty) in info.effective_signals(&param_map) {
-                                declared_names.insert(format!("{}_{}", w.name.name, sname));
+                    // This must record every name the `WireDecl` emission arm
+                    // below declares (`<wire>_<sig>` plus the per-cell names
+                    // of a `Vec<Bus, N>` / `Vec<Vec<Bus, N>, M>` wire): the
+                    // inst output-wire pre-pass runs before that arm does.
+                    let (bus_id, dims): (Option<&Ident>, Vec<Option<u32>>) = match &w.ty {
+                        TypeExpr::Named(id) => (Some(id), Vec::new()),
+                        TypeExpr::Vec(elem, size) => match elem.as_ref() {
+                            TypeExpr::Named(id) => {
+                                (Some(id), vec![self.eval_const_u32(size, &m.params)])
+                            }
+                            TypeExpr::Vec(inner_elem, inner_size) => match inner_elem.as_ref() {
+                                TypeExpr::Named(id) => (
+                                    Some(id),
+                                    vec![
+                                        self.eval_const_u32(size, &m.params),
+                                        self.eval_const_u32(inner_size, &m.params),
+                                    ],
+                                ),
+                                _ => (None, Vec::new()),
+                            },
+                            _ => (None, Vec::new()),
+                        },
+                        _ => (None, Vec::new()),
+                    };
+                    let bus_info = bus_id.and_then(|id| match self.symbols.globals.get(&id.name) {
+                        Some((Symbol::Bus(info), _)) => Some(info),
+                        _ => None,
+                    });
+                    // An unevaluable Vec size is not flattened by the
+                    // emission arm either (it falls back to a plain wire).
+                    if let (Some(info), true) = (bus_info, dims.iter().all(Option::is_some)) {
+                        let mut cells: Vec<String> = vec![w.name.name.clone()];
+                        match dims.as_slice() {
+                            [Some(n)] => {
+                                cells.extend((0..*n).map(|i| format!("{}_{}", w.name.name, i)));
+                            }
+                            [Some(m_n), Some(n_n)] => {
+                                for i in 0..*m_n {
+                                    for j in 0..*n_n {
+                                        cells.push(format!("{}_{}_{}", w.name.name, i, j));
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
+                        let mut param_map = info.default_param_map();
+                        for pa in &w.bus_params {
+                            param_map.insert(pa.name.name.clone(), &pa.value);
+                        }
+                        for (sname, _sdir, _sty) in info.effective_signals(&param_map) {
+                            for cell in &cells {
+                                declared_names.insert(format!("{cell}_{sname}"));
                             }
                         }
                     }
@@ -505,7 +552,9 @@ impl<'a> Codegen<'a> {
         // (continuous assigns and always blocks evaluate based on
         // signal values regardless of textual order).
         //
-        // Verilator and iverilog accept either ordering.
+        // Verilator accepts either ordering; Icarus Verilog 13 is strict
+        // too ("Unable to bind wire/reg/memory ... Check for declaration
+        // after use").
         //
         // Comments interleaved with body items are emitted at their
         // original byte positions (`emit_comments_before`), which now
@@ -613,6 +662,65 @@ impl<'a> Codegen<'a> {
                     self.line(&format!("{} {}{};", ty_str, l.name.name, arr_suffix));
                     pre_emitted_let_names.insert(l.name.name.clone());
                 }
+            }
+        }
+
+        // Stage 4: inst output-wire decl pre-emit. An `inst` output connected
+        // to a name that is not otherwise declared gets an auto-declared
+        // `logic` wire. Declaring it at the inst (the `rest` bucket) put it
+        // after every reader in the decls bucket — `let out = w;` emits
+        // `assign out = w;` above `logic w;` — and after any `comb`/`seq`
+        // block written above the inst. Strict frontends (yosys-slang,
+        // Icarus Verilog 13) reject that as use before declaration, so all
+        // of these wires are declared here, in inst source order, ahead of
+        // every `assign`, block and instance. The wire types only reference
+        // parameters, so nothing they need is declared later.
+        for item in &body_items {
+            let ModuleBodyItem::Inst(inst) = item else {
+                continue;
+            };
+            // Auto-declare output wires that aren't already declared.
+            // Track newly-emitted names so a later inst that connects
+            // to the same parent-side bus wire skips re-declaration.
+            let mut just_added: Vec<String> = Vec::new();
+            self.emit_inst_output_wire_decls(inst, &declared_names);
+            // Collect names we added so subsequent insts know.
+            if let Some((Symbol::Module(info), _)) =
+                self.symbols.globals.get(&inst.module_name.name)
+            {
+                let module_ports = info.ports.clone();
+                for conn in &inst.connections {
+                    let Some(port) = module_ports
+                        .iter()
+                        .find(|p| p.name.name == conn.port_name.name)
+                    else {
+                        continue;
+                    };
+                    let Some(bi) = &port.bus_info else {
+                        continue;
+                    };
+                    let ExprKind::Ident(parent_name) = &conn.signal.kind else {
+                        continue;
+                    };
+                    let Some((Symbol::Bus(bus_info), _)) =
+                        self.symbols.globals.get(&bi.bus_name.name)
+                    else {
+                        continue;
+                    };
+                    let mut pm = bus_info.default_param_map();
+                    for pa in &bi.params {
+                        pm.insert(pa.name.name.clone(), &pa.value);
+                    }
+                    for (sname, _sdir, _ty) in bus_info.effective_signals(&pm) {
+                        just_added.push(format!("{parent_name}_{sname}"));
+                    }
+                    // Also mark the whole-bus parent name as "claimed"
+                    // so later code doesn't re-emit a scalar for it.
+                    just_added.push(parent_name.clone());
+                }
+            }
+            for n in just_added {
+                declared_names.insert(n);
             }
         }
 
@@ -858,52 +966,8 @@ impl<'a> Codegen<'a> {
                 ModuleBodyItem::CombBlock(cb) => self.emit_comb_block(cb),
                 ModuleBodyItem::RegBlock(rb) => self.emit_reg_block(rb, &m_clone),
                 ModuleBodyItem::LatchBlock(lb) => self.emit_latch_block(lb),
-                ModuleBodyItem::Inst(inst) => {
-                    // Auto-declare output wires that aren't already declared.
-                    // Track newly-emitted names so a later inst that connects
-                    // to the same parent-side bus wire skips re-declaration.
-                    let mut just_added: Vec<String> = Vec::new();
-                    self.emit_inst_output_wire_decls(inst, &declared_names);
-                    // Collect names we added so subsequent insts know.
-                    if let Some((Symbol::Module(info), _)) =
-                        self.symbols.globals.get(&inst.module_name.name)
-                    {
-                        let module_ports = info.ports.clone();
-                        for conn in &inst.connections {
-                            let Some(port) = module_ports
-                                .iter()
-                                .find(|p| p.name.name == conn.port_name.name)
-                            else {
-                                continue;
-                            };
-                            let Some(bi) = &port.bus_info else {
-                                continue;
-                            };
-                            let ExprKind::Ident(parent_name) = &conn.signal.kind else {
-                                continue;
-                            };
-                            let Some((Symbol::Bus(bus_info), _)) =
-                                self.symbols.globals.get(&bi.bus_name.name)
-                            else {
-                                continue;
-                            };
-                            let mut pm = bus_info.default_param_map();
-                            for pa in &bi.params {
-                                pm.insert(pa.name.name.clone(), &pa.value);
-                            }
-                            for (sname, _sdir, _ty) in bus_info.effective_signals(&pm) {
-                                just_added.push(format!("{parent_name}_{sname}"));
-                            }
-                            // Also mark the whole-bus parent name as "claimed"
-                            // so later code doesn't re-emit a scalar for it.
-                            just_added.push(parent_name.clone());
-                        }
-                    }
-                    for n in just_added {
-                        declared_names.insert(n);
-                    }
-                    self.emit_inst(inst);
-                }
+                // Output wires were declared by the pre-pass above.
+                ModuleBodyItem::Inst(inst) => self.emit_inst(inst),
                 ModuleBodyItem::PipeRegDecl(p) => {
                     self.emit_pipe_reg(p, &m_clone);
                 }
