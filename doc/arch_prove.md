@@ -921,11 +921,11 @@ target/debug/arch prove-equiv --power-up \
 **Theorem.** For each top, `GoldPower.independent` and `GatePower.independent`
 take two runs `x` and `y` of the same flattened model. `Pair x y` requires
 only that both follow the transition relation, that every input pin including
-`rst` has the same value in both runs on every cycle, and that `rst` is at
+the reset has the same value in both runs on every cycle, and that the reset is at
 its asserted level on the first N cycles. The states at cycle 0 are unrelated and arbitrary.
-The conclusion holds on every cycle from N on: `in_ready`, `out_valid` and
-the first-stage flush pin of the pipeline instance are equal, and `data_out`
-is equal whenever `out_valid` is high. There is no fairness premise, and
+The conclusion holds on every cycle from N on: every output of the top and
+the first-stage flush pin of the pipeline instance are equal, except that
+`data_out` is only required to be equal whenever `out_valid` is high. There is no fairness premise, and
 reset may be asserted again later.
 
 **Reset length.** `--reset-cycles N` (default 1, at most 8) sets N. A design
@@ -935,7 +935,21 @@ unchanged. Their `Run` leaves the state before its single reset edge free, so
 they already cover longer resets, but they still require the policy state to
 reach its reset value on one edge.
 
-**Reset kind and level.** The `rst` port of the top may be any
+**Port names and outputs.** The top's own ports need no fixed names. The
+clock and the reset are found by type, and the top must have exactly one
+`Clock` input and one `Reset` input. Other inputs are Bool, Bit or UInt.
+Every output must be Bool, Bit or a UInt of literal width, and every output
+is compared, so a top may have outputs beyond the handshake. An output is
+compared on every cycle unless it is paired with a valid:
+`--power-up-when OUT=VALID` (repeatable, applied to both tops) compares
+`OUT` only while the Bool output `VALID` is high. `VALID` must itself be
+compared on every cycle. `data_out` is paired with `out_valid` when a top has
+both names and no flag names `data_out`; a payload output under another name
+is compared on every cycle until it is paired. The final report lists, per
+top, what was compared and how. The ports of the pipeline itself keep the
+fixed names of the previous section.
+
+**Reset kind and level.** The reset port of the top may be any
 `Reset<Sync|Async, High|Low>`. The declared level sets the value the premise
 holds `rst` at, so an active-low top is held at 0. For `Reset<Async, ...>` the
 proof is over the clocked model that Yosys `async2sync` builds: `rst` is
@@ -1020,7 +1034,11 @@ does not cover the read, an unreset flag under a two-edge reset, a free register
 it is valid or only while it is invalid, and a two-edge reset. It also
 replays saved proofs with the `data_out` clause removed, with its
 `out_valid` qualification removed and with the guard mask removed, and
-checks that each change flips the result.
+checks that each change flips the result. A further test renames the clock,
+reset and outputs of both tops, releases the renamed reset in a saved proof
+(rejected), exports the guarded word as an extra output with and without its
+pairing (proved, rejected with the output named), and checks the rejected
+pairings and a second reset input.
 
 ```sh
 cargo test --test prove_equiv_cli power_up -- --include-ignored
@@ -2032,6 +2050,7 @@ grant history, reversed fixed priority, a stuck pointer and incorrect release.
 
 ```sh
 target/debug/arch prove tests/linklist_queue.arch --out-dir queue-proof
+target/debug/arch prove tests/linklist_queue6.arch
 target/debug/arch prove tests/cvdp/hw_task_queue.arch
 target/debug/arch prove examples/pkt_queue.arch --top TaskQueue
 cargo test --test prove_cli linklist -- --include-ignored
@@ -2040,7 +2059,7 @@ cargo test --test prove_cli linklist -- --include-ignored
 A `linklist` with exactly `op insert_tail` then `op delete_head` is a queue
 whose words sit in a shared pool and are chained through `_next_mem`. The
 proof covers `kind singly` with `track tail: true`, one head, a literal
-`DEPTH` of 4 or 8, a `UInt` payload of 1 to 64 bits, a synchronous reset,
+`DEPTH` from 2 to 128, a `UInt` payload of 1 to 64 bits, a synchronous reset,
 two-cycle ops and the `empty`, `full` and `length` ports. Other op sets,
 doubly linked and circular kinds and `NUM_HEADS` are refused before any tool
 runs.
@@ -2061,14 +2080,76 @@ accepted, and a delete in the cycle its response is valid.
   answered two cycles later.
 
 **Stored words.** The stored words are the linked nodes followed by an insert
-that holds a slot but is not linked yet. The i-th node is found by following
-`_next_mem` from the head i times, written out for the fixed depth so that
-the step obligations are bit-vector goals. The invariant states that the free
-list entries, the linked nodes and a slot awaiting its link are pairwise
-distinct, that the tail register names the last linked node, and that a busy
-delete holds the head and its word. One step is lifted to lists by
-`YosysLean.Fifo.shift`, and to runs by the same history lemmas as the FIFO
-proof.
+that holds a slot but is not linked yet. The linked nodes are the list reached
+by following `_next_mem` from the head, once per linked word.
+
+The proof has two parts.
+
+- **One clock step, by the solver.** `Linklist.transfer` states what one step
+  does to each register, to the link and the word of one arbitrary slot, and
+  to one arbitrary free-list entry. `Linklist.clear` states that reset leaves
+  every slot on the free list once. Neither names the other slots, so the
+  goals grow with the size of the memories and not with the number of pairs
+  of slots.
+- **The list, by induction in Lean.** The invariant `Linklist.Inv` states that
+  the free entries, the linked nodes and a slot awaiting its link form one
+  list in which no handle occurs twice and every handle is below `DEPTH`, that
+  the tail register names the last linked node, and that a busy delete holds
+  the head and its word. One step moves slots between the three groups, so
+  the new list is a rearrangement of the old one and has no repeats either.
+  Writing the successor of the tail appends one node, because the tail occurs
+  once among the linked nodes. This part is the same text at every depth.
+
+One step is lifted to runs by the same history lemmas as the FIFO proof.
+
+**Depth.** Any literal `DEPTH` from 2 to 128 is accepted, a power of two or
+not. The free-list pointers wrap at `DEPTH`, so the solver invariant
+`Linklist.Safe` states that both pointers are below `DEPTH` and that the write
+pointer is the read pointer plus the free count wrapped at `DEPTH`. A handle at
+or above `DEPTH` names no slot, so the step facts about a slot hold for
+handles below `DEPTH`, and the list invariant keeps every free entry, linked
+node and slot awaiting its link below `DEPTH`. With six slots the pointers as
+they were before they wrapped at `DEPTH` are rejected: the step obligation
+fails with a counterexample. A depth of 2 has one-bit handles, which Yosys
+exports as `Bool`; the proof converts them, and a one-bit payload likewise.
+
+Measured one proof at a time on one machine, CPU time and peak memory for the
+whole `arch prove` run:
+
+| `DEPTH` | payload bits | CPU time | peak memory |
+|---|---|---|---|
+| 2 | 1 | 5 s | 1.5 GB |
+| 2 | 8 | 5 s | 1.5 GB |
+| 3 | 8 | 5 s | 1.5 GB |
+| 4 | 8 | 5 s | 1.5 GB |
+| 6 | 8 | 6 s | 1.5 GB |
+| 7 | 8 | 6 s | 1.5 GB |
+| 8 | 8 | 7 s | 1.5 GB |
+| 16 | 8 | 9 s | 1.6 GB |
+| 16 | 64 | 11 s | 1.7 GB |
+| 32 | 8 | 18 s | 1.8 GB |
+| 37 | 64 | 32 s | 2.0 GB |
+| 63 | 64 | 62 s | 2.6 GB |
+| 64 | 8 | 49 s | 2.5 GB |
+| 64 | 64 | 62 s | 2.7 GB |
+| 100 | 8 | 131 s | 3.6 GB |
+| 127 | 64 | 227 s | 4.5 GB |
+| 128 | 8 | 187 s | 3.2 GB |
+| 128 | 64 | 201 s | 5.1 GB |
+
+These runs shared the machine with other jobs (load average 30 to 70). A run
+of the proof as it stood one change earlier, with two fewer facts in the step
+statement and the machine less loaded, took 4 s at depth 16, 36 s at depth
+64, and at depth 128 100 s with 8-bit words and 153 s with 64-bit words.
+
+Lean runs with a 512 MB stack, which depth 128 needs: it fails with 128 MB.
+The step obligation has a 600 s solver budget. Depths above 128 were not
+measured and are refused before any tool runs.
+
+An earlier form of this proof named the i-th node for every i and stated that
+all pairs of slots differ. Its cost grew with the square of the depth: 17 s at
+depth 8, 140 s and 3.8 GB at depth 16, and no result at depth 20 within 120 s
+of solver time.
 
 **The payload type.** Yosys does not read `parameter type`, so the proof
 replaces the payload type name in the emitted text with its width. Nothing
@@ -2089,17 +2170,17 @@ unchanged. `arch sim` applies the same handling, and
 The regression restores the old free-count update, removes the head
 forwarding, ignores the finishing delete when deciding whether an insert is
 first, freezes the tail, inverts the stored word, frees a linked slot, follows
-the wrong link, ties `full` low and adds a flag without reset. Each is
-rejected with a counterexample.
+the wrong link, writes a new link into a slot that is not the tail, resets
+the free list to one slot repeated, ties `full` low and adds a flag without
+reset. Each is rejected with a counterexample, at depth 4 and at depth 6.
 
-**Scope.** The proof takes about 4 seconds at depth 4 and 15 seconds at
-depth 8 with 32-bit words. The number of distinctness clauses grows with the
-square of the depth, and depth 16 was not measured. Depth 2 is refused
-because the generated proof does not type-check with one-bit handles. There is no
-fairness theorem: nothing is proved about a delete eventually being
-requested. Linklists with any other op set keep their sequential controllers
-and are not covered. Their controllers share the free count and head
-registers in the same way, so overlapping ops on them are unverified.
+**Scope.** This is one proof run per depth, with the same proof text, and
+not one theorem for all depths: the solver still reads the memories of the
+depth at hand. There is no fairness theorem: nothing is proved about a delete
+eventually being requested. Linklists with any other op set keep their
+sequential controllers and are not covered. Their controllers share the free
+count and head registers in the same way, so overlapping ops on them are
+unverified.
 
 ## FIFOs
 

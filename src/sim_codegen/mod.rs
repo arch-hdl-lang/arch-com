@@ -71,6 +71,104 @@ pub struct SimModel {
     pub impl_: String,
 }
 
+/// Label of a rule, as the SV backend names it.
+fn rule_label(a: &AssertDecl) -> String {
+    match (&a.name, &a.kind) {
+        (Some(n), _) => n.name.clone(),
+        (None, AssertKind::Assert) => "_assert_anon".to_string(),
+        (None, AssertKind::Cover) => "_cover_anon".to_string(),
+        (None, AssertKind::Assume) => "_assume_anon".to_string(),
+    }
+}
+
+/// Walk a rule. Returns false when it holds a form that cannot be checked
+/// as one boolean at a clock edge — one that looks at another cycle
+/// (`past`, `rose`, `fell`, `|=>`, `##N`), or one with no value of its own
+/// here (`todo!`, a pipelined call, a statement-bodied `match`). Every plain
+/// name the rule reads is added to `names`. The match has no catch-all arm,
+/// so a new expression form has to be classified here before it compiles.
+fn rule_scan(expr: &Expr, names: &mut Vec<String>) -> bool {
+    let mut all = |es: &[&Expr]| {
+        let mut ok = true;
+        for e in es {
+            ok &= rule_scan(e, names);
+        }
+        ok
+    };
+    match &expr.kind {
+        ExprKind::Literal(_) | ExprKind::Bool(_) | ExprKind::EnumVariant(_, _) => true,
+        ExprKind::Ident(n) => {
+            names.push(n.clone());
+            true
+        }
+        ExprKind::SynthIdent(n, _) => {
+            names.push(n.clone());
+            true
+        }
+        ExprKind::Binary(op, a, b) => all(&[&**a, &**b]) && *op != BinOp::ImpliesNext,
+        ExprKind::Unary(_, e)
+        | ExprKind::FieldAccess(e, _)
+        | ExprKind::Cast(e, _)
+        | ExprKind::Clog2(e)
+        | ExprKind::Onehot(e)
+        | ExprKind::Signed(e)
+        | ExprKind::Unsigned(e)
+        | ExprKind::ScaledQuantize(e, _, _, _, _) => all(&[&**e]),
+        ExprKind::Index(a, b) | ExprKind::Repeat(a, b) => all(&[&**a, &**b]),
+        ExprKind::BitSlice(a, b, c)
+        | ExprKind::PartSelect(a, b, c, _)
+        | ExprKind::Ternary(a, b, c) => all(&[&**a, &**b, &**c]),
+        ExprKind::MethodCall(recv, _, args) => {
+            let mut es: Vec<&Expr> = vec![&**recv];
+            es.extend(args.iter());
+            all(&es)
+        }
+        ExprKind::Concat(es) => all(&es.iter().collect::<Vec<_>>()),
+        ExprKind::StructLiteral(_, fields) => {
+            all(&fields.iter().map(|f| &f.value).collect::<Vec<_>>())
+        }
+        ExprKind::ExprMatch(scrut, arms) => {
+            let mut es: Vec<&Expr> = vec![&**scrut];
+            for arm in arms {
+                // Enum-variant, name and wildcard patterns read no signal.
+                match &arm.pattern {
+                    Pattern::Literal(e) => es.push(e),
+                    Pattern::Ident(_) | Pattern::EnumVariant(_, _) | Pattern::Wildcard => {}
+                }
+                es.push(&arm.value);
+            }
+            all(&es)
+        }
+        ExprKind::Inside(e, members) => {
+            let mut es: Vec<&Expr> = vec![&**e];
+            for m in members {
+                match m {
+                    InsideMember::Single(x) => es.push(x),
+                    InsideMember::Range(lo, hi) => es.extend([lo, hi]),
+                }
+            }
+            all(&es)
+        }
+        ExprKind::FunctionCall(name, args) => {
+            all(&args.iter().collect::<Vec<_>>())
+                && !matches!(name.as_str(), "past" | "rose" | "fell")
+        }
+        ExprKind::SvaNext(_, e) | ExprKind::LatencyAt(e, _) => {
+            all(&[&**e]);
+            false
+        }
+        ExprKind::PipelinedCall(_, args, _) => {
+            all(&args.iter().collect::<Vec<_>>());
+            false
+        }
+        ExprKind::Match(scrut, _) => {
+            all(&[&**scrut]);
+            false
+        }
+        ExprKind::Todo => false,
+    }
+}
+
 pub struct SimCodegen<'a> {
     symbols: &'a SymbolTable,
     source: &'a SourceFile,
@@ -80,6 +178,8 @@ pub struct SimCodegen<'a> {
     inputs_start_uninit: bool,
     check_uninit_ram: bool,
     cdc_random: bool,
+    /// Check module `assert` / `assume` rules and count `cover` hits.
+    check_rules: bool,
     debug: bool,
     debug_depth: u32,
     debug_fsm: bool,
@@ -2075,8 +2175,80 @@ impl<'a> SimCodegen<'a> {
             ));
         }
         h.push_str("  }\n\n");
+        // Rules `arch sim` checks at run time: same-cycle `assert` /
+        // `assume` / `cover` (with `|->`) in a module that has a clock port.
+        // Forms that look at another cycle are left to the SV and formal
+        // backends, and `assert<bound_err>` is specification-only.
+        let rule_clk: Option<String> = m
+            .ports
+            .iter()
+            .find(|p| matches!(&p.ty, TypeExpr::Clock(_)))
+            .map(|p| p.name.name.clone());
+        let mut checked_rules: Vec<&AssertDecl> = Vec::new();
+        if self.check_rules && rule_clk.is_some() {
+            let mut other_cycle: Vec<String> = Vec::new();
+            let mut unmodelled: Vec<String> = Vec::new();
+            for item in &m.body {
+                let ModuleBodyItem::Assert(a) = item else {
+                    continue;
+                };
+                if a.engine == crate::ast::AssertEngine::BoundErr {
+                    continue;
+                }
+                // A rule may name a signal that exists only in the emitted
+                // SV (a credit channel's `__chwire_*` counters, say). The
+                // model has no such member, so the rule is left unchecked.
+                let mut names = Vec::new();
+                let same_cycle = rule_scan(&a.expr, &mut names);
+                let modelled = names.iter().all(|n| {
+                    reg_names.contains(n)
+                        || port_names.contains(n)
+                        || let_names.contains(n)
+                        || bus_port_names.contains(n)
+                        || widths.contains_key(n)
+                        || decl_types.contains_key(n)
+                        || let_values.contains_key(n)
+                        || m.params.iter().any(|p| p.name.name == *n)
+                });
+                if !same_cycle {
+                    other_cycle.push(rule_label(a));
+                } else if !modelled {
+                    unmodelled.push(rule_label(a));
+                } else {
+                    checked_rules.push(a);
+                }
+            }
+            if !other_cycle.is_empty() {
+                eprintln!(
+                    "note: arch sim checks same-cycle rules only (not `past`, `rose`, `fell`, \
+                     `|=>`, `##N`); not checked in `{}`: {}",
+                    m.name.name,
+                    other_cycle.join(", ")
+                );
+            }
+            if !unmodelled.is_empty() {
+                eprintln!(
+                    "note: arch sim does not check rules that name a signal its model \
+                     does not hold; not checked in `{}`: {}",
+                    m.name.name,
+                    unmodelled.join(", ")
+                );
+            }
+        }
         // All members public for pybind11/testbench signal inspection
         h.push_str("public:\n");
+        {
+            let mut seen = std::collections::BTreeSet::new();
+            for a in &checked_rules {
+                let label = rule_label(a);
+                if a.kind == AssertKind::Cover && seen.insert(label.clone()) {
+                    h.push_str(&format!(
+                        "  unsigned long long* _cover_{label} = _arch_cover_slot(\"{}.{label}\");\n",
+                        m.name.name
+                    ));
+                }
+            }
+        }
         for c in &all_clks {
             h.push_str(&format!("  uint8_t _clk_prev_{c};\n"));
         }
@@ -2648,6 +2820,60 @@ impl<'a> SimCodegen<'a> {
             cpp.push_str(&format!("  _rising_{c} = ({c} && !_clk_prev_{c});\n"));
             cpp.push_str(&format!("  _falling_{c} = (!{c} && _clk_prev_{c});\n"));
             cpp.push_str(&format!("  _clk_prev_{c} = {c};\n"));
+        }
+
+        // Rules: check `assert` / `assume` and count `cover` at the rising
+        // edge of the module's clock, on the settled values from before the
+        // edge and only while reset is inactive — the clock, reset and
+        // sampling point of the `assert property` the SV backend emits.
+        // This runs before any register commits and before any child's
+        // posedge, so every name still holds its pre-edge value.
+        if let Some(clk) = rule_clk.as_deref() {
+            let ctx_rule = Ctx::new(
+                &reg_names,
+                &port_names,
+                &let_names,
+                &inst_names,
+                &wide_names,
+                &widths,
+                &enum_map,
+                &bus_port_names,
+            )
+            .with_signed_names(&signed_names)
+            .with_function_names(function_names)
+            .with_float_names(&float_names)
+            .with_decl_types(&decl_types, &struct_defs)
+            .with_reset_levels(&reset_levels)
+            .with_vec_names(&vec_reg_names)
+            .with_vec_2d_names(&vec_2d_names)
+            .with_vec_sizes(&vec_sizes)
+            .with_block_helpers(Some(&block_helpers))
+            .with_let_values(&let_values)
+            .with_params(&m.params);
+            let live = match crate::codegen::Codegen::rst_active_from_ports(&m.ports) {
+                Some(rst) => format!("_rising_{clk} && !({rst})"),
+                None => format!("_rising_{clk}"),
+            };
+            let mut body = String::new();
+            for a in &checked_rules {
+                let cond = cpp_condition(&a.expr, &ctx_rule);
+                let label = rule_label(a);
+                let name = format!("{}.{label}", m.name.name);
+                match a.kind {
+                    AssertKind::Cover => body.push_str(&format!(
+                        "    if (static_cast<bool>({cond})) ++*_cover_{label};\n"
+                    )),
+                    AssertKind::Assert => body.push_str(&format!(
+                        "    if (!({cond})) _arch_rule_abort(\"ASSERTION\", \"{name}\");\n"
+                    )),
+                    AssertKind::Assume => body.push_str(&format!(
+                        "    if (!({cond})) _arch_rule_abort(\"ASSUMPTION\", \"{name}\");\n"
+                    )),
+                }
+            }
+            if !body.is_empty() {
+                cpp.push_str(&format!("  if ({live}) {{\n{body}  }}\n"));
+            }
         }
 
         let reg_blocks: Vec<&RegBlock> = m

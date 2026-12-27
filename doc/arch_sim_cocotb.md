@@ -258,6 +258,11 @@ The most important portability difference is two-state startup. Use
 `--inputs-start-uninit` and `--check-uninit-ram` when a test should detect
 forgotten input or memory initialization.
 
+Rule checks are on under `--pybind` as in any `arch sim` run: a false
+same-cycle `assert` / `assume` prints `ARCH-ERROR: ASSERTION FAILED:
+Module.rule` and aborts the process — the Python interpreter exits with it,
+no Python exception is raised. Pass `--no-asserts` to run without the checks.
+
 ## Troubleshooting
 
 - `pybind11 not found`: install it into the `python3` environment invoked by
