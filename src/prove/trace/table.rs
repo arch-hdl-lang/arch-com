@@ -441,15 +441,18 @@ pub(super) fn table(
             })
             .collect()
     };
-    let labels = merge(&mut rows, inputs, &cells);
+    // A word that joins another row must not come back as a row of its own.
+    let listed = rows.clone();
+    let mut labels = merge(&mut rows, inputs, &cells);
     // A register can live in a field a Yosys pass renamed, under its own net.
     let named = rows.len();
     for (name, _) in &wave.signals {
         let name = name.as_str();
-        if !name.contains(['.', '$']) && !clocks.contains(&name) && !rows.contains(&name) {
+        if !name.contains(['.', '$']) && !clocks.contains(&name) && !listed.contains(&name) {
             rows.push(name);
         }
     }
+    labels.extend(merge(&mut rows, named, &cells));
     // Drop those first, then inputs, when the design has many signals.
     let excess = rows.len().saturating_sub(ROWS);
     let others = excess.min(rows.len() - named);
@@ -717,6 +720,44 @@ b10 n2
                 vec!["ram.mem[0..1]", "0x0", "0x0"],
                 vec!["ram.mem[2]", "0x0", "0xff"],
                 vec!["ram.mem[3]", "0x0", "0x0"],
+            ]
+        );
+    }
+
+    // Words of a memory at the top of the model have no path, like any
+    // other top-level signal. A merged word must not be listed again.
+    #[test]
+    fn merged_top_level_words_are_not_repeated() {
+        let mut smt = "; yosys-smt2-module Ram\n".to_owned();
+        let mut vcd = "$var integer 32 t smt_step $end\n$scope module Ram $end\n".to_owned();
+        for word in 0..3 {
+            smt += &format!(
+                "(declare-fun |Ram#{word}| (|Ram_s|) (_ BitVec 8)) ; \\mem[{word}]\n\
+                 (define-fun |Ram_n mem[{word}]| ((state |Ram_s|)) (_ BitVec 8) \
+                 (|Ram#{word}| state))\n"
+            );
+            vcd += &format!("$var wire 8 m{word} mem<{word}> $end\n");
+        }
+        vcd += "$upscope $end\n$enddefinitions $end\n\
+            #0\nb0 t\nb0 m0\nb1 m1\nb1 m2\n#5\n#10\nb1 t\n#15\n";
+        let assigns: Vec<Assign> = (0..3)
+            .map(|field| Assign {
+                field,
+                back: 0,
+                value: Value::Bool(false),
+            })
+            .collect();
+        let text = table(&vcd, &smt, &nets(&smt).unwrap(), &assigns, 1).unwrap();
+        let rows: Vec<Vec<&str>> = text
+            .lines()
+            .map(|l| l.split_whitespace().collect())
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                vec!["cycle", "0", "1"],
+                vec!["mem[0]", "0x0", "0x0"],
+                vec!["mem[1..2]", "0x1", "0x1"],
             ]
         );
     }
