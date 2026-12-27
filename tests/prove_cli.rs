@@ -933,25 +933,40 @@ fn defs_file_is_checked_before_proving() {
 #[ignore = "requires Yosys and the Lean toolchain pinned in proofs/lean_yosys"]
 fn defs_that_misdescribe_the_pipeline_are_rejected() {
     let tmp = tempfile::tempdir().unwrap();
-    let good = std::fs::read_to_string(ADDER_DEFS).unwrap();
     let file = tmp.path().join("defs.lean");
-    for (from, to) in [
+    let cpu = "examples/cpu_pipeline.arch";
+    let cpu_defs = "examples/cpu_pipeline.defs.lean";
+    let stall = "def stall1 (s : State) := hazard s";
+    for (source, defs, from, to) in [
         // The offered sum is off by one.
         (
+            ADDER,
+            ADDER_DEFS,
             "(n_A s).setWidth 33 + (n_B s).setWidth 33⟩",
             "(n_A s).setWidth 33 + (n_B s).setWidth 33 + 1⟩",
         ),
         // The source is claimed never valid.
-        ("⟨n_start s,", "⟨false,"),
+        (ADDER, ADDER_DEFS, "⟨n_start s,", "⟨false,"),
         // The last stage drops the carry.
         (
+            ADDER,
+            ADDER_DEFS,
             "def data3 (s : State) := BitVec.ofBool (n_Co s) ++ n_S s",
             "def data3 (s : State) := BitVec.ofBool false ++ n_S s",
         ),
+        // A stage's stall condition is claimed never, then always, to hold.
+        (cpu, cpu_defs, stall, "def stall1 (s : State) := false"),
+        (cpu, cpu_defs, stall, "def stall1 (s : State) := true"),
     ] {
+        let good = std::fs::read_to_string(defs).unwrap();
         assert!(good.contains(from), "stale mutation: {from}");
         std::fs::write(&file, good.replace(from, to)).unwrap();
-        let out = arch().arg(ADDER).arg("--defs").arg(&file).output().unwrap();
+        let out = arch()
+            .arg(source)
+            .arg("--defs")
+            .arg(&file)
+            .output()
+            .unwrap();
         let ok = out.status.success();
         let log = report(out);
         assert!(!ok && !log.contains("PROVED"), "accepted {to}: {log}");
