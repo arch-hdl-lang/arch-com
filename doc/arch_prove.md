@@ -593,6 +593,19 @@ with `yosys-smtbmc`:
 - **no search**, with the reason. The assignment must map completely to
   public nets of one model.
 
+A model with no reset input and no run from reset in its proof, such as a
+stand-alone RAM, is handled on its own. When the failed theorem assumes
+nothing of its states but one step between them, the reported states are
+replayed from power-up with nothing assumed:
+
+- **fails one step after a power-up state** (or **in a power-up state** for a
+  theorem over one state), with a waveform and the printed run. Cycle 0 is
+  the state Lean reported. Other variables of the theorem, such as an
+  address, are listed under the run.
+
+If the model cannot power up in that state, the verdict is **no search** with
+that reason.
+
 A verdict with no run to print names the state Lean reported, one row per
 signal and one column per state:
 

@@ -74,6 +74,11 @@ enum Verdict {
     },
     /// The obligation holds at every cycle up to this depth.
     Holds(u32),
+    /// In a model without a reset run, the reported states are a run from power-up.
+    PowerStep {
+        cycle: u32,
+        vcd: PathBuf,
+    },
 }
 
 #[derive(Debug, PartialEq, Clone)]
@@ -303,6 +308,80 @@ struct Site {
     reset: Result<Reset, String>,
     /// The theorem destructures `s` before `t`, so `✝¹` names the earlier state.
     ordered: bool,
+    /// The number of states (1 or 2) of a theorem that assumes nothing of them
+    /// but one step between them, in a model with no `Run`. Any power-up state
+    /// then starts a run.
+    free: Option<u32>,
+}
+
+/// The number of states a theorem header binds, when it has no premise on
+/// them but `s_t s t`. The header runs from `theorem` to the tactic block.
+fn unguarded(header: &str) -> Option<u32> {
+    let (head, _) = header.split_once(":=")?;
+    // A binder this does not read, or a premise inside the statement.
+    if head.contains(['{', '[', '∀', '∃', '→']) || head.contains("->") {
+        return None;
+    }
+    let mut states: Vec<&str> = Vec::new();
+    let mut types: Vec<&str> = Vec::new();
+    let mut depth = 0;
+    let mut open = 0;
+    for (i, c) in head.char_indices() {
+        match c {
+            '(' => {
+                if depth == 0 {
+                    open = i + 1;
+                }
+                depth += 1;
+            }
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    if let Some((names, kind)) = head[open..i].split_once(" : ") {
+                        if kind.trim() == "State" {
+                            states.extend(names.split_whitespace());
+                        } else {
+                            types.push(kind.trim());
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let step = match states[..] {
+        [_] => None,
+        [s, t] => Some(format!("s_t {s} {t}")),
+        _ => return None,
+    };
+    let names = |kind: &str| {
+        kind.split(|c: char| !c.is_alphanumeric() && c != '_')
+            .any(|word| states.contains(&word))
+    };
+    types
+        .iter()
+        .all(|kind| Some(*kind) == step.as_deref() || !names(kind))
+        .then_some(states.len() as u32)
+}
+
+/// Whether the model has no input that reads as a reset.
+fn resetless(dir: &Path, site: &Site) -> bool {
+    fs::read_to_string(dir.join(&site.model)).is_ok_and(|smt| {
+        !smt.lines()
+            .filter_map(|l| l.strip_prefix("; yosys-smt2-input "))
+            .any(|input| {
+                let name = input.to_ascii_lowercase();
+                name.contains("rst") || name.contains("reset")
+            })
+    })
+}
+
+/// Whether a name Lean assigned is a variable of the theorem and not a state
+/// field this could not read.
+fn variable(name: &str) -> bool {
+    !name
+        .strip_prefix('v')
+        .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
 }
 
 fn paths(lean: &str) -> Vec<Vec<&str>> {
@@ -425,11 +504,13 @@ fn site(lean: &str, line: usize) -> Result<Site, String> {
         (Some(s), Some(t)) => s < t,
         _ => false,
     };
+    let runs = (0..lines.len()).any(|i| member[i] && lines[i].starts_with("structure Run "));
     Ok(Site {
         theorem: format!("{}.{name}", here.join(".")),
         model: model.to_owned(),
         reset: convention(&lines, &member),
         ordered,
+        free: unguarded(&body).filter(|_| !runs),
     })
 }
 
@@ -910,6 +991,15 @@ fn describe(label: &str, verdict: &Verdict) -> String {
                 Err(reason) => format!("no waveform ({reason})"),
             }
         ),
+        Verdict::PowerStep { cycle, vcd } => format!(
+            "TRACE {label}: the obligation fails {} a power-up state, waveform {}\n  This model \
+             has no reset input, and the theorem assumes nothing of its state{}. Cycle 0 is \
+             the state Lean reported, which the model can power up in.\n  \
+             Check the run against any interface assumption the proof makes.",
+            if *cycle == 0 { "in" } else { "one step after" },
+            vcd.display(),
+            if *cycle == 0 { "" } else { " before the step" },
+        ),
         Verdict::Holds(depth) => format!(
             "TRACE {label}: the obligation holds at every cycle from 1 to {depth} after reset.\n  \
              The state Lean reported is therefore not reached within that depth. This points \
@@ -1013,6 +1103,27 @@ pub fn report(project: &Path, proof: &Path, log: &str, plan: &Plan) -> Vec<Strin
                 named = assigns;
                 Verdict::Violated { cycle, vcd }
             }
+            (
+                None,
+                Ok(
+                    s @ Site {
+                        free: Some(states), ..
+                    },
+                ),
+                _,
+            ) if !failure.spurious
+                && !failure.state.is_empty()
+                && failure.free.iter().all(|(name, _)| variable(name))
+                && resetless(dir, s) =>
+            {
+                match bounded::power_step(dir, s, &failure.state, *states, &stem) {
+                    Ok((cycle, vcd)) => {
+                        named.clone_from(&failure.state);
+                        Verdict::PowerStep { cycle, vcd }
+                    }
+                    Err(reason) => Verdict::NotRun(reason),
+                }
+            }
             (_, Err(e), _) | (_, _, Err(e)) => Verdict::NotRun(e.clone()),
             (_, Ok(s), Ok(c)) => {
                 named.clone_from(c);
@@ -1023,6 +1134,7 @@ pub fn report(project: &Path, proof: &Path, log: &str, plan: &Plan) -> Vec<Strin
         let run = match (&verdict, place) {
             (
                 Verdict::Reached { vcd, cycle }
+                | Verdict::PowerStep { vcd, cycle }
                 | Verdict::Violated {
                     vcd: Ok(vcd),
                     cycle,
@@ -1060,11 +1172,23 @@ pub fn report(project: &Path, proof: &Path, log: &str, plan: &Plan) -> Vec<Strin
                 cycle,
                 vcd: vcd.map(&mut save),
             },
+            Verdict::PowerStep { cycle, vcd } => Verdict::PowerStep {
+                cycle,
+                vcd: save(vcd),
+            },
             v => v,
         };
         let mut text = describe(&label, &verdict);
         if let Some(run) = run {
             text += &shown(&mut runs, &label, run);
+            if matches!(verdict, Verdict::PowerStep { .. }) && !failure.free.is_empty() {
+                let free: Vec<String> = failure
+                    .free
+                    .iter()
+                    .map(|(name, value)| format!("{name} = {value}"))
+                    .collect();
+                text += &format!("\n  Other variables: {}", free.join(", "));
+            }
         } else if let (Ok(s), false) = (place, failure.spurious) {
             // With no run to print, name the state Lean reported.
             let state = fs::read_to_string(dir.join(&s.model)).ok().and_then(|smt| {
@@ -1086,6 +1210,26 @@ pub fn report(project: &Path, proof: &Path, log: &str, plan: &Plan) -> Vec<Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_bare_step_theorem_is_unguarded() {
+        let bare = "theorem ram_step (s t : State) (a : Addr) (step : s_t s t) :\n    \
+                    reply t = (bif readEn s then word s a else reply s) := by\n";
+        assert_eq!(unguarded(bare), Some(2));
+        let one = "theorem pins (s : State) :\n    n_a s = n_b s := by\n";
+        assert_eq!(unguarded(one), Some(1));
+        assert!(variable("a") && variable("valid") && !variable("v3✝") && !variable("v12"));
+        for guarded in [
+            "theorem a (s t : State) (step : s_t s t) (inv : Inv s) : Inv t := by\n",
+            "theorem b (s t : State) (step : s_t t s) : n_a t = n_b t := by\n",
+            "theorem c (s : State) (h : n_a s = true) : n_b s = true := by\n",
+            "theorem d {m : Nat → State} (a : Addr) : True := by\n",
+            "theorem e (r : Run z) : True := by\n",
+            "theorem f (s t : State) (step : s_t s t) : valid s = true → valid t = true := by\n",
+        ] {
+            assert_eq!(unguarded(guarded), None, "{guarded}");
+        }
+    }
 
     #[test]
     fn equal_runs_print_once() {
@@ -1371,6 +1515,7 @@ endmodule
                 high: true,
             }),
             ordered: true,
+            free: None,
         };
         let count = |value: u32, earlier: bool| Assign {
             field: n,
