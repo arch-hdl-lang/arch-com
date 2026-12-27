@@ -12,14 +12,15 @@ fn widths(depth: u32) -> (u32, u32) {
     )
 }
 
-/// Largest depth measured to prove at the widest payload (about 100 s of
-/// CPU time and 4.5 GB at depth 16, width 64). See doc/arch_prove.md.
-const MAX_DEPTH: u32 = 16;
+/// Largest depth measured to prove at the widest payload (150 to 200 s of
+/// CPU time and 5 GB at depth 128, width 64). See doc/arch_prove.md.
+const MAX_DEPTH: u32 = 128;
 
-/// Depth limit for a queue that shares its pool with `alloc` and `free`: the
-/// held handles add a case per slot. Depth 12 took 117 s of CPU time; depth
-/// 16 proved too, in 333 s, which leaves little of the 600 s solver budget
-/// on a busy machine. See doc/arch_prove.md.
+/// Depth limit for a queue that shares its pool with `alloc` and `free`.
+/// Its proof still writes out every node and every pair of slot owners, and
+/// the held handles add a case per slot. Depth 12 took 117 s of CPU time;
+/// depth 16 proved too, in 333 s, which leaves little of the 600 s solver
+/// budget on a busy machine. See doc/arch_prove.md.
 const MAX_POOL_DEPTH: u32 = 12;
 
 const TEMPLATE: &str = include_str!("../../proofs/lean_yosys/Prove/Linklist.lean.in");
@@ -64,9 +65,15 @@ impl Shape {
             bail!("expected literal DEPTH in 2..={max_depth}: one slot has no handle bits");
         }
         if depth > max_depth {
+            if pool {
+                bail!(
+                    "expected literal DEPTH in 2..={max_depth}: the proof writes out every \
+                     node and slot pair, and larger depths are outside the measured solver budget"
+                );
+            }
             bail!(
-                "expected literal DEPTH in 2..={max_depth}: the proof writes out every node \
-                 and slot pair, and larger depths are outside the measured solver budget"
+                "expected literal DEPTH in 2..={max_depth}: the solver reads every memory \
+                 word, and no larger depth has been measured to prove"
             );
         }
         let Some((payload, width)) = l.params.iter().find_map(|p| match &p.kind {
@@ -239,6 +246,21 @@ impl Shape {
             }
             s + &format!("{cast} («n__{mem}[{}]» s)", d - 1)
         };
+        if self.pool {
+            return self.pool_proof(&lookup);
+        }
+        self.fill(
+            TEMPLATE
+                .replace("@NEXT@", &lookup("next_mem", "h", "handle"))
+                .replace("@DATA@", &lookup("data_mem", "h", "word"))
+                .replace("@FREE@", &lookup("fl_mem", "a", "handle")),
+        )
+    }
+
+    /// The proof for a queue that shares its pool with `alloc` and `free`.
+    /// A handle held through `alloc` is one more kind of slot owner.
+    fn pool_proof(&self, lookup: &dyn Fn(&str, &str, &str) -> String) -> String {
+        let d = self.depth;
         let mut nodes = String::new();
         for i in 1..d {
             nodes.push_str(&format!(
@@ -266,39 +288,6 @@ impl Shape {
             ));
         }
         items.push(("inserting s".into(), "fresh s".into()));
-        if self.pool {
-            return self.pool_proof(&lookup, &nodes, items);
-        }
-        // A handle outside the pool would name no slot when the depth is
-        // not a power of two.
-        let mut distinct: Vec<String> = items
-            .iter()
-            .map(|(guard, handle)| format!("(!{guard} || inPool ({handle}))"))
-            .collect();
-        for (x, a) in items.iter().enumerate() {
-            for b in &items[x + 1..] {
-                distinct.push(format!("(!({} && {}) || {} != {})", a.0, b.0, a.1, b.1));
-            }
-        }
-        self.fill(
-            TEMPLATE
-                .replace("@NEXT@", &lookup("next_mem", "h", "handle"))
-                .replace("@DATA@", &lookup("data_mem", "h", "word"))
-                .replace("@FREE@", &lookup("fl_mem", "a", "handle"))
-                .replace("@NODES@", &nodes)
-                .replace("@DISTINCT@", &distinct.join(" &&\n  ")),
-        )
-    }
-
-    /// The proof for a queue that shares its pool with `alloc` and `free`.
-    /// A handle held through `alloc` is one more kind of slot owner.
-    fn pool_proof(
-        &self,
-        lookup: &dyn Fn(&str, &str, &str) -> String,
-        nodes: &str,
-        mut items: Vec<(String, String)>,
-    ) -> String {
-        let d = self.depth;
         let chain = |each: &dyn Fn(u32) -> String| {
             let mut s = String::new();
             for v in 0..d - 1 {
@@ -341,7 +330,7 @@ impl Shape {
                 .replace("@NEXT@", &lookup("next_mem", "h", "handle"))
                 .replace("@DATA@", &lookup("data_mem", "h", "word"))
                 .replace("@FREE@", &lookup("fl_mem", "a", "handle"))
-                .replace("@NODES@", nodes)
+                .replace("@NODES@", &nodes)
                 .replace("@MASKBIT@", &chain(&|v| format!("a.getLsbD {v}")))
                 .replace("@ONEHOT@", &chain(&|v| format!("{}", 1u32 << v)))
                 .replace("@POPULATION@", &population.join(" + "))

@@ -55,7 +55,7 @@ theorem drained (r : Fifo.Run x) (u : Linklist.Run y) (m n : Nat)
   have fifo : Fifo.queue (Fifo.atCycle x m) = [] :=
     List.eq_nil_of_length_eq_zero (by simp [Fifo.queue, a])
   have list : Linklist.queue (Linklist.atCycle y n) = [] :=
-    List.eq_nil_of_length_eq_zero (by simp [Linklist.queue, b])
+    List.eq_nil_of_length_eq_zero (by simp [Linklist.queue_length (Linklist.bound u n), b])
   simpa [fifo, list] using h
 
 /-- One direction of progress: a FIFO with a fair sink that has accepted what

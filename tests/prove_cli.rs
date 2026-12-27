@@ -85,7 +85,7 @@ fn rejects_unsupported_targets_before_starting_tools() {
     }
     // A linklist queue is proved for depths 2 to LINKLIST_MAX_DEPTH.
     let tmp = tempfile::tempdir().unwrap();
-    for depth in [1, LINKLIST_MAX_DEPTH + 1, 32] {
+    for depth in [1, LINKLIST_MAX_DEPTH + 1] {
         let file = tmp.path().join(format!("queue{depth}.arch"));
         let rtl = linklist_queue(include_str!("linklist_queue6.arch"), depth, 8);
         std::fs::write(&file, rtl).unwrap();
@@ -152,9 +152,8 @@ fn fifo_rtl_proofs_and_mutation() {
 #[ignore = "requires Yosys and the Lean toolchain pinned in proofs/lean_yosys"]
 fn linklist_queue_proofs_and_mutations() {
     let tmp = tempfile::tempdir().unwrap();
-    // Depths around the fixtures: one-bit handles and payload, a count that
-    // fills its register (3 and 7), and the largest accepted depth.
-    let six = include_str!("linklist_queue6.arch");
+    // Depths around the fixtures: one-bit handles and payload, and a count
+    // that fills its register (3 and 7).
     let mut cases: Vec<(String, String, &str, u32, u32)> = vec![
         ("tests/linklist_queue.arch", "LinkQueue", "LinkQueue", 4, 8),
         (
@@ -177,34 +176,11 @@ fn linklist_queue_proofs_and_mutations() {
         (source.to_string(), dir.to_string(), name, depth, width)
     })
     .collect();
-    for (depth, width) in [(2, 1), (3, 8), (7, 8), (LINKLIST_MAX_DEPTH, 8)] {
-        let file = tmp.path().join(format!("queue{depth}.arch"));
-        std::fs::write(&file, linklist_queue(six, depth, width)).unwrap();
-        cases.push((
-            file.to_str().unwrap().to_string(),
-            format!("Generated{depth}"),
-            "LinkQueue",
-            depth,
-            width,
-        ));
+    for (depth, width) in [(2, 1), (3, 8), (7, 8)] {
+        cases.push(generated_linklist_queue(tmp.path(), depth, width));
     }
     for (source, dir, name, depth, width) in &cases {
-        let out = arch()
-            .args([source.as_str(), "--out-dir"])
-            .arg(tmp.path().join(dir))
-            .output()
-            .unwrap();
-        let ok = out.status.success();
-        let log = report(out);
-        assert!(
-            ok && log.contains(&format!("PROVED {name} (depth {depth}, width {width})"))
-                && log.contains("Linklist.ordered_payloads")
-                && log.contains("Linklist.conservation")
-                && log.contains("Linklist.status")
-                && log.contains("Linklist.responses")
-                && !log.contains("sorryAx"),
-            "{log}"
-        );
+        prove_linklist_queue(tmp.path(), source, dir, name, *depth, *width);
     }
     let out = arch()
         .args(["examples/pkt_queue.arch", "--top", "TaskQueue"])
@@ -235,6 +211,26 @@ fn linklist_queue_proofs_and_mutations() {
         &format!("{read}\n  {write}"),
         &format!("{read_old}\n  {write_old}"),
     );
+    // Reset fills the free list with distinct handles, two of which (6 and
+    // 7) name no slot.
+    reject_mutation(
+        &dir,
+        "_fl_mem[_ll_i] <= HANDLE_W'(_ll_i);",
+        "_fl_mem[_ll_i] <= HANDLE_W'(_ll_i + 2);",
+    );
+}
+
+// The same proof text at a larger depth that is not a power of two, and at
+// the largest accepted depth. Kept apart from the mutation test because the
+// last one takes minutes and about 5 GB.
+#[test]
+#[ignore = "requires Yosys and the Lean toolchain pinned in proofs/lean_yosys"]
+fn linklist_queue_large_depths() {
+    let tmp = tempfile::tempdir().unwrap();
+    for (depth, width) in [(37, 64), (LINKLIST_MAX_DEPTH, 8)] {
+        let (source, dir, name, depth, width) = generated_linklist_queue(tmp.path(), depth, width);
+        prove_linklist_queue(tmp.path(), &source, &dir, name, depth, width);
+    }
 }
 
 // A queue that shares its pool with `alloc` and `free`. A handle taken with
@@ -382,7 +378,51 @@ fn reject_weaker_env(dir: &std::path::Path, clause: &str, weaker: &str) {
     );
 }
 
-const LINKLIST_MAX_DEPTH: u32 = 16;
+fn generated_linklist_queue(
+    tmp: &std::path::Path,
+    depth: u32,
+    width: u32,
+) -> (String, String, &'static str, u32, u32) {
+    let file = tmp.join(format!("queue{depth}.arch"));
+    let six = include_str!("linklist_queue6.arch");
+    std::fs::write(&file, linklist_queue(six, depth, width)).unwrap();
+    (
+        file.to_str().unwrap().to_string(),
+        format!("Generated{depth}"),
+        "LinkQueue",
+        depth,
+        width,
+    )
+}
+
+fn prove_linklist_queue(
+    tmp: &std::path::Path,
+    source: &str,
+    dir: &str,
+    name: &str,
+    depth: u32,
+    width: u32,
+) {
+    let out = arch()
+        .args([source, "--out-dir"])
+        .arg(tmp.join(dir))
+        .output()
+        .unwrap();
+    let ok = out.status.success();
+    let log = report(out);
+    assert!(
+        ok && log.contains(&format!("PROVED {name} (depth {depth}, width {width})"))
+            && log.contains("Linklist.ordered_payloads")
+            && log.contains("Linklist.conservation")
+            && log.contains("Linklist.status")
+            && log.contains("Linklist.responses")
+            && !log.contains("sorryAx"),
+        "{log}"
+    );
+}
+
+const LINKLIST_MAX_DEPTH: u32 = 128;
+
 const LINKLIST_POOL_MAX_DEPTH: u32 = 12;
 
 // The depth-four pool fixture with another depth and payload width.
@@ -450,6 +490,18 @@ fn reject_linklist_mutations(dir: &std::path::Path) {
         dir,
         "_head_r <= _next_mem[_ctrl_delete_head_slot];",
         "_head_r <= _next_mem[_head_r + 1'b1];",
+    );
+    // Write the link of a new node into a slot that is not the tail.
+    reject_mutation(
+        dir,
+        "_next_mem[_tail_r] <= _ctrl_insert_tail_resp_handle;",
+        "_next_mem[_tail_r ^ 1'b1] <= _ctrl_insert_tail_resp_handle;",
+    );
+    // Reset puts slot 0 on the free list once per entry.
+    reject_mutation(
+        dir,
+        "_fl_mem[_ll_i] <= HANDLE_W'(_ll_i);",
+        "_fl_mem[_ll_i] <= '0;",
     );
     reject_mutation(
         dir,

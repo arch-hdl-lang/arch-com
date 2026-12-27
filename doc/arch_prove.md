@@ -2046,7 +2046,7 @@ cargo test --test prove_cli linklist -- --include-ignored
 A `linklist` with exactly `op insert_tail` then `op delete_head` is a queue
 whose words sit in a shared pool and are chained through `_next_mem`. The
 proof covers `kind singly` with `track tail: true`, one head, a literal
-`DEPTH` from 2 to 16, a `UInt` payload of 1 to 64 bits, a synchronous reset,
+`DEPTH` from 2 to 128, a `UInt` payload of 1 to 64 bits, a synchronous reset,
 two-cycle ops and the `empty`, `full` and `length` ports. The same queue with
 `op alloc` and `op free` before the two queue ops is proved under a condition
 on its requests, described [below](#queues-that-share-the-pool-with-alloc-and-free).
@@ -2069,55 +2069,76 @@ accepted, and a delete in the cycle its response is valid.
   answered two cycles later.
 
 **Stored words.** The stored words are the linked nodes followed by an insert
-that holds a slot but is not linked yet. The i-th node is found by following
-`_next_mem` from the head i times, written out for the fixed depth so that
-the step obligations are bit-vector goals. The invariant states that the free
-list entries, the linked nodes and a slot awaiting its link are pairwise
-distinct, that the tail register names the last linked node, and that a busy
-delete holds the head and its word. One step is lifted to lists by
-`YosysLean.Fifo.shift`, and to runs by the same history lemmas as the FIFO
-proof.
+that holds a slot but is not linked yet. The linked nodes are the list reached
+by following `_next_mem` from the head, once per linked word.
 
-**Depth.** Any literal `DEPTH` from 2 to 16 is accepted, a power of two or
-not. The free-list pointers wrap at `DEPTH`, so the invariant states that both
-pointers are below `DEPTH`, that the write pointer is the read pointer plus the
-free count wrapped at `DEPTH`, and that every free entry, linked node and slot
-awaiting its link is a handle below `DEPTH`. With six slots the pointers as
+The proof has two parts.
+
+- **One clock step, by the solver.** `Linklist.transfer` states what one step
+  does to each register, to the link and the word of one arbitrary slot, and
+  to one arbitrary free-list entry. `Linklist.clear` states that reset leaves
+  every slot on the free list once. Neither names the other slots, so the
+  goals grow with the size of the memories and not with the number of pairs
+  of slots.
+- **The list, by induction in Lean.** The invariant `Linklist.Inv` states that
+  the free entries, the linked nodes and a slot awaiting its link form one
+  list in which no handle occurs twice and every handle is below `DEPTH`, that
+  the tail register names the last linked node, and that a busy delete holds
+  the head and its word. One step moves slots between the three groups, so
+  the new list is a rearrangement of the old one and has no repeats either.
+  Writing the successor of the tail appends one node, because the tail occurs
+  once among the linked nodes. This part is the same text at every depth.
+
+One step is lifted to runs by the same history lemmas as the FIFO proof.
+
+**Depth.** Any literal `DEPTH` from 2 to 128 is accepted, a power of two or
+not. The free-list pointers wrap at `DEPTH`, so the solver invariant
+`Linklist.Safe` states that both pointers are below `DEPTH` and that the write
+pointer is the read pointer plus the free count wrapped at `DEPTH`. A handle at
+or above `DEPTH` names no slot, so the step facts about a slot hold for
+handles below `DEPTH`, and the list invariant keeps every free entry, linked
+node and slot awaiting its link below `DEPTH`. With six slots the pointers as
 they were before they wrapped at `DEPTH` are rejected: the step obligation
 fails with a counterexample. A depth of 2 has one-bit handles, which Yosys
 exports as `Bool`; the proof converts them, and a one-bit payload likewise.
 
-The proof writes out every node and every pair of slots, so its cost grows
-with the depth. Measured one proof at a time on one machine, CPU time and
-peak memory for the whole `arch prove` run:
+Measured one proof at a time on one machine, CPU time and peak memory for the
+whole `arch prove` run:
 
 | `DEPTH` | payload bits | CPU time | peak memory |
 |---|---|---|---|
-| 2 | 8 | 3 s | 1.5 GB |
-| 3 | 8 | 3 s | 1.5 GB |
-| 4 | 8 | 4 s | 1.5 GB |
-| 5 | 8 | 6 s | 1.5 GB |
-| 6 | 8 | 9 s | 1.6 GB |
-| 7 | 8 | 15 s | 1.9 GB |
-| 8 | 8 | 17 s | 1.8 GB |
-| 9 | 8 | 27 s | 2.1 GB |
-| 10 | 8 | 34 s | 2.2 GB |
-| 11 | 8 | 43 s | 2.4 GB |
-| 12 | 8 | 57 s | 2.5 GB |
-| 13 | 8 | 73 s | 3.0 GB |
-| 14 | 8 | 90 s | 2.9 GB |
-| 15 | 8 | 111 s | 3.6 GB |
-| 16 | 8 | 140 s | 3.8 GB |
-| 13 | 64 | 66 s | 2.9 GB |
-| 15 | 64 | 110 s | 3.6 GB |
-| 16 | 64 | 100 s | 4.5 GB |
+| 2 | 1 | 5 s | 1.5 GB |
+| 2 | 8 | 5 s | 1.5 GB |
+| 3 | 8 | 5 s | 1.5 GB |
+| 4 | 8 | 5 s | 1.5 GB |
+| 6 | 8 | 6 s | 1.5 GB |
+| 7 | 8 | 6 s | 1.5 GB |
+| 8 | 8 | 7 s | 1.5 GB |
+| 16 | 8 | 9 s | 1.6 GB |
+| 16 | 64 | 11 s | 1.7 GB |
+| 32 | 8 | 18 s | 1.8 GB |
+| 37 | 64 | 32 s | 2.0 GB |
+| 63 | 64 | 62 s | 2.6 GB |
+| 64 | 8 | 49 s | 2.5 GB |
+| 64 | 64 | 62 s | 2.7 GB |
+| 100 | 8 | 131 s | 3.6 GB |
+| 127 | 64 | 227 s | 4.5 GB |
+| 128 | 8 | 187 s | 3.2 GB |
+| 128 | 64 | 201 s | 5.1 GB |
 
-Depth 16 overflows a 128 MB Lean stack, so `arch prove` runs Lean with
-512 MB, and the step obligation has a 600 s solver budget because a 120 s
-budget ran out at depth 16 when other proofs ran beside it. Depth 20 did not
-finish within 120 s of solver time and was not tried with more; depths 17 to
-19, 24 and 32 were not measured. Depths above 16 are refused before any tool
-runs.
+These runs shared the machine with other jobs (load average 30 to 70). A run
+of the proof as it stood one change earlier, with two fewer facts in the step
+statement and the machine less loaded, took 4 s at depth 16, 36 s at depth
+64, and at depth 128 100 s with 8-bit words and 153 s with 64-bit words.
+
+Lean runs with a 512 MB stack, which depth 128 needs: it fails with 128 MB.
+The step obligation has a 600 s solver budget. Depths above 128 were not
+measured and are refused before any tool runs.
+
+An earlier form of this proof named the i-th node for every i and stated that
+all pairs of slots differ. Its cost grew with the square of the depth: 17 s at
+depth 8, 140 s and 3.8 GB at depth 16, and no result at depth 20 within 120 s
+of solver time.
 
 **The payload type.** Yosys does not read `parameter type`, so the proof
 replaces the payload type name in the emitted text with its width. Nothing
@@ -2138,17 +2159,17 @@ unchanged. `arch sim` applies the same handling, and
 The regression restores the old free-count update, removes the head
 forwarding, ignores the finishing delete when deciding whether an insert is
 first, freezes the tail, inverts the stored word, frees a linked slot, follows
-the wrong link, ties `full` low and adds a flag without reset. Each is
-rejected with a counterexample.
+the wrong link, writes a new link into a slot that is not the tail, resets
+the free list to one slot repeated, ties `full` low and adds a flag without
+reset. Each is rejected with a counterexample, at depth 4 and at depth 6.
 
-**Scope.** The proof takes about 4 seconds at depth 4 and 15 seconds at
-depth 8 with 32-bit words. The number of distinctness clauses grows with the
-square of the depth, and depth 16 was not measured. Depth 2 is refused
-because the generated proof does not type-check with one-bit handles. There is no
-fairness theorem: nothing is proved about a delete eventually being
-requested. Linklists with any other op set keep their sequential controllers
-and are not covered. Their controllers share the free count and head
-registers in the same way, so overlapping ops on them are unverified.
+**Scope.** This is one proof run per depth, with the same proof text, and
+not one theorem for all depths: the solver still reads the memories of the
+depth at hand. There is no fairness theorem: nothing is proved about a delete
+eventually being requested. Linklists with any other op set keep their
+sequential controllers and are not covered. Their controllers share the free
+count and head registers in the same way, so overlapping ops on them are
+unverified.
 
 ### Queues that share the pool with `alloc` and `free`
 
@@ -2232,8 +2253,11 @@ cover the pool side: `full` computed from the list alone, an `alloc` that
 answers with the head, a `free` that returns the head, an inverted word and
 a wrong successor.
 
-**Depth.** Each held handle adds a case per slot, so the limit is lower than
-for the two-op queue. Measured one proof at a time, wall time and peak memory
+**Depth.** This proof still has the earlier form of the queue proof: it names
+the i-th node for every i and states that all pairs of slot owners differ, so
+its cost grows with the square of the depth, and each held handle adds a case
+per slot. It has not been moved to the list induction of the two-op queue, so
+its limit is far lower. Measured one proof at a time, wall time and peak memory
 for the whole `arch prove` run, with other proofs running on the machine:
 
 | `DEPTH` | payload bits | wall time | peak memory |
