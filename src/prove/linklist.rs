@@ -27,11 +27,13 @@ const MAX_POOL_DEPTH: u32 = 12;
 const MAX_HEADS: u32 = 8;
 
 const TEMPLATE: &str = include_str!("../../proofs/lean_yosys/Prove/Linklist.lean.in");
+const STACK_TEMPLATE: &str = include_str!("../../proofs/lean_yosys/Prove/LinklistStack.lean.in");
 const MULTI_TEMPLATE: &str = include_str!("../../proofs/lean_yosys/Prove/LinklistMulti.lean.in");
 const POOL_TEMPLATE: &str = include_str!("../../proofs/lean_yosys/Prove/LinklistPool.lean.in");
 
 /// A queue: `insert_tail` and `delete_head` on a singly linked list, alone,
 /// after `alloc` and `free` on the same pool, or as several queues on one pool.
+/// Or a stack: `insert_head` and `delete_head`.
 pub(super) struct Shape {
     pub depth: u32,
     pub width: u32,
@@ -39,14 +41,16 @@ pub(super) struct Shape {
     pub heads: u32,
     /// The list also declares `alloc` and `free`.
     pub pool: bool,
+    /// `insert_head` in place of `insert_tail`: last in, first out.
+    pub stack: bool,
     low: bool,
     payload: String,
 }
 
 impl Shape {
     pub fn check(l: &LinklistDecl) -> Result<Self> {
-        if !matches!(l.kind, LinklistKind::Singly) || !l.track_tail {
-            bail!("arch prove supports `kind singly` linklists with `track tail: true`");
+        if !matches!(l.kind, LinklistKind::Singly) {
+            bail!("arch prove supports `kind singly` linklists");
         }
         let heads = match l.params.iter().find(|p| p.name.name == "NUM_HEADS") {
             None => 1,
@@ -70,11 +74,20 @@ impl Shape {
         if pool && heads > 1 {
             bail!("arch prove supports `op alloc` and `op free` on single-head linklists only");
         }
-        if !pool && ops != ["insert_tail", "delete_head"] {
+        let stack = ops == ["insert_head", "delete_head"];
+        if stack && heads > 1 {
+            bail!("arch prove supports `op insert_head` on single-head linklists only");
+        }
+        if !pool && !stack && ops != ["insert_tail", "delete_head"] {
             bail!(
                 "arch prove supports linklists with exactly `op insert_tail` then `op delete_head`, \
-                 alone or after `op alloc` then `op free`"
+                 alone or after `op alloc` then `op free`, or with exactly `op insert_head` then \
+                 `op delete_head`"
             );
+        }
+        // A stack never reads its tail register.
+        if !stack && !l.track_tail {
+            bail!("arch prove supports a linklist queue with `track tail: true`");
         }
         let max_depth = if pool { MAX_POOL_DEPTH } else { MAX_DEPTH };
         let depth = l
@@ -220,6 +233,7 @@ impl Shape {
             width,
             heads,
             pool,
+            stack,
             low,
             payload,
         })
@@ -289,8 +303,9 @@ impl Shape {
         if self.heads > 1 {
             return self.multi_proof(&lookup);
         }
+        let template = if self.stack { STACK_TEMPLATE } else { TEMPLATE };
         self.fill(
-            TEMPLATE
+            template
                 .replace("@NEXT@", &lookup("next_mem", "h", "handle"))
                 .replace("@DATA@", &lookup("data_mem", "h", "word"))
                 .replace("@FREE@", &lookup("fl_mem", "a", "handle")),

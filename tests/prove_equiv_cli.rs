@@ -2886,6 +2886,16 @@ fn queue_stream_checks_the_pair_before_proving() {
         "{}",
         log(&out)
     );
+    // A stack returns its words in another order.
+    let out = queues(fifo, Path::new("tests/linklist_stack.arch"))
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(
+        log(&out).contains("a stack does not deliver a fifo's word order"),
+        "{}",
+        log(&out)
+    );
     let dir = tempfile::tempdir().unwrap();
     let wide = dir.path().join("wide.arch");
     let source = fs::read_to_string(FIFO_QUEUE).unwrap();

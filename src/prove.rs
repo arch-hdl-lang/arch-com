@@ -357,6 +357,13 @@ pub fn run(args: Args) -> Result<()> {
                      conservation and ordered payloads from accepted inserts to delete responses",
                     shape.depth, shape.width
                 )
+            } else if shape.stack {
+                format!(
+                    "(depth {}, width {}) via Lean: reset, slot ownership, capacity, status \
+                     flags, two-cycle responses, and last in, first out: each delete response \
+                     is the top of the stack that the accepted requests describe",
+                    shape.depth, shape.width
+                )
             } else if shape.heads > 1 {
                 format!(
                     "(depth {}, width {}, {} heads) via Lean: reset, slot ownership, capacity, \

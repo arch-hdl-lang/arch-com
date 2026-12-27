@@ -12285,6 +12285,19 @@ pub fn linklist_queue_pair(l: &crate::ast::LinklistDecl) -> bool {
             .all(|n| l.ops.iter().any(|op| op.name.name == *n && op.latency == 2))
 }
 
+/// A stack of exactly `insert_head` and `delete_head` on one singly linked
+/// chain. Each op counts in the cycle its request is accepted, and a delete
+/// accepted in the same cycle as an insert goes first. Both backends let the
+/// two ops overlap in every phase, which `arch prove` checks.
+pub fn linklist_stack_pair(l: &crate::ast::LinklistDecl) -> bool {
+    linklist_num_heads(l) == 1
+        && matches!(l.kind, crate::ast::LinklistKind::Singly)
+        && l.ops.len() == 2
+        && ["insert_head", "delete_head"]
+            .iter()
+            .all(|n| l.ops.iter().any(|op| op.name.name == *n && op.latency == 2))
+}
+
 /// Several queues on one node pool: exactly `insert_tail` and `delete_head`
 /// on a singly linked list with `NUM_HEADS` above 1. As for the single-head
 /// pair, both backends let the two ops overlap in every phase.
