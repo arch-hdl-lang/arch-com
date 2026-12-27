@@ -116,9 +116,9 @@ pub(super) fn run(args: Args, combined: bool) -> Result<()> {
                 ),
                 (&args.gate, &gate_top, "Gate"),
             ],
-            gold.width,
             args.reset_cycles,
             &plan,
+            &args.power_up_when,
         );
     }
     let spec = if let Some(file) = &args.policy {
