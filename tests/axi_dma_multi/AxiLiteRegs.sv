@@ -1,3 +1,4 @@
+`default_nettype none
 // AXI4-Lite slave register interface — PG021 register map.
 // Supports Simple DMA mode and Scatter-Gather mode.
 module AxiLiteRegs (
@@ -5,40 +6,40 @@ module AxiLiteRegs (
   input logic rst,
   input logic axil_aw_valid,
   output logic axil_aw_ready,
-  input logic [8-1:0] axil_aw_addr,
+  input logic [7:0] axil_aw_addr,
   input logic axil_w_valid,
   output logic axil_w_ready,
-  input logic [32-1:0] axil_w_data,
-  input logic [4-1:0] axil_w_strb,
+  input logic [31:0] axil_w_data,
+  input logic [3:0] axil_w_strb,
   output logic axil_b_valid,
   input logic axil_b_ready,
-  output logic [2-1:0] axil_b_resp,
+  output logic [1:0] axil_b_resp,
   input logic axil_ar_valid,
   output logic axil_ar_ready,
-  input logic [8-1:0] axil_ar_addr,
+  input logic [7:0] axil_ar_addr,
   output logic axil_r_valid,
   input logic axil_r_ready,
-  output logic [32-1:0] axil_r_data,
-  output logic [2-1:0] axil_r_resp,
+  output logic [31:0] axil_r_data,
+  output logic [1:0] axil_r_resp,
   output logic mm2s_start,
-  output logic [32-1:0] mm2s_src_addr,
-  output logic [8-1:0] mm2s_num_beats,
+  output logic [31:0] mm2s_src_addr,
+  output logic [7:0] mm2s_num_beats,
   input logic mm2s_done,
   input logic mm2s_halted,
   input logic mm2s_idle,
   output logic s2mm_start,
-  output logic [32-1:0] s2mm_dst_addr,
-  output logic [8-1:0] s2mm_num_beats,
+  output logic [31:0] s2mm_dst_addr,
+  output logic [7:0] s2mm_num_beats,
   input logic s2mm_done,
   input logic s2mm_halted,
   input logic s2mm_idle,
   output logic mm2s_sg_start,
-  output logic [32-1:0] mm2s_curdesc_o,
-  output logic [32-1:0] mm2s_taildesc_o,
+  output logic [31:0] mm2s_curdesc_o,
+  output logic [31:0] mm2s_taildesc_o,
   input logic mm2s_sg_done,
   output logic s2mm_sg_start,
-  output logic [32-1:0] s2mm_curdesc_o,
-  output logic [32-1:0] s2mm_taildesc_o,
+  output logic [31:0] s2mm_curdesc_o,
+  output logic [31:0] s2mm_taildesc_o,
   input logic s2mm_sg_done,
   input logic mm2s_sg_active,
   input logic s2mm_sg_active,
@@ -57,25 +58,25 @@ module AxiLiteRegs (
   // Internal registers for AXI-Lite outputs (bus port can't be port reg)
   logic awready_r;
   logic wready_r;
-  logic [2-1:0] bresp_r;
+  logic [1:0] bresp_r;
   logic bvalid_r;
   logic arready_r;
-  logic [32-1:0] rdata_r;
-  logic [2-1:0] rresp_r;
+  logic [31:0] rdata_r;
+  logic [1:0] rresp_r;
   logic rvalid_r;
   // DMA register storage
-  logic [32-1:0] mm2s_dmacr_r;
-  logic [32-1:0] mm2s_sa_r;
-  logic [32-1:0] mm2s_length_r;
+  logic [31:0] mm2s_dmacr_r;
+  logic [31:0] mm2s_sa_r;
+  logic [31:0] mm2s_length_r;
   logic mm2s_ioc_irq;
-  logic [32-1:0] mm2s_curdesc_r;
-  logic [32-1:0] mm2s_taildesc_r;
-  logic [32-1:0] s2mm_dmacr_r;
-  logic [32-1:0] s2mm_da_r;
-  logic [32-1:0] s2mm_length_r;
+  logic [31:0] mm2s_curdesc_r;
+  logic [31:0] mm2s_taildesc_r;
+  logic [31:0] s2mm_dmacr_r;
+  logic [31:0] s2mm_da_r;
+  logic [31:0] s2mm_length_r;
   logic s2mm_ioc_irq;
-  logic [32-1:0] s2mm_curdesc_r;
-  logic [32-1:0] s2mm_taildesc_r;
+  logic [31:0] s2mm_curdesc_r;
+  logic [31:0] s2mm_taildesc_r;
   // Drive AXI-Lite bus outputs from registers
   assign axil_aw_ready = awready_r;
   assign axil_w_ready = wready_r;
@@ -246,10 +247,11 @@ module AxiLiteRegs (
         end
       end
       // Interrupt outputs
-      mm2s_introut <= mm2s_ioc_irq & mm2s_dmacr_r[12:12] == 1;
-      s2mm_introut <= s2mm_ioc_irq & s2mm_dmacr_r[12:12] == 1;
+      mm2s_introut <= mm2s_ioc_irq & (mm2s_dmacr_r[12:12] == 1);
+      s2mm_introut <= s2mm_ioc_irq & (s2mm_dmacr_r[12:12] == 1);
     end
   end
 
 endmodule
 
+`default_nettype wire

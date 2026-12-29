@@ -82,20 +82,55 @@ pub(super) fn run(args: Args, combined: bool) -> Result<()> {
     if args.gate_staged_ops {
         bail!("controller proofs do not support --gate-staged-ops")
     }
+    if args.power_up && !combined && args.gold_top.is_none() {
+        bail!("--power-up needs both controller tops")
+    }
     let gold =
-        compile(&args.gold, args.top.as_deref(), combined).wrap_err("invalid gold transport")?;
+        compile(args.gold(), args.top.as_deref(), combined).wrap_err("invalid gold transport")?;
     let gate =
         compile(&args.gate, args.top.as_deref(), combined).wrap_err("invalid gate transport")?;
     if gold.width != gate.width {
         bail!("transport word widths must match")
     }
+    let plan = args.trace.plan(&args.out_dir);
     let (_tmp, dir) = output(&args.lean_project, args.out_dir)?;
+    if args.power_up {
+        fs::write(dir.join("gold.sv"), &gold.sv).into_diagnostic()?;
+        fs::write(dir.join("gate.sv"), &gate.sv).into_diagnostic()?;
+        let top = |file, parent: &Option<PathBuf>| parent.as_ref().unwrap_or(file).clone();
+        let (gold_top, gate_top) = (
+            top(
+                args.gold.as_ref().expect("clap requires --gold"),
+                &args.gold_top,
+            ),
+            top(&args.gate, &args.gate_top),
+        );
+        return super::powerup::run(
+            &dir,
+            &args.lean_project,
+            [
+                (
+                    args.gold.as_ref().expect("clap requires --gold"),
+                    &gold_top,
+                    "Gold",
+                ),
+                (&args.gate, &gate_top, "Gate"),
+            ],
+            args.reset_cycles,
+            &plan,
+            &args.power_up_when,
+        );
+    }
     let spec = if let Some(file) = &args.policy {
         Some(super::policy::compile(file, &dir, gold.width)?)
     } else if combined || args.gold_top.is_some() {
         Some(
-            super::extract::gold(&args.gold, args.gold_top.as_deref(), &dir)
-                .wrap_err("cannot extract a transaction policy from gold, try --policy")?,
+            super::extract::gold(
+                args.gold.as_ref().expect("clap requires --gold"),
+                args.gold_top.as_deref(),
+                &dir,
+            )
+            .wrap_err("cannot extract a transaction policy from gold, try --policy")?,
         )
     } else {
         None
@@ -130,7 +165,10 @@ pub(super) fn run(args: Args, combined: bool) -> Result<()> {
         export_model(&dir, stem, &design.sv, &commands)?;
         if let Some(reference) = &spec {
             let (file, parent) = if ns == "Gold" {
-                (&args.gold, &args.gold_top)
+                (
+                    args.gold.as_ref().expect("clap requires --gold"),
+                    &args.gold_top,
+                )
             } else {
                 (&args.gate, &args.gate_top)
             };
@@ -179,7 +217,7 @@ pub(super) fn run(args: Args, combined: bool) -> Result<()> {
     lean.push_str(&relation);
     let file = dir.join("Equiv.lean");
     fs::write(&file, lean).into_diagnostic()?;
-    check_lean(&args.lean_project, &file, false, true)?;
+    check_lean(&args.lean_project, &file, false, true, &plan)?;
     if spec.is_some() {
         let description = match args.policy {
             Some(file) => format!("ARCH policy {}", file.display()),

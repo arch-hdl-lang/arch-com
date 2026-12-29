@@ -1,3 +1,4 @@
+`default_nettype none
 // Multi-outstanding Scatter-Gather descriptor engine.
 //
 // Fetches 4-word descriptors, triggers data transfers, writes completion
@@ -16,42 +17,42 @@ module FsmSgEngine (
   input logic clk,
   input logic rst,
   input logic sg_start,
-  input logic [32-1:0] curdesc,
-  input logic [32-1:0] taildesc,
+  input logic [31:0] curdesc,
+  input logic [31:0] taildesc,
   output logic xfer_start,
-  output logic [32-1:0] xfer_addr,
-  output logic [8-1:0] xfer_num_beats,
+  output logic [31:0] xfer_addr,
+  output logic [7:0] xfer_num_beats,
   input logic xfer_done,
   output logic sg_done,
   output logic sg_axi_ar_valid,
   input logic sg_axi_ar_ready,
-  output logic [32-1:0] sg_axi_ar_addr,
-  output logic [1-1:0] sg_axi_ar_id,
-  output logic [8-1:0] sg_axi_ar_len,
-  output logic [3-1:0] sg_axi_ar_size,
-  output logic [2-1:0] sg_axi_ar_burst,
+  output logic [31:0] sg_axi_ar_addr,
+  output logic [0:0] sg_axi_ar_id,
+  output logic [7:0] sg_axi_ar_len,
+  output logic [2:0] sg_axi_ar_size,
+  output logic [1:0] sg_axi_ar_burst,
   input logic sg_axi_r_valid,
   output logic sg_axi_r_ready,
-  input logic [32-1:0] sg_axi_r_data,
-  input logic [1-1:0] sg_axi_r_id,
-  input logic [2-1:0] sg_axi_r_resp,
+  input logic [31:0] sg_axi_r_data,
+  input logic [0:0] sg_axi_r_id,
+  input logic [1:0] sg_axi_r_resp,
   input logic sg_axi_r_last,
   output logic sg_axi_aw_valid,
   input logic sg_axi_aw_ready,
-  output logic [32-1:0] sg_axi_aw_addr,
-  output logic [1-1:0] sg_axi_aw_id,
-  output logic [8-1:0] sg_axi_aw_len,
-  output logic [3-1:0] sg_axi_aw_size,
-  output logic [2-1:0] sg_axi_aw_burst,
+  output logic [31:0] sg_axi_aw_addr,
+  output logic [0:0] sg_axi_aw_id,
+  output logic [7:0] sg_axi_aw_len,
+  output logic [2:0] sg_axi_aw_size,
+  output logic [1:0] sg_axi_aw_burst,
   output logic sg_axi_w_valid,
   input logic sg_axi_w_ready,
-  output logic [32-1:0] sg_axi_w_data,
-  output logic [4-1:0] sg_axi_w_strb,
+  output logic [31:0] sg_axi_w_data,
+  output logic [3:0] sg_axi_w_strb,
   output logic sg_axi_w_last,
   input logic sg_axi_b_valid,
   output logic sg_axi_b_ready,
-  input logic [1-1:0] sg_axi_b_id,
-  input logic [2-1:0] sg_axi_b_resp
+  input logic [0:0] sg_axi_b_id,
+  input logic [1:0] sg_axi_b_resp
 );
 
   typedef enum logic [3:0] {
@@ -71,17 +72,17 @@ module FsmSgEngine (
   
   FsmSgEngine_state_t state_r, state_next;
   
-  logic [32-1:0] curdesc_r;
-  logic [32-1:0] taildesc_r;
-  logic [32-1:0] nxtdesc_r;
-  logic [32-1:0] buf_addr_r;
-  logic [32-1:0] xfer_len_r;
-  logic [2-1:0] fetch_idx;
+  logic [31:0] curdesc_r;
+  logic [31:0] taildesc_r;
+  logic [31:0] nxtdesc_r;
+  logic [31:0] buf_addr_r;
+  logic [31:0] xfer_len_r;
+  logic [1:0] fetch_idx;
   logic prefetch_valid_r;
-  logic [32-1:0] pre_nxtdesc_r;
-  logic [32-1:0] pre_buf_addr_r;
-  logic [32-1:0] pre_xfer_len_r;
-  logic [2-1:0] pre_fetch_idx;
+  logic [31:0] pre_nxtdesc_r;
+  logic [31:0] pre_buf_addr_r;
+  logic [31:0] pre_xfer_len_r;
+  logic [1:0] pre_fetch_idx;
   
   always_ff @(posedge clk) begin
     if (rst) begin
@@ -91,7 +92,7 @@ module FsmSgEngine (
       pre_fetch_idx <= 0;
     end else begin
       state_r <= state_next;
-      case (state_r)
+      unique case (state_r)
         IDLE: begin
           // Control from register block
           // Transfer interface — drives the data-path FSM
@@ -172,7 +173,7 @@ module FsmSgEngine (
   
   always_comb begin
     state_next = state_r; // hold by default
-    case (state_r)
+    unique case (state_r)
       IDLE: begin
         if (sg_start) state_next = FETCHAR;
       end
@@ -240,7 +241,7 @@ module FsmSgEngine (
     sg_axi_w_strb = 0;
     sg_axi_w_last = 1'b0;
     sg_axi_b_ready = 1'b0;
-    case (state_r)
+    unique case (state_r)
       IDLE: begin
       end
       FETCHAR: begin
@@ -272,7 +273,7 @@ module FsmSgEngine (
       end
       STATUSAW: begin
         sg_axi_aw_valid = 1'b1;
-        sg_axi_aw_addr = 32'(curdesc_r + 12);
+        sg_axi_aw_addr = 32'(33'(curdesc_r + 12));
         sg_axi_aw_len = 0;
         sg_axi_aw_size = 2;
         sg_axi_aw_burst = 1;
@@ -295,6 +296,40 @@ module FsmSgEngine (
       default: ;
     endcase
   end
+  
+  // synopsys translate_off
+  _auto_legal_state: assert property (@(posedge clk) !rst |-> state_r < 12)
+    else $fatal(1, "FSM ILLEGAL STATE: FsmSgEngine.state_r = %0d", state_r);
+  _auto_reach_Idle: cover property (@(posedge clk) state_r == IDLE);
+  _auto_reach_FetchAR: cover property (@(posedge clk) state_r == FETCHAR);
+  _auto_reach_FetchR: cover property (@(posedge clk) state_r == FETCHR);
+  _auto_reach_RunXfer: cover property (@(posedge clk) state_r == RUNXFER);
+  _auto_reach_PrefetchAR: cover property (@(posedge clk) state_r == PREFETCHAR);
+  _auto_reach_PrefetchR: cover property (@(posedge clk) state_r == PREFETCHR);
+  _auto_reach_WaitXfer: cover property (@(posedge clk) state_r == WAITXFER);
+  _auto_reach_StatusAW: cover property (@(posedge clk) state_r == STATUSAW);
+  _auto_reach_StatusW: cover property (@(posedge clk) state_r == STATUSW);
+  _auto_reach_StatusB: cover property (@(posedge clk) state_r == STATUSB);
+  _auto_reach_CheckNext: cover property (@(posedge clk) state_r == CHECKNEXT);
+  _auto_reach_Done: cover property (@(posedge clk) state_r == DONE);
+  _auto_tr_IDLE_to_FETCHAR: cover property (@(posedge clk) state_r == IDLE && state_next == FETCHAR);
+  _auto_tr_FETCHAR_to_FETCHR: cover property (@(posedge clk) state_r == FETCHAR && state_next == FETCHR);
+  _auto_tr_FETCHR_to_RUNXFER: cover property (@(posedge clk) state_r == FETCHR && state_next == RUNXFER);
+  _auto_tr_RUNXFER_to_PREFETCHAR: cover property (@(posedge clk) state_r == RUNXFER && state_next == PREFETCHAR);
+  _auto_tr_RUNXFER_to_WAITXFER: cover property (@(posedge clk) state_r == RUNXFER && state_next == WAITXFER);
+  _auto_tr_RUNXFER_to_STATUSAW: cover property (@(posedge clk) state_r == RUNXFER && state_next == STATUSAW);
+  _auto_tr_PREFETCHAR_to_PREFETCHR: cover property (@(posedge clk) state_r == PREFETCHAR && state_next == PREFETCHR);
+  _auto_tr_PREFETCHR_to_WAITXFER: cover property (@(posedge clk) state_r == PREFETCHR && state_next == WAITXFER);
+  _auto_tr_WAITXFER_to_STATUSAW: cover property (@(posedge clk) state_r == WAITXFER && state_next == STATUSAW);
+  _auto_tr_STATUSAW_to_STATUSW: cover property (@(posedge clk) state_r == STATUSAW && state_next == STATUSW);
+  _auto_tr_STATUSW_to_STATUSB: cover property (@(posedge clk) state_r == STATUSW && state_next == STATUSB);
+  _auto_tr_STATUSB_to_CHECKNEXT: cover property (@(posedge clk) state_r == STATUSB && state_next == CHECKNEXT);
+  _auto_tr_CHECKNEXT_to_DONE: cover property (@(posedge clk) state_r == CHECKNEXT && state_next == DONE);
+  _auto_tr_CHECKNEXT_to_RUNXFER: cover property (@(posedge clk) state_r == CHECKNEXT && state_next == RUNXFER);
+  _auto_tr_CHECKNEXT_to_FETCHAR: cover property (@(posedge clk) state_r == CHECKNEXT && state_next == FETCHAR);
+  _auto_tr_DONE_to_IDLE: cover property (@(posedge clk) state_r == DONE && state_next == IDLE);
+  // synopsys translate_on
 
 endmodule
 
+`default_nettype wire

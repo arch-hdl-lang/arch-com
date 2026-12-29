@@ -131,6 +131,7 @@ Verified with `Nic400CdcAxi4_test.harc` (a dual-clock HARC testbench that drives
 ### Low-power (clock gating)
 
 - **`Nic400CChannelClockGate.arch`** — the AMBA Low-Power Interface **C-channel** clock-gating controller for one clock domain (TRM §2.2.3). The system clock controller drives `cc.csysreq` to request the domain quiesce (0) or run (1); this 2-state `fsm` drops `cc.csysack` (and the `clk_en` output) only once the gated logic is idle (`busy == 0`), reflects pending work on `cc.cactive`, and wakes immediately on activity (`busy`) or a run request. Runs on the always-on controller clock so the handshake advances while the downstream domain is parked. Exercises an `fsm` driving a `target` bus + a fresh handshake bundle; verified by `Nic400CChannelClockGate_test.harc` (gate / wake-on-activity / wake-on-request) on the ARCH sim **and** Verilator with matching cross-backend traces (`harc sim --check-backends`).
+- **`Nic400GatedGpv.arch`** — the GPV register block behind latch clock gates. The C-channel controller's `clk_en` puts the block to sleep and isolates its AXI handshakes; while awake, the read path and the write path are clocked only in cycles where they have work. `arch prove-equiv --gating` proves that removing the gates changes no output (see `doc/arch_prove.md`, Clock gating).
 - **`BusCChannel.arch`** — the C-channel handshake bundle (`csysreq` / `csysack` / `cactive`), initiator = system clock controller.
 
 ### Helpers

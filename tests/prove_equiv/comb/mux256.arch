@@ -1,0 +1,12 @@
+// Select a 64-bit row, then one of its sixteen nibbles.
+module NibbleMux
+  port in: in UInt<1024>;
+  port sel: in UInt<8>;
+  port out: out UInt<4>;
+  let row_shift: UInt<10> = {sel[7:4], 6'd0};
+  let rows: UInt<1024> = in >> row_shift;
+  let row: UInt<64> = rows[63:0];
+  let nibble_shift: UInt<6> = {sel[3:0], 2'd0};
+  let nibbles: UInt<64> = row >> nibble_shift;
+  let out = nibbles[3:0];
+end module NibbleMux

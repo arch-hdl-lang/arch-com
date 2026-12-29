@@ -118,7 +118,7 @@ static void test_alloc_free(DUT& d) {
     d.reset();
     uint32_t h = d.alloc_one();
     CHECK(h != 0xFF, "alloc returned a valid handle");
-    CHECK(d.dut.length == 1, "length == 1 after alloc");
+    CHECK(d.dut.length == 0, "length == 0 after alloc (an allocated handle is not a list node)");
     d.free_one(h);
     CHECK(d.dut.length == 0, "length == 0 after free");
     printf("  test_alloc_free ok\n");

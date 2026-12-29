@@ -2042,6 +2042,7 @@ fn check_gen_for_comb_stmts(stmts: &[Stmt], var: &str, errors: &mut Vec<CompileE
 
 fn subst_reg_block(rb: &RegBlock, var: &str, val: i64) -> RegBlock {
     RegBlock {
+        ghost: None,
         compiler_generated: rb.compiler_generated,
         clock: rb.clock.clone(),
         clock_edge: rb.clock_edge,
@@ -2107,6 +2108,7 @@ fn subst_reg_stmt(s: &Stmt, var: &str, val: i64) -> Stmt {
 
 fn subst_comb_block(cb: &CombBlock, var: &str, val: i64) -> CombBlock {
     CombBlock {
+        ghost: None,
         stmts: cb
             .stmts
             .iter()
@@ -2600,6 +2602,7 @@ fn subst_ident(ident: &Ident, var: &str, val: i64) -> Ident {
 /// through subst_expr / subst_type_expr.
 fn subst_wire_decl(w: &WireDecl, var: &str, val: i64) -> WireDecl {
     WireDecl {
+        ghost: None,
         name: subst_ident(&w.name, var, val),
         ty: subst_type_expr(&w.ty, var, val),
         unpacked: w.unpacked,
@@ -2832,6 +2835,7 @@ fn lower_pipe_reg_module(
         for stage in 1..pp.latency {
             let stg_name = format!("{}_stg{}", pp.name, stage);
             extra_body.push(ModuleBodyItem::RegDecl(RegDecl {
+                ghost: None,
                 name: Ident::new(stg_name, pp.span),
                 ty: pp.ty.clone(),
                 init: pp.init.clone(),

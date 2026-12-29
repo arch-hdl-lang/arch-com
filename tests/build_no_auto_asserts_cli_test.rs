@@ -191,8 +191,24 @@ end fifo TxQueue
         default_sv.contains("_auto_no_overflow"),
         "got:\n{default_sv}"
     );
+    for name in [
+        "_auto_push_step",
+        "_auto_pop_step",
+        "_auto_hold_step",
+        "_auto_push_valid_hold",
+        "_auto_push_data_hold",
+        "_auto_cover_backpressure",
+        "_auto_cover_full",
+    ] {
+        assert!(
+            default_sv.contains(name),
+            "missing {name}, got:\n{default_sv}"
+        );
+    }
+    // The handshake outputs come from `full`/`empty`, so an assertion on
+    // "push accepted while full" can never fail. The checks read the pointers.
     assert!(
-        default_sv.contains("_auto_no_underflow"),
+        !default_sv.contains("push_ready && full"),
         "got:\n{default_sv}"
     );
 
@@ -201,10 +217,7 @@ end fifo TxQueue
         !suppressed_sv.contains("_auto_no_overflow"),
         "got:\n{suppressed_sv}"
     );
-    assert!(
-        !suppressed_sv.contains("_auto_no_underflow"),
-        "got:\n{suppressed_sv}"
-    );
+    assert!(!suppressed_sv.contains("_auto_"), "got:\n{suppressed_sv}");
     assert!(
         !suppressed_sv.contains("assert property"),
         "got:\n{suppressed_sv}"

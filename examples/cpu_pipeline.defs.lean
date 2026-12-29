@@ -11,6 +11,8 @@ def data2 (s : State) := n_execute_pc s ++ n_execute_rd s ++ BitVec.ofBool (n_ex
 def data3 (s : State) := n_pc_out s ++ n_wb_rd s ++ BitVec.ofBool (n_wb_we s)
 def hazard (s : State) :=
   n_execute_we s && n_execute_rd s == (n_fetch_instr s).extractLsb' 7 5 && n_execute_rd s != 0
+-- Decode stalls on a load-use hazard against Execute.
+def stall1 (s : State) := hazard s
 def result (s : State) :=
   let forward := n_execute_we s && n_execute_rd s == n_decode_rd s && n_execute_rd s != 0
   (bif forward then n_execute_alu_result s else n_decode_rs1_val s) + n_decode_rs2_val s

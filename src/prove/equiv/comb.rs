@@ -1,4 +1,7 @@
 //! Compare the complete observable interface of two stateless RTL models.
+mod auto;
+mod discover;
+mod partition;
 use super::{
     check_lean, output, run_check_multi, Args, Codegen, Direction, Item, MultiSource, TypeExpr,
 };
@@ -74,12 +77,14 @@ fn top<'a>(items: &'a [Item], requested: Option<&str>) -> Result<&'a ModuleDecl>
     }
 }
 
+fn valid(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+}
+
 fn compile(path: &Path, requested: Option<&str>) -> Result<Design> {
     let ms = MultiSource::from_files(&[path.to_owned()])?;
     let (ast, symbols, overloads) = run_check_multi(&ms)?;
     let m = top(&ast.items, requested)?;
-    let valid =
-        |s: &str| !s.is_empty() && s.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_');
     if !valid(&m.name.name) {
         bail!("unsupported combinational module name")
     }
@@ -115,7 +120,13 @@ fn compile(path: &Path, requested: Option<&str>) -> Result<Design> {
 
 // Get widths after parameter elaboration. Check both directions of the
 // correspondence so a missing or additional observable cannot go unnoticed.
-fn export(dir: &Path, stem: &str, design: &Design) -> Result<BTreeMap<String, u32>> {
+fn export(
+    dir: &Path,
+    stem: &str,
+    design: &Design,
+    names: &[&str],
+) -> Result<BTreeMap<String, u32>> {
+    let (keep, hide) = partition::lowering(names);
     export_model(
         dir,
         stem,
@@ -126,9 +137,9 @@ proc
 flatten
 select -assert-none t:*ff* t:*latch* t:$sr t:$any* t:$all* t:$initstate
 memory_map
-opt -keepdc
+{keep}opt -keepdc
 check -assert
-rename -hide",
+rename -hide{hide}",
             design.name
         ),
     )?;
@@ -140,6 +151,17 @@ rename -hide",
         };
         let mut parts = info.split_whitespace();
         let direction = match parts.next() {
+            Some("wire") => {
+                if let Some(name) = parts.next().filter(|n| names.contains(n)) {
+                    let width = parts
+                        .next()
+                        .and_then(|s| s.parse::<u32>().ok())
+                        .filter(|w| *w > 0)
+                        .ok_or_else(|| miette!("invalid width in {line}"))?;
+                    widths.insert(name.to_owned(), width);
+                }
+                continue;
+            }
             Some("input") => Direction::In,
             Some("output") => Direction::Out,
             Some("register" | "memory") => bail!("unexpected state in {stem} model"),
@@ -159,13 +181,18 @@ rename -hide",
             bail!("unexpected {stem} model port {id}")
         }
     }
-    if widths.len() != design.ports.len() {
+    for name in names {
+        if !widths.contains_key(*name) {
+            bail!("missing {stem} cut {name}")
+        }
+    }
+    if widths.len() != design.ports.len() + names.len() {
         bail!("missing {stem} model ports")
     }
     Ok(widths)
 }
 
-fn proof(design: &Design) -> String {
+fn interface(design: &Design) -> (String, String, Vec<(&String, String)>) {
     let mut params = "(x : Gold.State) (y : Gate.State)".to_owned();
     let mut args = "x y".to_owned();
     let mut goals = Vec::new();
@@ -178,10 +205,13 @@ fn proof(design: &Design) -> String {
             goals.push((id, eq));
         }
     }
+    (params, args, goals)
+}
+
+fn proof(design: &Design) -> String {
+    let (params, args, goals) = interface(design);
     let mut body = String::new();
-    let mut terms = Vec::new();
-    let mut outputs = Vec::new();
-    for (id, eq) in goals {
+    for (id, eq) in &goals {
         writeln!(
             body,
             r#"theorem output_{id} {params} :
@@ -193,8 +223,16 @@ fn proof(design: &Design) -> String {
 "#
         )
         .unwrap();
+    }
+    assemble(&params, &args, &goals, body)
+}
+
+fn assemble(params: &str, args: &str, goals: &[(&String, String)], mut body: String) -> String {
+    let mut terms = Vec::new();
+    let mut outputs = Vec::new();
+    for (id, eq) in goals {
         terms.push(format!("output_{id} {args}"));
-        outputs.push(eq);
+        outputs.push(eq.as_str());
     }
     let term = if terms.len() == 1 {
         terms.remove(0)
@@ -211,28 +249,67 @@ fn proof(design: &Design) -> String {
         .replace("@THEOREMS@", &body)
 }
 
+// Export both models with the given boundaries kept. Port widths must agree.
+// A cut whose two sides differ in width is returned for the caller to judge.
+fn models(
+    dir: &Path,
+    gold: &Design,
+    gate: &Design,
+    cuts: &[partition::Cut],
+) -> Result<(BTreeMap<String, u32>, Vec<usize>)> {
+    let widths = export(
+        dir,
+        "gold",
+        gold,
+        &cuts.iter().map(|c| c.gold.as_str()).collect::<Vec<_>>(),
+    )?;
+    let other = export(
+        dir,
+        "gate",
+        gate,
+        &cuts.iter().map(|c| c.gate.as_str()).collect::<Vec<_>>(),
+    )?;
+    for id in gold.ports.keys() {
+        let w = widths[id];
+        if w != other[id] {
+            bail!(
+                "combinational port width mismatch for {id}: gold {w}, gate {}",
+                other[id]
+            )
+        }
+    }
+    let uneven = (0..cuts.len())
+        .filter(|i| widths[&cuts[*i].gold] != other[&cuts[*i].gate])
+        .collect();
+    Ok((widths, uneven))
+}
+
 pub(super) fn run(args: Args) -> Result<()> {
     let gold =
-        compile(&args.gold, args.top.as_deref()).wrap_err("invalid gold combinational design")?;
+        compile(args.gold(), args.top.as_deref()).wrap_err("invalid gold combinational design")?;
     let gate =
         compile(&args.gate, args.top.as_deref()).wrap_err("invalid gate combinational design")?;
     if gold.ports != gate.ports {
         bail!("combinational port names, directions and signedness must match")
     }
-    let (_tmp, dir) = output(&args.lean_project, args.out_dir)?;
-    let widths = export(&dir, "gold", &gold)?;
-    let other = export(&dir, "gate", &gate)?;
-    for (id, w) in widths {
-        if w != other[&id] {
-            bail!(
-                "combinational port width mismatch for {id}: gold {w}, gate {}",
-                other[&id]
-            )
+    let plan = args.trace.plan(&args.out_dir);
+    let cuts = partition::cuts(&args.cut, &gold)?;
+    let (_tmp, dir) = output(&args.lean_project, args.out_dir.clone())?;
+    if args.auto_cuts {
+        auto::run(&args, &dir, &gold, &gate, &cuts, &plan)?;
+    } else {
+        let (widths, uneven) = models(&dir, &gold, &gate, &cuts)?;
+        if let Some(cut) = uneven.first().map(|i| &cuts[*i]) {
+            bail!("cut width mismatch for {}={}", cut.gold, cut.gate)
+        }
+        if args.partition {
+            partition::verify(&args, &dir, &gold, &widths, &cuts, &plan)?;
+        } else {
+            let file = dir.join("Equiv.lean");
+            fs::write(&file, proof(&gold)).into_diagnostic()?;
+            check_lean(&args.lean_project, &file, false, false, &plan)?;
         }
     }
-    let file = dir.join("Equiv.lean");
-    fs::write(&file, proof(&gold)).into_diagnostic()?;
-    check_lean(&args.lean_project, &file, false, false)?;
     println!(
         "PROVED combinational equivalence via Lean for {} and {} (all two-state inputs)",
         gold.name, gate.name

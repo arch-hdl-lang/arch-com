@@ -14,6 +14,7 @@ impl<'a> SimCodegen<'a> {
         let depth = l.param_int("DEPTH", 8) as usize;
         let handle_mask = (1u64 << crate::width::clog2(depth as u64)) - 1;
         let cnt_mask = (1u64 << crate::width::clog2((depth + 1) as u64)) - 1;
+        let last = depth - 1;
 
         // Multi-head linklist support — mirror of the SV codegen in
         // src/codegen.rs::emit_linklist. When NUM_HEADS > 1, head/tail
@@ -23,6 +24,10 @@ impl<'a> SimCodegen<'a> {
         // stay exactly as today.
         let num_heads = crate::typecheck::linklist_num_heads(l) as usize;
         let multi_head = num_heads > 1;
+        // Mirror of the SV backend: a list with `alloc` counts its linked
+        // nodes in `_len_r`. Guards read `_len0`, the count sampled at the
+        // edge, so an op declared later sees what the SV controllers see.
+        let list_len = crate::typecheck::linklist_counts_nodes(l);
         // Head-addressed ops need per-head indexing + latch.
         let is_head_addr = |on: &str| {
             matches!(
@@ -159,6 +164,9 @@ impl<'a> SimCodegen<'a> {
             ctor_inits.push("_head_r(0)".into());
             ctor_inits.push("_tail_r(0)".into());
         }
+        if list_len {
+            ctor_inits.push("_len_r(0)".into());
+        }
         for op in &l.ops {
             let on = &op.name.name;
             if op.latency > 1 {
@@ -219,6 +227,9 @@ impl<'a> SimCodegen<'a> {
             h.push_str(&format!("  uint8_t _length_r[{num_heads}];\n"));
         } else {
             h.push_str("  uint8_t _head_r, _tail_r;\n");
+        }
+        if list_len {
+            h.push_str("  uint8_t _len_r;\n");
         }
         for op in &l.ops {
             let on = &op.name.name;
@@ -326,15 +337,23 @@ impl<'a> SimCodegen<'a> {
         // those ports — fragile. Gate per-port.
         let has_status = |n: &str| l.ports.iter().any(|p| p.name.name == n);
         if has_status("empty") {
-            cpp.push_str(&format!("  empty  = (_fl_cnt == {depth});\n"));
+            if list_len {
+                cpp.push_str("  empty  = (_len_r == 0);\n");
+            } else {
+                cpp.push_str(&format!("  empty  = (_fl_cnt == {depth});\n"));
+            }
         }
         if has_status("full") {
             cpp.push_str("  full   = (_fl_cnt == 0);\n");
         }
         if has_status("length") {
-            cpp.push_str(&format!(
-                "  length = (uint8_t)(({depth} - _fl_cnt) & {cnt_mask:#x});\n"
-            ));
+            if list_len {
+                cpp.push_str("  length = _len_r;\n");
+            } else {
+                cpp.push_str(&format!(
+                    "  length = (uint8_t)(({depth} - _fl_cnt) & {cnt_mask:#x});\n"
+                ));
+            }
         }
         for op in &l.ops {
             let on = &op.name.name;
@@ -348,6 +367,9 @@ impl<'a> SimCodegen<'a> {
                     }
                     "delete_head" | "delete" if multi_head => {
                         format!("(!_ctrl_{on}_busy && _length_r[{on}_req_head_idx] != 0)")
+                    }
+                    "delete_head" | "delete" if list_len => {
+                        format!("(!_ctrl_{on}_busy && _len_r != 0)")
                     }
                     "delete_head" | "delete" => format!("(!_ctrl_{on}_busy && _fl_cnt != {depth})"),
                     _ => "1".into(),
@@ -398,6 +420,9 @@ impl<'a> SimCodegen<'a> {
         } else {
             cpp.push_str("    _head_r = 0; _tail_r = 0;\n");
         }
+        if list_len {
+            cpp.push_str("    _len_r = 0;\n");
+        }
         for op in &l.ops {
             let on = &op.name.name;
             if op.latency > 1 {
@@ -414,26 +439,76 @@ impl<'a> SimCodegen<'a> {
                 cpp.push_str(&format!("    _ctrl_{on}_resp_v = 0;\n"));
             }
         }
+        // Mirrors the SV backend: both controllers read the state sampled at
+        // the edge, the first node wins over the head advance, and one update
+        // carries both changes to the free count.
+        let queue_pair = crate::typecheck::linklist_queue_pair(l);
+        if list_len {
+            cpp.push_str("    const uint8_t _len0 = _len_r;\n");
+        }
+        // `_len_r` moves with the free count: up when an insert is accepted,
+        // down when a delete finishes.
+        let (len_inc, len_dec) = if list_len {
+            (" _len_r++;", " _len_r--;")
+        } else {
+            ("", "")
+        };
+        if queue_pair {
+            let (first, second) = (depth - 1, depth.saturating_sub(2));
+            cpp.push_str(&format!(
+                "    // ── insert_tail and delete_head, overlapping\n\
+                 \n    bool _ll_ins_busy = _ctrl_insert_tail_busy, _ll_del_busy = _ctrl_delete_head_busy;\n\
+                 \n    uint8_t _ll_cnt = _fl_cnt, _ll_handle = _ctrl_insert_tail_resp_handle;\n\
+                 \n    uint8_t _ll_tail = _tail_r, _ll_slot = _ctrl_delete_head_slot;\n\
+                 \n    bool _ll_ins_take = !_ll_ins_busy && insert_tail_req_valid && _ll_cnt != 0;\n\
+                 \n    bool _ll_del_take = !_ll_del_busy && delete_head_req_valid && _ll_cnt != {depth};\n\
+                 \n    bool _ll_ins_first = (_ll_cnt == {first}) || (_ll_del_busy && _ll_cnt == {second});\n\
+                 \n    uint8_t _ll_head = (_ll_ins_busy && _ll_cnt == {first}) ? _ll_handle : _head_r;\n\
+                 \n    uint8_t _ll_next = _next_mem[_ll_slot];\n\
+                 \n    if (_ll_del_take) {{\n\
+                 \n      _ctrl_delete_head_resp_data = _data_mem[_ll_head]; _ctrl_delete_head_slot = _ll_head; _ctrl_delete_head_busy = 1;\n\
+                 \n    }} else if (_ll_del_busy) {{\n\
+                 \n      _fl_mem[_fl_wrp & {handle_mask:#x}] = _ll_slot;\n\
+                 \n      _fl_wrp = (uint8_t)((_fl_wrp & {handle_mask:#x}) == {last} ? 0 : _fl_wrp + 1);\n\
+                 \n      _head_r = _ll_next;\n\
+                 \n      _ctrl_delete_head_resp_v = 1; _ctrl_delete_head_busy = 0;\n    }}\n\
+                 \n    if (_ll_ins_take) {{\n\
+                 \n      uint8_t _slot = _fl_mem[_fl_rdp & {handle_mask:#x}];\n\
+                 \n      _ctrl_insert_tail_resp_handle = _slot; _data_mem[_slot] = insert_tail_req_data;\n\
+                 \n      _fl_rdp = (uint8_t)((_fl_rdp & {handle_mask:#x}) == {last} ? 0 : _fl_rdp + 1); _ctrl_insert_tail_busy = 1;\n\
+                 \n    }} else if (_ll_ins_busy) {{\n\
+                 \n      if (!_ll_ins_first) _next_mem[_ll_tail] = _ll_handle;\n\
+                 \n      _tail_r = _ll_handle;\n\
+                 \n      if (_ll_ins_first) _head_r = _ll_handle;\n\
+                 \n      _ctrl_insert_tail_resp_v = 1; _ctrl_insert_tail_busy = 0;\n    }}\n\
+                 \n    _fl_cnt = (uint8_t)(_ll_cnt - (_ll_ins_take ? 1 : 0) + (_ll_del_busy ? 1 : 0));\n"
+            ));
+        }
         for op in &l.ops {
+            if queue_pair {
+                break;
+            }
             let on = &op.name.name;
             cpp.push_str(&format!("    // ── {on}\n"));
             match on.as_str() {
                 "alloc" => cpp.push_str(&format!(
                     "    if ({on}_req_valid && _fl_cnt != 0) {{\n\
                      \n      uint8_t _slot = _fl_mem[_fl_rdp & {handle_mask:#x}];\n\
-                     \n      _fl_rdp = (uint8_t)((_fl_rdp + 1) & {cnt_mask:#x});\n\
+                     \n      _fl_rdp = (uint8_t)((_fl_rdp & {handle_mask:#x}) == {last} ? 0 : _fl_rdp + 1);\n\
                      \n      _fl_cnt--; _ctrl_{on}_resp_v = 1; _ctrl_{on}_resp_handle = _slot;\n    }}\n"
                 )),
                 "free" => cpp.push_str(&format!(
                     "    if ({on}_req_valid) {{\n\
                      \n      _fl_mem[_fl_wrp & {handle_mask:#x}] = {on}_req_handle;\n\
-                     \n      _fl_wrp = (uint8_t)((_fl_wrp + 1) & {cnt_mask:#x}); _fl_cnt++;\n    }}\n"
+                     \n      _fl_wrp = (uint8_t)((_fl_wrp & {handle_mask:#x}) == {last} ? 0 : _fl_wrp + 1); _fl_cnt++;\n    }}\n"
                 )),
                 "insert_tail" => {
                     let head_busy = head_r_at(&format!("_ctrl_{on}_head_idx"));
                     let tail_busy = tail_r_at(&format!("_ctrl_{on}_head_idx"));
                     let empty_accept = if multi_head {
                         format!("(_length_r[{on}_req_head_idx] == 0)")
+                    } else if list_len {
+                        "(_len0 == 0)".to_string()
                     } else { format!("(_fl_cnt == {depth})") };
                     let latch_idx = if multi_head {
                         format!(" _ctrl_{on}_head_idx = {on}_req_head_idx;")
@@ -449,7 +524,7 @@ impl<'a> SimCodegen<'a> {
                          \n      uint8_t _slot = _fl_mem[_fl_rdp & {handle_mask:#x}];\n\
                          \n      _ctrl_{on}_resp_handle = _slot; _data_mem[_slot] = {on}_req_data;\n\
                          \n      _ctrl_{on}_was_empty = {empty_accept};{latch_idx}\n\
-                         \n      _fl_rdp = (uint8_t)((_fl_rdp + 1) & {cnt_mask:#x}); _fl_cnt--; _ctrl_{on}_busy = 1;\n\
+                         \n      _fl_rdp = (uint8_t)((_fl_rdp & {handle_mask:#x}) == {last} ? 0 : _fl_rdp + 1); _fl_cnt--;{len_inc} _ctrl_{on}_busy = 1;\n\
                          \n    }} else if (_ctrl_{on}_busy) {{\n\
                          \n      if (!_ctrl_{on}_was_empty) _next_mem[{tail_busy}] = _ctrl_{on}_resp_handle;\n\
                          \n      {doubly}\
@@ -463,6 +538,8 @@ impl<'a> SimCodegen<'a> {
                     let tail_busy = tail_r_at(&format!("_ctrl_{on}_head_idx"));
                     let empty_accept = if multi_head {
                         format!("(_length_r[{on}_req_head_idx] == 0)")
+                    } else if list_len {
+                        "(_len0 == 0)".to_string()
                     } else { format!("(_fl_cnt == {depth})") };
                     let latch_idx = if multi_head {
                         format!(" _ctrl_{on}_head_idx = {on}_req_head_idx;")
@@ -478,7 +555,7 @@ impl<'a> SimCodegen<'a> {
                          \n      uint8_t _slot = _fl_mem[_fl_rdp & {handle_mask:#x}];\n\
                          \n      _ctrl_{on}_resp_handle = _slot; _data_mem[_slot] = {on}_req_data;\n\
                          \n      _ctrl_{on}_was_empty = {empty_accept};{latch_idx}\n\
-                         \n      _fl_rdp = (uint8_t)((_fl_rdp + 1) & {cnt_mask:#x}); _fl_cnt--; _ctrl_{on}_busy = 1;\n\
+                         \n      _fl_rdp = (uint8_t)((_fl_rdp & {handle_mask:#x}) == {last} ? 0 : _fl_rdp + 1); _fl_cnt--;{len_inc} _ctrl_{on}_busy = 1;\n\
                          \n    }} else if (_ctrl_{on}_busy) {{\n\
                          \n      _next_mem[_ctrl_{on}_resp_handle] = {head_busy};\n\
                          \n      {doubly_insert_head}\
@@ -506,7 +583,7 @@ impl<'a> SimCodegen<'a> {
                          \n      _ctrl_{on}_resp_handle = _slot; _data_mem[_slot] = {on}_req_data;\n\
                          \n      _ctrl_{on}_after_handle = {on}_req_handle;{latch_idx}\n\
                          \n      _next_mem[_slot] = _next_mem[{on}_req_handle];\n\
-                         \n      _fl_rdp = (uint8_t)((_fl_rdp + 1) & {cnt_mask:#x}); _fl_cnt--; _ctrl_{on}_busy = 1;\n\
+                         \n      _fl_rdp = (uint8_t)((_fl_rdp & {handle_mask:#x}) == {last} ? 0 : _fl_rdp + 1); _fl_cnt--;{len_inc} _ctrl_{on}_busy = 1;\n\
                          \n    }} else if (_ctrl_{on}_busy) {{\n\
                          \n      uint8_t _after = _ctrl_{on}_after_handle;\n\
                          \n      _next_mem[_after] = _ctrl_{on}_resp_handle;\n\
@@ -519,6 +596,8 @@ impl<'a> SimCodegen<'a> {
                     let head_busy = head_r_at(&format!("_ctrl_{on}_head_idx"));
                     let guard = if multi_head {
                         format!("_length_r[{on}_req_head_idx] != 0")
+                    } else if list_len {
+                        "_len0 != 0".to_string()
                     } else {
                         format!("_fl_cnt != {depth}")
                     };
@@ -538,7 +617,7 @@ impl<'a> SimCodegen<'a> {
                          \n      _ctrl_{on}_resp_data = _data_mem[{head_acc}]; _ctrl_{on}_slot = {head_acc}{accept_suffix};\n\
                          \n    }} else if (_ctrl_{on}_busy) {{\n\
                          \n      _fl_mem[_fl_wrp & {handle_mask:#x}] = _ctrl_{on}_slot;\n\
-                         \n      _fl_wrp = (uint8_t)((_fl_wrp + 1) & {cnt_mask:#x}); _fl_cnt++;\n\
+                         \n      _fl_wrp = (uint8_t)((_fl_wrp & {handle_mask:#x}) == {last} ? 0 : _fl_wrp + 1); _fl_cnt++;{len_dec}\n\
                          \n      {head_busy} = _next_mem[_ctrl_{on}_slot];\n\
                          \n      {dec_len}_ctrl_{on}_resp_v = 1; _ctrl_{on}_busy = 0;\n    }}\n"
                     ));
@@ -555,7 +634,7 @@ impl<'a> SimCodegen<'a> {
                          \n      _ctrl_{on}_slot = {on}_req_handle;{latch_idx} _ctrl_{on}_busy = 1;\n\
                          \n    }} else if (_ctrl_{on}_busy) {{\n\
                          \n      _fl_mem[_fl_wrp & {handle_mask:#x}] = _ctrl_{on}_slot;\n\
-                         \n      _fl_wrp = (uint8_t)((_fl_wrp + 1) & {cnt_mask:#x}); _fl_cnt++;\n\
+                         \n      _fl_wrp = (uint8_t)((_fl_wrp & {handle_mask:#x}) == {last} ? 0 : _fl_wrp + 1); _fl_cnt++;{len_dec}\n\
                          \n      {dec_len}_ctrl_{on}_resp_v = 1; _ctrl_{on}_busy = 0;\n    }}\n"
                     ));
                 }

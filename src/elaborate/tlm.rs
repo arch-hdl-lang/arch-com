@@ -552,6 +552,7 @@ fn tlm_connect_bus_wire(
     span: Span,
 ) -> ModuleBodyItem {
     ModuleBodyItem::WireDecl(WireDecl {
+        ghost: None,
         bus_params: bus_params.to_vec(),
         name: Ident::new(name.to_string(), span),
         ty: TypeExpr::Named(Ident::new(bus_name.to_string(), span)),
@@ -767,6 +768,7 @@ fn lower_decoded_tlm_connect(
         let route_name =
             fresh_tlm_connect_name(&format!("{base}_{}_route", method.name.name), used_names);
         logic.push(ModuleBodyItem::RegDecl(RegDecl {
+            ghost: None,
             name: Ident::new(route_name.clone(), span),
             ty: TypeExpr::UInt(Box::new(tlm_lit_dec(route_w as u64, span))),
             init: None,
@@ -781,6 +783,7 @@ fn lower_decoded_tlm_connect(
                 used_names,
             );
             logic.push(ModuleBodyItem::RegDecl(RegDecl {
+                ghost: None,
                 name: Ident::new(name.clone(), span),
                 ty: TypeExpr::Bool,
                 init: None,
@@ -1013,10 +1016,12 @@ fn lower_decoded_tlm_connect(
     }
 
     logic.push(ModuleBodyItem::CombBlock(CombBlock {
+        ghost: None,
         stmts: comb_stmts,
         span,
     }));
     logic.push(ModuleBodyItem::RegBlock(RegBlock {
+        ghost: None,
         compiler_generated: true,
         clock: clk,
         clock_edge: ClockEdge::Rising,
@@ -2718,6 +2723,7 @@ fn lower_tlm_initiator_cohort(
 
     for i in 0..n {
         items.push(ModuleBodyItem::RegDecl(RegDecl {
+            ghost: None,
             name: ident(state_name(i)),
             ty: state_ty.clone(),
             init: None,
@@ -2728,6 +2734,7 @@ fn lower_tlm_initiator_cohort(
         }));
     }
     items.push(ModuleBodyItem::RegDecl(RegDecl {
+        ghost: None,
         name: ident(fifo_name.clone()),
         ty: fifo_ty,
         init: None,
@@ -2738,6 +2745,7 @@ fn lower_tlm_initiator_cohort(
     }));
     for ptr in [&head_name, &tail_name] {
         items.push(ModuleBodyItem::RegDecl(RegDecl {
+            ghost: None,
             name: ident(ptr.clone()),
             ty: idx_ty.clone(),
             init: None,
@@ -2748,6 +2756,7 @@ fn lower_tlm_initiator_cohort(
         }));
     }
     items.push(ModuleBodyItem::RegDecl(RegDecl {
+        ghost: None,
         name: ident(occ_name.clone()),
         ty: occ_ty,
         init: None,
@@ -2810,6 +2819,7 @@ fn lower_tlm_initiator_cohort(
             let arg = if matches!(arg_ty, TypeExpr::UInt(_) | TypeExpr::SInt(_)) {
                 let name = format!("_tlm_pool_{}_{}_arg{}_{}", port, method, arg_ident.name, i);
                 items.push(ModuleBodyItem::LetBinding(LetBinding {
+                    ghost: None,
                     name: ident(name.clone()),
                     ty: Some(arg_ty.clone()),
                     value: tern(
@@ -2969,6 +2979,7 @@ fn lower_tlm_initiator_cohort(
     }));
 
     items.push(ModuleBodyItem::RegBlock(RegBlock {
+        ghost: None,
         compiler_generated: true,
         clock: clk,
         clock_edge,
@@ -2976,6 +2987,7 @@ fn lower_tlm_initiator_cohort(
         span,
     }));
     items.push(ModuleBodyItem::CombBlock(CombBlock {
+        ghost: None,
         stmts: comb_stmts,
         span,
     }));
@@ -3625,6 +3637,7 @@ fn inline_lower_tlm_initiator_group(
         let state_width = clog2_width(total_states as u64);
         let state_reg_name = format!("_tlm_init_{}_state", plan.tag);
         items.push(ModuleBodyItem::RegDecl(RegDecl {
+            ghost: None,
             name: mk_ident(state_reg_name.clone()),
             ty: TypeExpr::UInt(Box::new(dec(state_width as u64))),
             init: None,
@@ -3635,6 +3648,7 @@ fn inline_lower_tlm_initiator_group(
         }));
         for counter in &plan.loop_counters {
             items.push(ModuleBodyItem::RegDecl(RegDecl {
+                ghost: None,
                 name: mk_ident(counter.clone()),
                 ty: TypeExpr::UInt(Box::new(dec(32))),
                 init: None, // reset-initialised, no declaration initializer (issue #995)
@@ -3868,6 +3882,7 @@ fn inline_lower_tlm_initiator_group(
             for (chunk_i, chunk) in cur.chunks(CHUNK).enumerate() {
                 let wire_name = format!("{prefix}_or_l{level}_{chunk_i}");
                 items.push(ModuleBodyItem::WireDecl(WireDecl {
+                    ghost: None,
                     bus_params: Vec::new(),
                     name: mk_ident(wire_name.clone()),
                     ty: TypeExpr::Bool,
@@ -3903,6 +3918,7 @@ fn inline_lower_tlm_initiator_group(
             for (chunk_i, chunk) in cur.chunks(CHUNK).enumerate() {
                 let wire_name = format!("{prefix}_and_l{level}_{chunk_i}");
                 items.push(ModuleBodyItem::WireDecl(WireDecl {
+                    ghost: None,
                     bus_params: Vec::new(),
                     name: mk_ident(wire_name.clone()),
                     ty: TypeExpr::Bool,
@@ -3955,6 +3971,7 @@ fn inline_lower_tlm_initiator_group(
                 let valid_name = format!("{prefix}_mux_valid_l{level}_{chunk_i}");
                 let data_name = format!("{prefix}_mux_data_l{level}_{chunk_i}");
                 items.push(ModuleBodyItem::WireDecl(WireDecl {
+                    ghost: None,
                     bus_params: Vec::new(),
                     name: mk_ident(valid_name.clone()),
                     ty: TypeExpr::Bool,
@@ -3963,6 +3980,7 @@ fn inline_lower_tlm_initiator_group(
                     span,
                 }));
                 items.push(ModuleBodyItem::WireDecl(WireDecl {
+                    ghost: None,
                     bus_params: Vec::new(),
                     name: mk_ident(data_name.clone()),
                     ty: ty.clone(),
@@ -4004,6 +4022,7 @@ fn inline_lower_tlm_initiator_group(
         for (i, cond) in issue_conds.iter().enumerate() {
             let want_name = format!("_tlm_init_{}_{}_want_{}", agg.port, agg.method, i);
             items.push(ModuleBodyItem::WireDecl(WireDecl {
+                ghost: None,
                 bus_params: Vec::new(),
                 name: mk_ident(want_name.clone()),
                 ty: TypeExpr::Bool,
@@ -4034,6 +4053,7 @@ fn inline_lower_tlm_initiator_group(
             let ptr_w = clog2_width(n as u64);
             let rr_name = format!("_tlm_init_{}_{}_rr_ptr", agg.port, agg.method);
             items.push(ModuleBodyItem::RegDecl(RegDecl {
+                ghost: None,
                 name: mk_ident(rr_name.clone()),
                 ty: TypeExpr::UInt(Box::new(dec(ptr_w as u64))),
                 init: None,
@@ -4094,6 +4114,7 @@ fn inline_lower_tlm_initiator_group(
                 if i + 1 < want_refs.len() {
                     let taken_name = format!("_tlm_init_{}_{}_taken_{}", agg.port, agg.method, i);
                     items.push(ModuleBodyItem::WireDecl(WireDecl {
+                        ghost: None,
                         bus_params: Vec::new(),
                         name: mk_ident(taken_name.clone()),
                         ty: TypeExpr::Bool,
@@ -4115,6 +4136,7 @@ fn inline_lower_tlm_initiator_group(
         for (i, grant_expr) in grant_exprs.iter().enumerate() {
             let grant_name = format!("_tlm_init_{}_{}_grant_{}", agg.port, agg.method, i);
             items.push(ModuleBodyItem::WireDecl(WireDecl {
+                ghost: None,
                 bus_params: Vec::new(),
                 name: mk_ident(grant_name.clone()),
                 ty: TypeExpr::Bool,
@@ -4206,6 +4228,7 @@ fn inline_lower_tlm_initiator_group(
                                 items.len()
                             );
                             items.push(ModuleBodyItem::LetBinding(LetBinding {
+                                ghost: None,
                                 name: mk_ident(temp_name.clone()),
                                 ty: Some(arg_ty.clone()),
                                 value: tern(
@@ -4259,6 +4282,7 @@ fn inline_lower_tlm_initiator_group(
     }
 
     items.push(ModuleBodyItem::RegBlock(RegBlock {
+        ghost: None,
         compiler_generated: true,
         clock: clk,
         clock_edge,
@@ -4266,6 +4290,7 @@ fn inline_lower_tlm_initiator_group(
         span,
     }));
     items.push(ModuleBodyItem::CombBlock(CombBlock {
+        ghost: None,
         stmts: comb_stmts,
         span,
     }));
@@ -4542,6 +4567,7 @@ fn inline_lower_tlm_fork_join_all(
     let mut items = Vec::new();
     for i in 0..n {
         items.push(ModuleBodyItem::RegDecl(RegDecl {
+            ghost: None,
             name: ident(state_name(i)),
             ty: state_ty.clone(),
             init: None,
@@ -4559,6 +4585,7 @@ fn inline_lower_tlm_fork_join_all(
         (age_name.clone(), age_ty.clone()),
     ] {
         items.push(ModuleBodyItem::RegDecl(RegDecl {
+            ghost: None,
             name: ident(name),
             ty,
             init: None,
@@ -4570,6 +4597,7 @@ fn inline_lower_tlm_fork_join_all(
     }
     if !tail_stmts.is_empty() {
         items.push(ModuleBodyItem::RegDecl(RegDecl {
+            ghost: None,
             name: ident(tail_done_name.clone()),
             ty: TypeExpr::Bool,
             init: None,
@@ -4653,6 +4681,7 @@ fn inline_lower_tlm_fork_join_all(
             let arg = if matches!(arg_ty, TypeExpr::UInt(_) | TypeExpr::SInt(_)) {
                 let name = format!("_tlm_pool_{}_{}_arg{}_{}", port, method, arg_ident.name, i);
                 items.push(ModuleBodyItem::LetBinding(LetBinding {
+                    ghost: None,
                     name: ident(name.clone()),
                     ty: Some(arg_ty.clone()),
                     value: tern(
@@ -4889,6 +4918,7 @@ fn inline_lower_tlm_fork_join_all(
     }));
 
     items.push(ModuleBodyItem::RegBlock(RegBlock {
+        ghost: None,
         compiler_generated: true,
         clock: t.clock,
         clock_edge: t.clock_edge,
@@ -4896,6 +4926,7 @@ fn inline_lower_tlm_fork_join_all(
         span,
     }));
     items.push(ModuleBodyItem::CombBlock(CombBlock {
+        ghost: None,
         stmts: comb_stmts,
         span,
     }));
@@ -5063,6 +5094,7 @@ fn inline_lower_tlm_initiator(
         )
     };
     let state_reg_decl = RegDecl {
+        ghost: None,
         name: mk_ident(state_reg_name.clone()),
         ty: TypeExpr::UInt(Box::new(Expr::new(
             ExprKind::Literal(LitKind::Dec(state_width as u64)),
@@ -5279,6 +5311,7 @@ fn inline_lower_tlm_initiator(
                             agg.port, agg.method, arg_ident.name, state_idx
                         );
                         temp_items.push(ModuleBodyItem::LetBinding(LetBinding {
+                            ghost: None,
                             name: mk_ident(temp_name.clone()),
                             ty: Some(arg_ty.clone()),
                             value: Expr::new(
@@ -5330,6 +5363,7 @@ fn inline_lower_tlm_initiator(
     }
 
     let reg_block = RegBlock {
+        ghost: None,
         compiler_generated: true,
         clock: t.clock.clone(),
         clock_edge: t.clock_edge,
@@ -5337,6 +5371,7 @@ fn inline_lower_tlm_initiator(
         span,
     };
     let comb_block = CombBlock {
+        ghost: None,
         stmts: comb_stmts,
         span,
     };
@@ -5574,6 +5609,7 @@ fn lower_indexed_tlm_target_group(
         let rsp_data = format!("{prefix}_rsp_data");
 
         out.push(ModuleBodyItem::WireDecl(WireDecl {
+            ghost: None,
             bus_params: Vec::new(),
             name: mk_ident(req_ready.clone()),
             ty: TypeExpr::Bool,
@@ -5582,6 +5618,7 @@ fn lower_indexed_tlm_target_group(
             span,
         }));
         out.push(ModuleBodyItem::WireDecl(WireDecl {
+            ghost: None,
             bus_params: Vec::new(),
             name: mk_ident(rsp_valid.clone()),
             ty: TypeExpr::Bool,
@@ -5590,6 +5627,7 @@ fn lower_indexed_tlm_target_group(
             span,
         }));
         out.push(ModuleBodyItem::WireDecl(WireDecl {
+            ghost: None,
             bus_params: Vec::new(),
             name: mk_ident(rsp_ready.clone()),
             ty: TypeExpr::Bool,
@@ -5598,6 +5636,7 @@ fn lower_indexed_tlm_target_group(
             span,
         }));
         out.push(ModuleBodyItem::WireDecl(WireDecl {
+            ghost: None,
             bus_params: Vec::new(),
             name: mk_ident(rsp_tag.clone()),
             ty: TypeExpr::UInt(Box::new(Expr::new(
@@ -5610,6 +5649,7 @@ fn lower_indexed_tlm_target_group(
         }));
         if let Some(ret_ty) = &method.ret {
             out.push(ModuleBodyItem::WireDecl(WireDecl {
+                ghost: None,
                 bus_params: Vec::new(),
                 name: mk_ident(rsp_data.clone()),
                 ty: ret_ty.clone(),
@@ -5668,6 +5708,7 @@ fn lower_indexed_tlm_target_group(
     let grant_width = crate::width::index_width(lane_count as u64);
 
     out.push(ModuleBodyItem::WireDecl(WireDecl {
+        ghost: None,
         bus_params: Vec::new(),
         name: mk_ident(req_packed.clone()),
         ty: TypeExpr::UInt(Box::new(lane_count_expr.clone())),
@@ -5676,6 +5717,7 @@ fn lower_indexed_tlm_target_group(
         span,
     }));
     out.push(ModuleBodyItem::WireDecl(WireDecl {
+        ghost: None,
         bus_params: Vec::new(),
         name: mk_ident(grant_packed.clone()),
         ty: TypeExpr::UInt(Box::new(lane_count_expr.clone())),
@@ -5684,6 +5726,7 @@ fn lower_indexed_tlm_target_group(
         span,
     }));
     out.push(ModuleBodyItem::WireDecl(WireDecl {
+        ghost: None,
         bus_params: Vec::new(),
         name: mk_ident(grant_valid.clone()),
         ty: TypeExpr::Bool,
@@ -5692,6 +5735,7 @@ fn lower_indexed_tlm_target_group(
         span,
     }));
     out.push(ModuleBodyItem::WireDecl(WireDecl {
+        ghost: None,
         bus_params: Vec::new(),
         name: mk_ident(grant_requester.clone()),
         ty: TypeExpr::UInt(Box::new(Expr::new(
@@ -5703,6 +5747,7 @@ fn lower_indexed_tlm_target_group(
         span,
     }));
     out.push(ModuleBodyItem::RegDecl(RegDecl {
+        ghost: None,
         name: mk_ident(hold_valid.clone()),
         ty: TypeExpr::Bool,
         init: None,
@@ -5715,6 +5760,7 @@ fn lower_indexed_tlm_target_group(
         span,
     }));
     out.push(ModuleBodyItem::RegDecl(RegDecl {
+        ghost: None,
         name: mk_ident(hold_idx.clone()),
         ty: TypeExpr::UInt(Box::new(Expr::new(
             ExprKind::Literal(LitKind::Dec(grant_width as u64)),
@@ -5949,11 +5995,13 @@ fn lower_indexed_tlm_target_group(
         }));
     }
     out.push(ModuleBodyItem::CombBlock(CombBlock {
+        ghost: None,
         stmts: comb_stmts,
         span,
     }));
     let rsp_ready_member = port_member(format!("{method_name}_rsp_ready"));
     out.push(ModuleBodyItem::RegBlock(RegBlock {
+        ghost: None,
         compiler_generated: true,
         clock: Ident::new(group_clk.clone(), span),
         clock_edge: group_clock_edge,
@@ -6168,6 +6216,7 @@ fn inline_lower_tlm_target_with_io(
     let tag_latch_name = method.out_of_order_tags.as_ref().map(|tag_w| {
         let latch_name = format!("_tlm_{port}_{method_name}{}_tag_latched", io.suffix);
         latch_regs.push(RegDecl {
+            ghost: None,
             name: mk_ident(latch_name.clone()),
             ty: TypeExpr::UInt(Box::new(tag_w.clone())),
             init: None,
@@ -6187,6 +6236,7 @@ fn inline_lower_tlm_target_with_io(
             io.suffix, method_arg.0.name
         );
         latch_regs.push(RegDecl {
+            ghost: None,
             name: mk_ident(latch_name.clone()),
             ty: method_arg.1.clone(),
             init: None,
@@ -6323,6 +6373,7 @@ fn inline_lower_tlm_target_with_io(
 
     // ── State register declaration ───────────────────────────────────────
     let state_reg = RegDecl {
+        ghost: None,
         name: mk_ident(state_reg_name.clone()),
         ty: TypeExpr::UInt(Box::new(Expr::new(
             ExprKind::Literal(LitKind::Dec(state_width as u64)),
@@ -6592,6 +6643,7 @@ fn inline_lower_tlm_target_with_io(
     }
 
     let reg_block = RegBlock {
+        ghost: None,
         compiler_generated: true,
         clock: t.clock.clone(),
         clock_edge: t.clock_edge,
@@ -6673,6 +6725,7 @@ fn inline_lower_tlm_target_with_io(
     }
 
     let comb_block = CombBlock {
+        ghost: None,
         stmts: comb_stmts,
         span,
     };
@@ -6682,6 +6735,7 @@ fn inline_lower_tlm_target_with_io(
     items.push(ModuleBodyItem::RegDecl(state_reg));
     if has_wait_cycles {
         items.push(ModuleBodyItem::RegDecl(RegDecl {
+            ghost: None,
             name: mk_ident(wait_cnt_name),
             ty: TypeExpr::UInt(Box::new(Expr::new(
                 ExprKind::Literal(LitKind::Dec(32)),
@@ -6702,6 +6756,7 @@ fn inline_lower_tlm_target_with_io(
     // shared `loop_id_gen`).
     for id in 0..num_loop_counters {
         items.push(ModuleBodyItem::RegDecl(RegDecl {
+            ghost: None,
             name: mk_ident(format!("{}_{}", loop_cnt_name_base, id)),
             ty: TypeExpr::UInt(Box::new(Expr::new(
                 ExprKind::Literal(LitKind::Dec(cnt_width as u64)),

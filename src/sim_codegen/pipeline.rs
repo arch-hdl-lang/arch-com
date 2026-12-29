@@ -2162,6 +2162,7 @@ impl<'a> SimCodegen<'a> {
             struct_defs: None,
             block_helpers: None,
             function_names: None,
+            past_slots: None,
         };
         match &expr.kind {
             ExprKind::FieldAccess(base, field) => {

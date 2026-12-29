@@ -1,0 +1,13 @@
+// An alternate implementation of the binary sum and decimal adjustment.
+module DecimalAdjust
+  port a: in UInt<4>;
+  port b: in UInt<4>;
+  port cin: in Bool;
+  port sum: out UInt<4>;
+  port cout: out Bool;
+  let subtotal: UInt<5> = (b + a) +% (cin ? 5'd1 : 5'd0);
+  let adjust: Bool = subtotal >= 10;
+  let adjusted: UInt<5> = subtotal +% (adjust ? 5'd6 : 5'd0);
+  let sum = adjusted[3:0];
+  let cout = adjust;
+end module DecimalAdjust

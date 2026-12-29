@@ -110,6 +110,7 @@ arch prove tests/pipeline_wait_control.arch        # waits, stalls and flushes
 arch prove-equiv --transactions --gold tests/pipeline_stalled.arch --gate tests/pipeline_wait_control.arch
 arch prove-equiv --gold tests/fp_v1/FpPipe.arch --gate tests/prove_equiv/FpPipe3.arch  # compare at k+2 and k+3
 arch prove-equiv --gold tests/prove_equiv/read_first --gate tests/buf_mgr  # cycle-by-cycle BufMgr equivalence
+arch prove-equiv --gold tests/fifo_queue.arch --gate tests/linklist_queue.arch  # same delivered word stream
 arch prove tests/buf_mgr/*.arch --top BufMgr --ram DataMem  # 256 queues, sustained paired transfers even when full
 arch prove tests/buf_mgr_sm/*.arch --top BufMgrSm --ram DataMemSm  # four queues sharing 16 slots
 arch prove tests/pipeline_buffered_read.arch tests/pipeline_multi_wait.arch tests/buf_mgr_sm/data_mem_sm.arch --top BufferedRead --ram DataMemSm
@@ -118,7 +119,7 @@ arch prove tests/pipeline_multi_wait.arch tests/buf_mgr_sm/data_mem_sm.arch --ra
 arch prove tests/pipeline_wait_chain.arch          # independently waiting stages
 arch prove tests/pipeline_multi_wait.arch          # three independently timed waits
 arch prove tests/pipeline_wait_stage.arch          # request ID, sampled reply and writeback
-arch prove examples/cpu_pipeline.arch               # stalls, branch flushes and writeback
+arch prove examples/cpu_pipeline.arch --defs examples/cpu_pipeline.defs.lean  # stalls, flushes, writeback
 arch prove examples/nic400/Nic400ArbiterPolicy.arch  # highest QoS, rotate among ties
 arch prove examples/nic400/Nic400ArCdcFifo.arch     # independent read and write clocks
 arch prove tests/axi_dma/Mm2sFifo.arch --width 33    # include the packet boundary bit
@@ -394,8 +395,9 @@ Skipping it does not fail cleanly — the two `construct_proof_lean_*` tests in
 being *built*, so they run and fail with `unknown module prefix
 'ArchConstructProof'`, which reads like a broken proof rather than a missing
 build. (Machines without `lake` skip these tests entirely and are unaffected;
-CI installs no Lean toolchain by design — see the dependency-policy note in
-`.github/workflows/test.yml`.)
+the required `cargo test` gate in CI installs no Lean toolchain by design — see
+the dependency-policy note in `.github/workflows/test.yml`. The `arch prove`
+tests run in their own opt-in workflow, `.github/workflows/prove-tests.yml`.)
 
 `proofs/lean_fp_equiv` is a standalone proof project — no cargo test depends
 on it, and it takes ~2.5min to build. See `proofs/lean_fp_equiv/README.md` if

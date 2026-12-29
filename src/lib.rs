@@ -13,6 +13,7 @@ pub mod fp_ir;
 pub mod fp_lit;
 pub mod fp_ops;
 pub mod fp_smt_proof;
+pub mod ghost;
 pub mod graph;
 pub mod interface;
 pub mod learn;

@@ -1,0 +1,27 @@
+// Staged 16-bit shifter and rotator. Its internal names are deliberately
+// unhelpful: shifted_left holds the right shift and shifted_right the left
+// shift, so matching boundaries by name against tests/cvdp/barrel_shifter.arch
+// pairs the wrong wires.
+module StagedShifter
+  port data_in: in UInt<16>;
+  port shift_bits: in UInt<4>;
+  port left_right: in Bit;
+  port rotate_left_right: in Bit;
+  port data_out: out UInt<16>;
+  let l1: UInt<16> = shift_bits[0] ? (data_in << 1) : data_in;
+  let l2: UInt<16> = shift_bits[1] ? (l1 << 2) : l1;
+  let l4: UInt<16> = shift_bits[2] ? (l2 << 4) : l2;
+  let shifted_right: UInt<16> = shift_bits[3] ? (l4 << 8) : l4;
+  let r1: UInt<16> = shift_bits[0] ? (data_in >> 1) : data_in;
+  let r2: UInt<16> = shift_bits[1] ? (r1 >> 2) : r1;
+  let r4: UInt<16> = shift_bits[2] ? (r2 >> 4) : r2;
+  let shifted_left: UInt<16> = shift_bits[3] ? (r4 >> 8) : r4;
+  let twice: UInt<32> = {data_in, data_in};
+  let up: UInt<32> = twice << shift_bits;
+  let down: UInt<32> = twice >> shift_bits;
+  let rol: UInt<16> = up[31:16];
+  let ror: UInt<16> = down[15:0];
+  let turned: UInt<16> = (left_right == 1) ? rol : ror;
+  let moved: UInt<16> = (left_right == 1) ? shifted_right : shifted_left;
+  let data_out = (rotate_left_right == 1) ? turned : moved;
+end module StagedShifter

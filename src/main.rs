@@ -320,6 +320,11 @@ enum Command {
         /// Randomize synchronizer latency to model CDC metastability
         #[arg(long)]
         cdc_random: bool,
+        /// Do not check `assert` / `assume` rules or count `cover` hits.
+        /// By default a failed rule aborts the run with
+        /// `ARCH-ERROR: ASSERTION FAILED: Module.rule`.
+        #[arg(long)]
+        no_asserts: bool,
         /// Emit VCD waveform to file (e.g. --wave out.vcd)
         #[arg(long)]
         wave: Option<PathBuf>,
@@ -391,7 +396,7 @@ enum Command {
         #[arg(long = "fp-compat", default_value = "riscv")]
         fp_compat: String,
     },
-    /// Prove FIFO, pipeline or arbiter correctness from generated RTL using Lean.
+    /// Prove FIFO, linklist queue, pipeline or arbiter correctness from generated RTL using Lean.
     Prove(prove::Args),
     /// Prove combinational, transaction, fixed-rate FP32 or BufMgr equivalence in Lean.
     ProveEquiv(prove::equiv::Args),
@@ -1302,6 +1307,7 @@ fn main() -> miette::Result<()> {
             inputs_start_uninit,
             check_uninit_ram,
             cdc_random,
+            no_asserts,
             wave,
             debug,
             debug_depth,
@@ -1358,6 +1364,7 @@ fn main() -> miette::Result<()> {
                         inputs_start_uninit,
                         check_uninit_ram,
                         cdc_random,
+                        !no_asserts,
                         wave.as_deref(),
                         dbg_ports,
                         debug_depth,
@@ -1383,6 +1390,7 @@ fn main() -> miette::Result<()> {
                         inputs_start_uninit,
                         check_uninit_ram,
                         cdc_random,
+                        !no_asserts,
                         wave.as_deref(),
                         dbg_ports,
                         debug_depth,
@@ -2291,6 +2299,10 @@ fn build_and_capture(
         /*inputs_start_uninit*/ false,
         /*check_uninit_ram*/ false,
         /*cdc_random*/ false,
+        // The cross-check compares two emitters' traces; the parallel one
+        // does not check rules, so neither side does.
+        /*check_rules*/
+        false,
         /*wave*/ None,
         /*debug*/ true,
         /*debug_depth*/ 1,
@@ -2327,6 +2339,7 @@ fn run_sim(
     inputs_start_uninit: bool,
     check_uninit_ram: bool,
     cdc_random: bool,
+    check_rules: bool,
     wave: Option<&std::path::Path>,
     debug: bool,
     debug_depth: u32,
@@ -2350,6 +2363,7 @@ fn run_sim(
         inputs_start_uninit,
         check_uninit_ram,
         cdc_random,
+        check_rules,
         wave,
         debug,
         debug_depth,
@@ -2390,6 +2404,7 @@ fn run_sim_opts(
     inputs_start_uninit: bool,
     check_uninit_ram: bool,
     cdc_random: bool,
+    check_rules: bool,
     wave: Option<&std::path::Path>,
     debug: bool,
     debug_depth: u32,
@@ -2517,6 +2532,7 @@ fn run_sim_opts(
                 .inputs_start_uninit(inputs_start_uninit)
                 .check_uninit_ram(check_uninit_ram)
                 .cdc_random(cdc_random)
+                .check_rules(check_rules)
                 .debug(debug, debug_depth)
                 .with_debug_fsm(debug_fsm)
                 .coverage(coverage)
@@ -2546,6 +2562,7 @@ fn run_sim_opts(
             .inputs_start_uninit(inputs_start_uninit)
             .check_uninit_ram(check_uninit_ram)
             .cdc_random(cdc_random)
+            .check_rules(check_rules)
             .debug(debug, debug_depth)
             .with_debug_fsm(debug_fsm)
             .coverage(coverage)
@@ -2601,6 +2618,7 @@ fn run_sim_opts(
             .inputs_start_uninit(inputs_start_uninit)
             .check_uninit_ram(check_uninit_ram)
             .cdc_random(cdc_random)
+            .check_rules(check_rules)
             .debug(debug, debug_depth)
             .with_debug_fsm(debug_fsm)
             .coverage(coverage)

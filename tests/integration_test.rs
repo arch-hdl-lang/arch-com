@@ -7835,7 +7835,7 @@ end linklist TaskQueue
     );
     // alloc FSM
     assert!(
-        sv.contains("_fl_rdp <= _fl_rdp + 1'b1"),
+        sv.contains("_fl_rdp <= _fl_rdp_nxt"),
         "missing free-list dequeue"
     );
     // delete_head 2-cycle FSM

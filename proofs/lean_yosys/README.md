@@ -597,10 +597,16 @@ violation, so a single UNSAT proof covers the complete disjunction.
   to Lean's `BitVec.srem`, including the SMT-LIB zero-divisor result
   (the dividend). Regeneration checks that the model retains `bvsrem`
   without a techmap or ABC pass.
-- IncrHwdataFifo has two generated same-cycle properties. A push cannot be
-  accepted when full and a pop cannot be accepted when empty. The query
-  also checks that reset gives occupancy zero and that a transition
-  preserves occupancy at most 16, using the five-bit pointer difference.
+- IncrHwdataFifo has four generated properties over the FIFO itself: an
+  occupancy bound and three step checks (the count rises by one on a
+  push, falls by one on a pop, and otherwise holds). The query checks
+  that the generated count is the five-bit pointer difference, that
+  reset gives occupancy zero, that a transition preserves occupancy at
+  most 16, that the generated bound holds in every such state, and each
+  step check across one transition out of reset. The two generated
+  checks on the producer (`push_valid` and `push_data` hold while
+  waiting) constrain the inputs, which are free here, so they are not
+  part of the query.
 - Reach.lean separately checks bounded reset traces with free inputs. All
   62 thread triggers can fire at sample 4 after reset at sample 0. For the
   four split transitions, both ready outcomes are reachable. The FIFO
@@ -608,10 +614,10 @@ violation, so a single UNSAT proof covers the complete disjunction.
   These 66 SAT checks establish reachability in the model, without assuming
   protocol constraints. They are separate from Lean's safety proofs.
 
-To regenerate, build the compiler with `cargo build --bin arch` at the
-repository root and run `proofs/lean_yosys/Tests/Nic400/regenerate.sh`.
-The script uses the local debug binary unless ARCH_BIN specifies an absolute
-path. The pinned exports used the ARCH 0.74.2 (base 8cbb2f2cb) with split
+To regenerate, run `proofs/lean_yosys/Tests/Nic400/regenerate.sh`. The
+script first builds the debug compiler from this checkout with
+`cargo build --bin arch`, so it cannot run a binary older than the source.
+Set ARCH_BIN to an absolute path to use another compiler as it is. The pinned exports used the ARCH 0.74.2 (base 8cbb2f2cb) with split
 overlap assertions and symbolic vector reset coverage, sv2v 0.0.13 and Yosys 0.67+post (b8e7da6f4).
 Regeneration also uses awk and Z3. The script copies sources to a temporary
 directory. It exposes the two specific assertion templates as keep wires

@@ -1,3 +1,4 @@
+`default_nettype none
 // Multi-outstanding AXI DMA — top-level integration.
 // Supports Simple DMA mode and Scatter-Gather mode.
 // Data-path FSMs issue multiple outstanding AXI transactions.
@@ -8,147 +9,147 @@ module AxiDmaTop #(
   input logic rst,
   input logic s_axil_aw_valid,
   output logic s_axil_aw_ready,
-  input logic [8-1:0] s_axil_aw_addr,
+  input logic [7:0] s_axil_aw_addr,
   input logic s_axil_w_valid,
   output logic s_axil_w_ready,
-  input logic [32-1:0] s_axil_w_data,
-  input logic [4-1:0] s_axil_w_strb,
+  input logic [31:0] s_axil_w_data,
+  input logic [3:0] s_axil_w_strb,
   output logic s_axil_b_valid,
   input logic s_axil_b_ready,
-  output logic [2-1:0] s_axil_b_resp,
+  output logic [1:0] s_axil_b_resp,
   input logic s_axil_ar_valid,
   output logic s_axil_ar_ready,
-  input logic [8-1:0] s_axil_ar_addr,
+  input logic [7:0] s_axil_ar_addr,
   output logic s_axil_r_valid,
   input logic s_axil_r_ready,
-  output logic [32-1:0] s_axil_r_data,
-  output logic [2-1:0] s_axil_r_resp,
+  output logic [31:0] s_axil_r_data,
+  output logic [1:0] s_axil_r_resp,
   output logic m_axi_mm2s_ar_valid,
   input logic m_axi_mm2s_ar_ready,
-  output logic [32-1:0] m_axi_mm2s_ar_addr,
-  output logic [2-1:0] m_axi_mm2s_ar_id,
-  output logic [8-1:0] m_axi_mm2s_ar_len,
-  output logic [3-1:0] m_axi_mm2s_ar_size,
-  output logic [2-1:0] m_axi_mm2s_ar_burst,
+  output logic [31:0] m_axi_mm2s_ar_addr,
+  output logic [1:0] m_axi_mm2s_ar_id,
+  output logic [7:0] m_axi_mm2s_ar_len,
+  output logic [2:0] m_axi_mm2s_ar_size,
+  output logic [1:0] m_axi_mm2s_ar_burst,
   input logic m_axi_mm2s_r_valid,
   output logic m_axi_mm2s_r_ready,
-  input logic [32-1:0] m_axi_mm2s_r_data,
-  input logic [2-1:0] m_axi_mm2s_r_id,
-  input logic [2-1:0] m_axi_mm2s_r_resp,
+  input logic [31:0] m_axi_mm2s_r_data,
+  input logic [1:0] m_axi_mm2s_r_id,
+  input logic [1:0] m_axi_mm2s_r_resp,
   input logic m_axi_mm2s_r_last,
   output logic m_axi_mm2s_aw_valid,
   input logic m_axi_mm2s_aw_ready,
-  output logic [32-1:0] m_axi_mm2s_aw_addr,
-  output logic [2-1:0] m_axi_mm2s_aw_id,
-  output logic [8-1:0] m_axi_mm2s_aw_len,
-  output logic [3-1:0] m_axi_mm2s_aw_size,
-  output logic [2-1:0] m_axi_mm2s_aw_burst,
+  output logic [31:0] m_axi_mm2s_aw_addr,
+  output logic [1:0] m_axi_mm2s_aw_id,
+  output logic [7:0] m_axi_mm2s_aw_len,
+  output logic [2:0] m_axi_mm2s_aw_size,
+  output logic [1:0] m_axi_mm2s_aw_burst,
   output logic m_axi_mm2s_w_valid,
   input logic m_axi_mm2s_w_ready,
-  output logic [32-1:0] m_axi_mm2s_w_data,
-  output logic [4-1:0] m_axi_mm2s_w_strb,
+  output logic [31:0] m_axi_mm2s_w_data,
+  output logic [3:0] m_axi_mm2s_w_strb,
   output logic m_axi_mm2s_w_last,
   input logic m_axi_mm2s_b_valid,
   output logic m_axi_mm2s_b_ready,
-  input logic [2-1:0] m_axi_mm2s_b_id,
-  input logic [2-1:0] m_axi_mm2s_b_resp,
+  input logic [1:0] m_axi_mm2s_b_id,
+  input logic [1:0] m_axi_mm2s_b_resp,
   output logic m_axi_s2mm_ar_valid,
   input logic m_axi_s2mm_ar_ready,
-  output logic [32-1:0] m_axi_s2mm_ar_addr,
-  output logic [2-1:0] m_axi_s2mm_ar_id,
-  output logic [8-1:0] m_axi_s2mm_ar_len,
-  output logic [3-1:0] m_axi_s2mm_ar_size,
-  output logic [2-1:0] m_axi_s2mm_ar_burst,
+  output logic [31:0] m_axi_s2mm_ar_addr,
+  output logic [1:0] m_axi_s2mm_ar_id,
+  output logic [7:0] m_axi_s2mm_ar_len,
+  output logic [2:0] m_axi_s2mm_ar_size,
+  output logic [1:0] m_axi_s2mm_ar_burst,
   input logic m_axi_s2mm_r_valid,
   output logic m_axi_s2mm_r_ready,
-  input logic [32-1:0] m_axi_s2mm_r_data,
-  input logic [2-1:0] m_axi_s2mm_r_id,
-  input logic [2-1:0] m_axi_s2mm_r_resp,
+  input logic [31:0] m_axi_s2mm_r_data,
+  input logic [1:0] m_axi_s2mm_r_id,
+  input logic [1:0] m_axi_s2mm_r_resp,
   input logic m_axi_s2mm_r_last,
   output logic m_axi_s2mm_aw_valid,
   input logic m_axi_s2mm_aw_ready,
-  output logic [32-1:0] m_axi_s2mm_aw_addr,
-  output logic [2-1:0] m_axi_s2mm_aw_id,
-  output logic [8-1:0] m_axi_s2mm_aw_len,
-  output logic [3-1:0] m_axi_s2mm_aw_size,
-  output logic [2-1:0] m_axi_s2mm_aw_burst,
+  output logic [31:0] m_axi_s2mm_aw_addr,
+  output logic [1:0] m_axi_s2mm_aw_id,
+  output logic [7:0] m_axi_s2mm_aw_len,
+  output logic [2:0] m_axi_s2mm_aw_size,
+  output logic [1:0] m_axi_s2mm_aw_burst,
   output logic m_axi_s2mm_w_valid,
   input logic m_axi_s2mm_w_ready,
-  output logic [32-1:0] m_axi_s2mm_w_data,
-  output logic [4-1:0] m_axi_s2mm_w_strb,
+  output logic [31:0] m_axi_s2mm_w_data,
+  output logic [3:0] m_axi_s2mm_w_strb,
   output logic m_axi_s2mm_w_last,
   input logic m_axi_s2mm_b_valid,
   output logic m_axi_s2mm_b_ready,
-  input logic [2-1:0] m_axi_s2mm_b_id,
-  input logic [2-1:0] m_axi_s2mm_b_resp,
+  input logic [1:0] m_axi_s2mm_b_id,
+  input logic [1:0] m_axi_s2mm_b_resp,
   output logic m_axi_mm2s_sg_ar_valid,
   input logic m_axi_mm2s_sg_ar_ready,
-  output logic [32-1:0] m_axi_mm2s_sg_ar_addr,
-  output logic [1-1:0] m_axi_mm2s_sg_ar_id,
-  output logic [8-1:0] m_axi_mm2s_sg_ar_len,
-  output logic [3-1:0] m_axi_mm2s_sg_ar_size,
-  output logic [2-1:0] m_axi_mm2s_sg_ar_burst,
+  output logic [31:0] m_axi_mm2s_sg_ar_addr,
+  output logic [0:0] m_axi_mm2s_sg_ar_id,
+  output logic [7:0] m_axi_mm2s_sg_ar_len,
+  output logic [2:0] m_axi_mm2s_sg_ar_size,
+  output logic [1:0] m_axi_mm2s_sg_ar_burst,
   input logic m_axi_mm2s_sg_r_valid,
   output logic m_axi_mm2s_sg_r_ready,
-  input logic [32-1:0] m_axi_mm2s_sg_r_data,
-  input logic [1-1:0] m_axi_mm2s_sg_r_id,
-  input logic [2-1:0] m_axi_mm2s_sg_r_resp,
+  input logic [31:0] m_axi_mm2s_sg_r_data,
+  input logic [0:0] m_axi_mm2s_sg_r_id,
+  input logic [1:0] m_axi_mm2s_sg_r_resp,
   input logic m_axi_mm2s_sg_r_last,
   output logic m_axi_mm2s_sg_aw_valid,
   input logic m_axi_mm2s_sg_aw_ready,
-  output logic [32-1:0] m_axi_mm2s_sg_aw_addr,
-  output logic [1-1:0] m_axi_mm2s_sg_aw_id,
-  output logic [8-1:0] m_axi_mm2s_sg_aw_len,
-  output logic [3-1:0] m_axi_mm2s_sg_aw_size,
-  output logic [2-1:0] m_axi_mm2s_sg_aw_burst,
+  output logic [31:0] m_axi_mm2s_sg_aw_addr,
+  output logic [0:0] m_axi_mm2s_sg_aw_id,
+  output logic [7:0] m_axi_mm2s_sg_aw_len,
+  output logic [2:0] m_axi_mm2s_sg_aw_size,
+  output logic [1:0] m_axi_mm2s_sg_aw_burst,
   output logic m_axi_mm2s_sg_w_valid,
   input logic m_axi_mm2s_sg_w_ready,
-  output logic [32-1:0] m_axi_mm2s_sg_w_data,
-  output logic [4-1:0] m_axi_mm2s_sg_w_strb,
+  output logic [31:0] m_axi_mm2s_sg_w_data,
+  output logic [3:0] m_axi_mm2s_sg_w_strb,
   output logic m_axi_mm2s_sg_w_last,
   input logic m_axi_mm2s_sg_b_valid,
   output logic m_axi_mm2s_sg_b_ready,
-  input logic [1-1:0] m_axi_mm2s_sg_b_id,
-  input logic [2-1:0] m_axi_mm2s_sg_b_resp,
+  input logic [0:0] m_axi_mm2s_sg_b_id,
+  input logic [1:0] m_axi_mm2s_sg_b_resp,
   output logic m_axi_s2mm_sg_ar_valid,
   input logic m_axi_s2mm_sg_ar_ready,
-  output logic [32-1:0] m_axi_s2mm_sg_ar_addr,
-  output logic [1-1:0] m_axi_s2mm_sg_ar_id,
-  output logic [8-1:0] m_axi_s2mm_sg_ar_len,
-  output logic [3-1:0] m_axi_s2mm_sg_ar_size,
-  output logic [2-1:0] m_axi_s2mm_sg_ar_burst,
+  output logic [31:0] m_axi_s2mm_sg_ar_addr,
+  output logic [0:0] m_axi_s2mm_sg_ar_id,
+  output logic [7:0] m_axi_s2mm_sg_ar_len,
+  output logic [2:0] m_axi_s2mm_sg_ar_size,
+  output logic [1:0] m_axi_s2mm_sg_ar_burst,
   input logic m_axi_s2mm_sg_r_valid,
   output logic m_axi_s2mm_sg_r_ready,
-  input logic [32-1:0] m_axi_s2mm_sg_r_data,
-  input logic [1-1:0] m_axi_s2mm_sg_r_id,
-  input logic [2-1:0] m_axi_s2mm_sg_r_resp,
+  input logic [31:0] m_axi_s2mm_sg_r_data,
+  input logic [0:0] m_axi_s2mm_sg_r_id,
+  input logic [1:0] m_axi_s2mm_sg_r_resp,
   input logic m_axi_s2mm_sg_r_last,
   output logic m_axi_s2mm_sg_aw_valid,
   input logic m_axi_s2mm_sg_aw_ready,
-  output logic [32-1:0] m_axi_s2mm_sg_aw_addr,
-  output logic [1-1:0] m_axi_s2mm_sg_aw_id,
-  output logic [8-1:0] m_axi_s2mm_sg_aw_len,
-  output logic [3-1:0] m_axi_s2mm_sg_aw_size,
-  output logic [2-1:0] m_axi_s2mm_sg_aw_burst,
+  output logic [31:0] m_axi_s2mm_sg_aw_addr,
+  output logic [0:0] m_axi_s2mm_sg_aw_id,
+  output logic [7:0] m_axi_s2mm_sg_aw_len,
+  output logic [2:0] m_axi_s2mm_sg_aw_size,
+  output logic [1:0] m_axi_s2mm_sg_aw_burst,
   output logic m_axi_s2mm_sg_w_valid,
   input logic m_axi_s2mm_sg_w_ready,
-  output logic [32-1:0] m_axi_s2mm_sg_w_data,
-  output logic [4-1:0] m_axi_s2mm_sg_w_strb,
+  output logic [31:0] m_axi_s2mm_sg_w_data,
+  output logic [3:0] m_axi_s2mm_sg_w_strb,
   output logic m_axi_s2mm_sg_w_last,
   input logic m_axi_s2mm_sg_b_valid,
   output logic m_axi_s2mm_sg_b_ready,
-  input logic [1-1:0] m_axi_s2mm_sg_b_id,
-  input logic [2-1:0] m_axi_s2mm_sg_b_resp,
+  input logic [0:0] m_axi_s2mm_sg_b_id,
+  input logic [1:0] m_axi_s2mm_sg_b_resp,
   output logic m_axis_mm2s_tvalid,
   input logic m_axis_mm2s_tready,
-  output logic [32-1:0] m_axis_mm2s_tdata,
+  output logic [31:0] m_axis_mm2s_tdata,
   output logic m_axis_mm2s_tlast,
-  output logic [4-1:0] m_axis_mm2s_tkeep,
+  output logic [3:0] m_axis_mm2s_tkeep,
   input logic s_axis_s2mm_tvalid,
   output logic s_axis_s2mm_tready,
-  input logic [32-1:0] s_axis_s2mm_tdata,
+  input logic [31:0] s_axis_s2mm_tdata,
   input logic s_axis_s2mm_tlast,
-  input logic [4-1:0] s_axis_s2mm_tkeep,
+  input logic [3:0] s_axis_s2mm_tkeep,
   output logic mm2s_introut,
   output logic s2mm_introut
 );
@@ -160,70 +161,71 @@ module AxiDmaTop #(
   // ── Internal wires ──────────────────────────────────────────────────
   // Register block ↔ data FSMs
   logic mm2s_start_w;
-  logic [32-1:0] mm2s_src_addr_w;
-  logic [8-1:0] mm2s_num_beats_w;
+  logic [31:0] mm2s_src_addr_w;
+  logic [7:0] mm2s_num_beats_w;
   logic mm2s_done_w;
   logic mm2s_halted_w;
   logic mm2s_idle_w;
   logic s2mm_start_w;
-  logic [32-1:0] s2mm_dst_addr_w;
-  logic [8-1:0] s2mm_num_beats_w;
+  logic [31:0] s2mm_dst_addr_w;
+  logic [7:0] s2mm_num_beats_w;
   logic s2mm_done_w;
   logic s2mm_halted_w;
   logic s2mm_idle_w;
   // Register block ↔ SG
   logic mm2s_sg_start_w;
-  logic [32-1:0] mm2s_curdesc_w;
-  logic [32-1:0] mm2s_taildesc_w;
+  logic [31:0] mm2s_curdesc_w;
+  logic [31:0] mm2s_taildesc_w;
   logic mm2s_sg_done_w;
   logic s2mm_sg_start_w;
-  logic [32-1:0] s2mm_curdesc_w;
-  logic [32-1:0] s2mm_taildesc_w;
+  logic [31:0] s2mm_curdesc_w;
+  logic [31:0] s2mm_taildesc_w;
   logic s2mm_sg_done_w;
   // SG ↔ data FSM
   logic mm2s_sg_xfer_start_w;
-  logic [32-1:0] mm2s_sg_xfer_addr_w;
-  logic [8-1:0] mm2s_sg_xfer_beats_w;
+  logic [31:0] mm2s_sg_xfer_addr_w;
+  logic [7:0] mm2s_sg_xfer_beats_w;
   logic s2mm_sg_xfer_start_w;
-  logic [32-1:0] s2mm_sg_xfer_addr_w;
-  logic [8-1:0] s2mm_sg_xfer_beats_w;
+  logic [31:0] s2mm_sg_xfer_addr_w;
+  logic [7:0] s2mm_sg_xfer_beats_w;
   logic mm2s_introut_w;
   logic s2mm_introut_w;
   // FIFO wires
   logic mm2s_push_valid_w;
   logic mm2s_push_ready_w;
-  logic [32-1:0] mm2s_push_data_w;
+  logic [31:0] mm2s_push_data_w;
   logic mm2s_pop_valid_w;
   logic mm2s_pop_ready_w;
-  logic [32-1:0] mm2s_pop_data_w;
+  logic [31:0] mm2s_pop_data_w;
   logic s2mm_push_valid_w;
   logic s2mm_push_ready_w;
-  logic [32-1:0] s2mm_push_data_w;
+  logic [31:0] s2mm_push_data_w;
   logic s2mm_pop_valid_w;
   logic s2mm_pop_ready_w;
-  logic [32-1:0] s2mm_pop_data_w;
+  logic [31:0] s2mm_pop_data_w;
   // Muxed FSM control
   logic mm2s_fsm_start_w;
-  logic [32-1:0] mm2s_fsm_addr_w;
-  logic [8-1:0] mm2s_fsm_beats_w;
+  logic [31:0] mm2s_fsm_addr_w;
+  logic [7:0] mm2s_fsm_beats_w;
   logic s2mm_fsm_start_w;
-  logic [32-1:0] s2mm_fsm_addr_w;
-  logic [8-1:0] s2mm_fsm_beats_w;
+  logic [31:0] s2mm_fsm_addr_w;
+  logic [7:0] s2mm_fsm_beats_w;
   // Clock gate
   logic mm2s_clk_en_w;
   logic s2mm_clk_en_w;
   logic mm2s_gated_clk_w;
   logic s2mm_gated_clk_w;
   // Counters
-  logic [8-1:0] mm2s_stream_ctr;
-  logic [8-1:0] s2mm_recv_ctr;
+  logic [7:0] mm2s_stream_ctr;
+  logic [7:0] s2mm_recv_ctr;
   logic mm2s_sg_active;
   logic s2mm_sg_active;
-  logic [8-1:0] mm2s_beats_r;
+  logic [7:0] mm2s_beats_r;
   logic mm2s_tlast_r;
   // ── Clock gate ──────────────────────────────────────────────────────
-  assign mm2s_clk_en_w = ~mm2s_halted_w | mm2s_fsm_start_w | mm2s_sg_start_w;
-  assign s2mm_clk_en_w = ~s2mm_halted_w | s2mm_fsm_start_w | s2mm_sg_start_w;
+  // Reset opens both gates, so it reaches a controller whose clock is off.
+  assign mm2s_clk_en_w = rst | ~mm2s_halted_w | mm2s_fsm_start_w | mm2s_sg_start_w;
+  assign s2mm_clk_en_w = rst | ~s2mm_halted_w | s2mm_fsm_start_w | s2mm_sg_start_w;
   ClkGateDma mm2s_icg (
     .clk_in(clk),
     .enable(mm2s_clk_en_w),
@@ -469,6 +471,7 @@ module AxiDmaTop #(
   assign m_axis_mm2s_tkeep = 'hF;
   assign mm2s_pop_ready_w = m_axis_mm2s_tready;
   assign m_axis_mm2s_tlast = mm2s_pop_valid_w && mm2s_tlast_r;
+  // tlast via lookahead register — set when current beat is the last
   assign s2mm_push_data_w = s_axis_s2mm_tdata;
   assign s2mm_push_valid_w = s_axis_s2mm_tvalid;
   assign s_axis_s2mm_tready = s2mm_push_ready_w;
@@ -519,23 +522,12 @@ module AxiDmaTop #(
       if (mm2s_fsm_start_w) begin
         mm2s_stream_ctr <= 0;
         mm2s_beats_r <= mm2s_fsm_beats_w;
-        // Lookahead: will beat 0 (the first one out) be the last?
-        // Yes only if total beats == 1.
+        // tlast for single-beat transfer
         mm2s_tlast_r <= mm2s_fsm_beats_w == 1;
       end else if (mm2s_pop_valid_w && m_axis_mm2s_tready) begin
         mm2s_stream_ctr <= 8'(mm2s_stream_ctr + 1);
-        // Lookahead: after consuming beat N (stream_ctr), will the NEXT beat
-        // (stream_ctr+1) be the last? Last beat index = beats_r - 1,
-        // so next is last when stream_ctr + 1 == beats_r - 1,
-        // i.e. stream_ctr + 2 == beats_r.
-        // BUT: in non-blocking semantics, stream_ctr here is the OLD value
-        // (pre-increment). We need: (old_ctr + 1) == beats_r - 1,
-        // i.e. old_ctr + 2 == beats_r.
-        // However the sim shows this fires 1 beat early, which means the
-        // comb output reads tlast_r on the same cycle the register updates.
-        // Fix: use +1 offset instead, so tlast_r is set when the CURRENT
-        // beat being output (not the next one) is the last.
-        mm2s_tlast_r <= 8'(mm2s_stream_ctr + 1) == 8'(mm2s_beats_r - 1);
+        // tlast lookahead: set when current beat IS the last
+        mm2s_tlast_r <= 8'(mm2s_stream_ctr + 1) == mm2s_beats_r;
       end
       if (s2mm_fsm_start_w) begin
         s2mm_recv_ctr <= 0;
@@ -547,3 +539,4 @@ module AxiDmaTop #(
 
 endmodule
 
+`default_nettype wire
