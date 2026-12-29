@@ -1,0 +1,31 @@
+// A rule about the inputs that needs state: no read before the first write.
+// The ghost register carries that state, and the proof of `read_sees_data`
+// rests on the assumption that reads it.
+module GhostFormal
+  port clk: in Clock<SysDomain>;
+  port rst: in Reset<Sync>;
+  port wr: in Bool;
+  port rd: in Bool;
+  port ok: out Bool;
+
+  reg have: Bool reset rst => false;
+  seq on clk rising
+    if wr
+      have <= true;
+    end if
+  end seq
+  let ok = have;
+
+  ghost Written
+    reg written: Bool reset rst => false;
+    seq on clk rising
+      if wr
+        written <= true;
+      end if
+    end seq
+  end ghost Written
+
+  assume read_after_write: (not rd) or written;
+  assert read_sees_data: (not rd) or have;
+  assert ghost_tracks_design: written == have;
+end module GhostFormal

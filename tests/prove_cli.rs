@@ -68,11 +68,50 @@ fn rejects_unsupported_targets_before_starting_tools() {
             vec!["tests/axi_dma/Mm2sFifo.arch", "--width", "0"],
             "UInt width",
         ),
+        (
+            vec!["examples/linklist_basic.arch"],
+            "exactly `op insert_tail`",
+        ),
+        (vec!["examples/linklist_doubly.arch"], "kind singly"),
+        (
+            vec!["tests/linklist_queue.arch", "--width", "8"],
+            "only to FIFOs",
+        ),
     ] {
         let out = arch().args(args).output().unwrap();
         assert!(!out.status.success());
         let log = report(out);
         assert!(log.contains(reason), "{log}");
+    }
+    // A linklist queue is proved for depths 2 to LINKLIST_MAX_DEPTH.
+    let tmp = tempfile::tempdir().unwrap();
+    for depth in [1, LINKLIST_MAX_DEPTH + 1] {
+        let file = tmp.path().join(format!("queue{depth}.arch"));
+        let rtl = linklist_queue(include_str!("linklist_queue6.arch"), depth, 8);
+        std::fs::write(&file, rtl).unwrap();
+        let out = arch().arg(file).output().unwrap();
+        assert!(!out.status.success());
+        let log = report(out);
+        assert!(
+            log.contains(&format!(
+                "expected literal DEPTH in 2..={LINKLIST_MAX_DEPTH}"
+            )),
+            "{log}"
+        );
+    }
+    for depth in [1, LINKLIST_POOL_MAX_DEPTH + 1] {
+        let file = tmp.path().join(format!("pool{depth}.arch"));
+        let rtl = linklist_pool(include_str!("linklist_alloc_queue.arch"), depth, 8);
+        std::fs::write(&file, rtl).unwrap();
+        let out = arch().arg(file).output().unwrap();
+        assert!(!out.status.success());
+        let log = report(out);
+        assert!(
+            log.contains(&format!(
+                "expected literal DEPTH in 2..={LINKLIST_POOL_MAX_DEPTH}"
+            )),
+            "{log}"
+        );
     }
 }
 
@@ -107,8 +146,382 @@ fn fifo_rtl_proofs_and_mutation() {
     reject_unreset_flag(&dir, "fifo", "Fifo.lean", "clk", "pop_valid  ", "!empty");
 }
 
+// The queue form of linklist lets a tail insert and a head delete overlap in
+// every phase. Each mutation removes one piece of that handling.
+#[test]
+#[ignore = "requires Yosys and the Lean toolchain pinned in proofs/lean_yosys"]
+fn linklist_queue_proofs_and_mutations() {
+    let tmp = tempfile::tempdir().unwrap();
+    // Depths around the fixtures: one-bit handles and payload, and a count
+    // that fills its register (3 and 7).
+    let mut cases: Vec<(String, String, &str, u32, u32)> = vec![
+        ("tests/linklist_queue.arch", "LinkQueue", "LinkQueue", 4, 8),
+        (
+            "tests/linklist_queue6.arch",
+            "LinkQueue6",
+            "LinkQueue",
+            6,
+            8,
+        ),
+        (
+            "tests/cvdp/hw_task_queue.arch",
+            "hw_task_queue",
+            "hw_task_queue",
+            8,
+            32,
+        ),
+    ]
+    .into_iter()
+    .map(|(source, dir, name, depth, width)| {
+        (source.to_string(), dir.to_string(), name, depth, width)
+    })
+    .collect();
+    for (depth, width) in [(2, 1), (3, 8), (7, 8)] {
+        cases.push(generated_linklist_queue(tmp.path(), depth, width));
+    }
+    for (source, dir, name, depth, width) in &cases {
+        prove_linklist_queue(tmp.path(), source, dir, name, *depth, *width);
+    }
+    let out = arch()
+        .args(["examples/pkt_queue.arch", "--top", "TaskQueue"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", report(out));
+
+    reject_linklist_mutations(&tmp.path().join("LinkQueue"));
+    let dir = tmp.path().join("LinkQueue6");
+    reject_linklist_mutations(&dir);
+    // The pointers as they were before they wrapped at DEPTH: with six slots
+    // they run on to entries 6 and 7, which do not exist.
+    let wrap = |p: &str| {
+        (
+            format!(
+                "assign _fl_{p}_nxt = (_fl_{p}[HANDLE_W-1:0] == HANDLE_W'(DEPTH - 1)) ? '0 : _fl_{p} + 1'b1;"
+            ),
+            format!("assign _fl_{p}_nxt = _fl_{p} + 1'b1;"),
+        )
+    };
+    let (read, read_old) = wrap("rdp");
+    let (write, write_old) = wrap("wrp");
+    reject_mutation(&dir, &read, &read_old);
+    reject_mutation(&dir, &write, &write_old);
+    // The two assigns are adjacent in the emitted text.
+    reject_mutation(
+        &dir,
+        &format!("{read}\n  {write}"),
+        &format!("{read_old}\n  {write_old}"),
+    );
+    // Reset fills the free list with distinct handles, two of which (6 and
+    // 7) name no slot.
+    reject_mutation(
+        &dir,
+        "_fl_mem[_ll_i] <= HANDLE_W'(_ll_i);",
+        "_fl_mem[_ll_i] <= HANDLE_W'(_ll_i + 2);",
+    );
+}
+
+// The same proof text at a larger depth that is not a power of two, and at
+// the largest accepted depth. Kept apart from the mutation test because the
+// last one takes minutes and about 5 GB.
+#[test]
+#[ignore = "requires Yosys and the Lean toolchain pinned in proofs/lean_yosys"]
+fn linklist_queue_large_depths() {
+    let tmp = tempfile::tempdir().unwrap();
+    for (depth, width) in [(37, 64), (LINKLIST_MAX_DEPTH, 8)] {
+        let (source, dir, name, depth, width) = generated_linklist_queue(tmp.path(), depth, width);
+        prove_linklist_queue(tmp.path(), &source, &dir, name, depth, width);
+    }
+}
+
+// A queue that shares its pool with `alloc` and `free`. A handle taken with
+// `alloc` is not a list node: the first group of mutations puts back, one
+// piece at a time, the RTL that read the free count for the list's state.
+#[test]
+#[ignore = "requires Yosys and the Lean toolchain pinned in proofs/lean_yosys"]
+fn linklist_pool_proofs_and_mutations() {
+    let tmp = tempfile::tempdir().unwrap();
+    let four = include_str!("linklist_alloc_queue.arch");
+    let mut cases = vec![("tests/linklist_alloc_queue.arch".to_string(), 4, 8)];
+    for (depth, width) in [
+        (2, 1),
+        (3, 8),
+        (6, 8),
+        (8, 32),
+        (LINKLIST_POOL_MAX_DEPTH, 8),
+    ] {
+        let file = tmp.path().join(format!("pool{depth}.arch"));
+        std::fs::write(&file, linklist_pool(four, depth, width)).unwrap();
+        cases.push((file.to_str().unwrap().to_string(), depth, width));
+    }
+    for (source, depth, width) in &cases {
+        let out = arch()
+            .args([source.as_str(), "--out-dir"])
+            .arg(tmp.path().join(format!("Pool{depth}")))
+            .output()
+            .unwrap();
+        let ok = out.status.success();
+        let log = report(out);
+        assert!(
+            ok && log.contains(&format!("PROVED AllocQueue (depth {depth}, width {width})"))
+                && log.contains("for requests that meet Linklist.Env")
+                && log.contains("Linklist.ordered_payloads")
+                && log.contains("Linklist.conservation")
+                && log.contains("Linklist.status")
+                && log.contains("Linklist.responses")
+                && log.contains("Linklist.allocation")
+                && !log.contains("sorryAx"),
+            "{log}"
+        );
+    }
+    let dir = tmp.path().join("Pool4");
+    let pool = "(_fl_cnt == CNT_W'(DEPTH))";
+    // The list's state read from the free count, which also counts held handles.
+    reject_mutation(
+        &dir,
+        "assign empty  = (_len_r == '0);",
+        &format!("assign empty  = {pool};"),
+    );
+    reject_mutation(
+        &dir,
+        "assign length = _len_r;",
+        "assign length = CNT_W'(DEPTH) - _fl_cnt;",
+    );
+    reject_mutation(
+        &dir,
+        "assign delete_head_req_ready = !_ctrl_delete_head_busy && (_len_r != '0);",
+        &format!("assign delete_head_req_ready = !_ctrl_delete_head_busy && !{pool};"),
+    );
+    // A delete accepted on an empty list returns a held slot to the free list.
+    reject_mutation(
+        &dir,
+        "if (!_ctrl_delete_head_busy && delete_head_req_valid && (_len_r != '0)) begin",
+        &format!("if (!_ctrl_delete_head_busy && delete_head_req_valid && !{pool}) begin"),
+    );
+    // With a handle held, the first insert is not taken for the first node,
+    // so the head register is not written and the delete returns another slot.
+    reject_mutation(
+        &dir,
+        "_ctrl_insert_tail_was_empty <= (_len_r == '0);",
+        &format!("_ctrl_insert_tail_was_empty <= {pool};"),
+    );
+    // The pool side of the contract.
+    reject_mutation(
+        &dir,
+        "assign full   = (_fl_cnt == '0);",
+        "assign full   = (_len_r == CNT_W'(DEPTH));",
+    );
+    reject_mutation(
+        &dir,
+        "_ctrl_alloc_resp_handle <= _fl_mem[_fl_rdp[HANDLE_W-1:0]];",
+        "_ctrl_alloc_resp_handle <= _head_r;",
+    );
+    reject_mutation(
+        &dir,
+        "_fl_mem[_fl_wrp[HANDLE_W-1:0]] <= free_req_handle;",
+        "_fl_mem[_fl_wrp[HANDLE_W-1:0]] <= _head_r;",
+    );
+    reject_mutation(
+        &dir,
+        "<= insert_tail_req_data;",
+        "<= ~insert_tail_req_data;",
+    );
+    reject_mutation(
+        &dir,
+        "_head_r <= _next_mem[_ctrl_delete_head_slot];",
+        "_head_r <= _next_mem[_head_r + 1'b1];",
+    );
+    // The condition on the requests has no clause the RTL does not need.
+    for clause in [
+        "!(allocBeat s && freeBeat s) &&",
+        "!(allocBeat s && putBeat s) &&",
+        "!(allocBeat s && deleting s) &&",
+        "!(freeBeat s && putBeat s) &&",
+        "!(freeBeat s && deleting s) &&",
+        "!(putBeat s && deleting s) &&",
+        "!(putBeat s && takeBeat s && depth s == 1) &&",
+        "!(takeBeat s && inserting s && depth s == 1) &&",
+    ] {
+        reject_weaker_env(&dir, clause, "");
+    }
+    reject_weaker_env(&dir, "&& held a (freed s)", "");
+    // With three slots a two-bit handle can name a slot that does not exist.
+    reject_weaker_env(&tmp.path().join("Pool3"), "inPool (freed s) &&", "");
+}
+
+// Remove one clause of the condition on the requests and check the proof
+// again on the unchanged RTL. Every clause must be needed.
+fn reject_weaker_env(dir: &std::path::Path, clause: &str, weaker: &str) {
+    let file = dir.join("Linklist.lean");
+    let proof = std::fs::read_to_string(&file).unwrap();
+    let start = proof.find("def Env ").unwrap();
+    let end = start + proof[start..].find("def distinct").unwrap();
+    assert_eq!(proof[start..end].matches(clause).count(), 1, "{clause}");
+    let changed = format!(
+        "{}{}{}",
+        &proof[..start],
+        proof[start..end].replace(clause, weaker),
+        &proof[end..]
+    );
+    std::fs::write(&file, changed).unwrap();
+    let out = Command::new("lake")
+        .current_dir("proofs/lean_yosys")
+        .args(["env", "lean", "-s131072"])
+        .arg(&file)
+        .output()
+        .unwrap();
+    std::fs::write(file, proof).unwrap();
+    assert!(!out.status.success(), "{clause}");
+    let log = report(out);
+    assert!(
+        log.contains("The prover found a counterexample"),
+        "{clause}: {log}"
+    );
+}
+
+fn generated_linklist_queue(
+    tmp: &std::path::Path,
+    depth: u32,
+    width: u32,
+) -> (String, String, &'static str, u32, u32) {
+    let file = tmp.join(format!("queue{depth}.arch"));
+    let six = include_str!("linklist_queue6.arch");
+    std::fs::write(&file, linklist_queue(six, depth, width)).unwrap();
+    (
+        file.to_str().unwrap().to_string(),
+        format!("Generated{depth}"),
+        "LinkQueue",
+        depth,
+        width,
+    )
+}
+
+fn prove_linklist_queue(
+    tmp: &std::path::Path,
+    source: &str,
+    dir: &str,
+    name: &str,
+    depth: u32,
+    width: u32,
+) {
+    let out = arch()
+        .args([source, "--out-dir"])
+        .arg(tmp.join(dir))
+        .output()
+        .unwrap();
+    let ok = out.status.success();
+    let log = report(out);
+    assert!(
+        ok && log.contains(&format!("PROVED {name} (depth {depth}, width {width})"))
+            && log.contains("Linklist.ordered_payloads")
+            && log.contains("Linklist.conservation")
+            && log.contains("Linklist.status")
+            && log.contains("Linklist.responses")
+            && !log.contains("sorryAx"),
+        "{log}"
+    );
+}
+
+const LINKLIST_MAX_DEPTH: u32 = 128;
+
+const LINKLIST_POOL_MAX_DEPTH: u32 = 12;
+
+// The depth-four pool fixture with another depth and payload width.
+fn linklist_pool(four: &str, depth: u32, width: u32) -> String {
+    let handle = depth.next_power_of_two().ilog2();
+    let count = (depth + 1).next_power_of_two().ilog2();
+    let text = four
+        .replace("DEPTH: const = 4", &format!("DEPTH: const = {depth}"))
+        .replace("UInt<8>", &format!("UInt<{width}>"))
+        .replace("UInt<2>", &format!("UInt<{handle}>"))
+        .replace("length: out UInt<3>", &format!("length: out UInt<{count}>"));
+    assert_ne!(text, four);
+    text
+}
+
+// The depth-six fixture with another depth and payload width.
+fn linklist_queue(six: &str, depth: u32, width: u32) -> String {
+    let handle = depth.next_power_of_two().ilog2();
+    let count = (depth + 1).next_power_of_two().ilog2();
+    let text = six
+        .replace("DEPTH: const = 6", &format!("DEPTH: const = {depth}"))
+        .replace("UInt<8>", &format!("UInt<{width}>"))
+        .replace(
+            "resp_handle: out UInt<3>",
+            &format!("resp_handle: out UInt<{handle}>"),
+        )
+        .replace("length: out UInt<3>", &format!("length: out UInt<{count}>"));
+    assert_ne!(text, six);
+    text
+}
+
+fn reject_linklist_mutations(dir: &std::path::Path) {
+    // The free count as it was before the fix: a finishing delete overwrites
+    // the decrement of an insert accepted in the same cycle.
+    reject_mutation(
+        dir,
+        "_fl_cnt <= _fl_cnt - CNT_W'(_ll_ins_take) + CNT_W'(_ll_del_give);",
+        "if (_ll_del_give) _fl_cnt <= _fl_cnt + 1'b1; else _fl_cnt <= _fl_cnt - CNT_W'(_ll_ins_take);",
+    );
+    // A delete accepted while the first node is being linked reads a stale head.
+    reject_mutation(
+        dir,
+        "? _ctrl_insert_tail_resp_handle : _head_r;",
+        "? _head_r : _head_r;",
+    );
+    // The busy delete removes the only linked node, so the insert is first.
+    reject_mutation(
+        dir,
+        "|| (_ll_del_give && _fl_cnt == CNT_W'(DEPTH - 2));",
+        ";",
+    );
+    reject_mutation(
+        dir,
+        "_tail_r <= _ctrl_insert_tail_resp_handle;",
+        "_tail_r <= _tail_r;",
+    );
+    reject_mutation(dir, "<= insert_tail_req_data;", "<= ~insert_tail_req_data;");
+    // Return a slot that is still linked.
+    reject_mutation(
+        dir,
+        "_fl_mem[_fl_wrp[HANDLE_W-1:0]] <= _ctrl_delete_head_slot;",
+        "_fl_mem[_fl_wrp[HANDLE_W-1:0]] <= _tail_r;",
+    );
+    reject_mutation(
+        dir,
+        "_head_r <= _next_mem[_ctrl_delete_head_slot];",
+        "_head_r <= _next_mem[_head_r + 1'b1];",
+    );
+    // Write the link of a new node into a slot that is not the tail.
+    reject_mutation(
+        dir,
+        "_next_mem[_tail_r] <= _ctrl_insert_tail_resp_handle;",
+        "_next_mem[_tail_r ^ 1'b1] <= _ctrl_insert_tail_resp_handle;",
+    );
+    // Reset puts slot 0 on the free list once per entry.
+    reject_mutation(
+        dir,
+        "_fl_mem[_ll_i] <= HANDLE_W'(_ll_i);",
+        "_fl_mem[_ll_i] <= '0;",
+    );
+    reject_mutation(
+        dir,
+        "assign full   = (_fl_cnt == '0);",
+        "assign full   = 1'b0;",
+    );
+    reject_unreset_flag(
+        dir,
+        "linklist",
+        "Linklist.lean",
+        "clk",
+        "delete_head_resp_valid",
+        "_ctrl_delete_head_resp_v",
+    );
+}
+
 fn reject_mutation(dir: &std::path::Path, original: &str, replacement: &str) {
-    let (stem, proof) = if dir.join("Arbiter.lean").exists() {
+    let (stem, proof) = if dir.join("Linklist.lean").exists() {
+        ("linklist", "Linklist.lean")
+    } else if dir.join("Arbiter.lean").exists() {
         ("arbiter", "Arbiter.lean")
     } else if dir.join("Pipeline.lean").exists() {
         ("pipeline", "Pipeline.lean")
@@ -392,11 +805,14 @@ fn pipeline_rtl_proofs_and_mutations() {
         ),
         ("tests/pipeline_stalled.arch", "StalledPipe"),
     ] {
-        let out = arch()
-            .args([source, "--out-dir"])
-            .arg(tmp.path().join(name))
-            .output()
-            .unwrap();
+        // A pipeline that computes ships its payload definitions beside it.
+        let defs = source.replace(".arch", ".defs.lean");
+        let mut run = arch();
+        run.args([source, "--out-dir"]).arg(tmp.path().join(name));
+        if std::path::Path::new(&defs).exists() {
+            run.args(["--defs", &defs]);
+        }
+        let out = run.output().unwrap();
         let ok = out.status.success();
         let log = report(out);
         assert!(
@@ -451,6 +867,110 @@ fn pipeline_rtl_proofs_and_mutations() {
         "out_valid",
         "commit_valid_r",
     );
+}
+
+const ADDER: &str = "tests/cvdp/pipelined_adder_32bit.arch";
+const ADDER_DEFS: &str = "tests/cvdp/pipelined_adder_32bit.defs.lean";
+
+// These fail before Yosys or Lean run.
+#[test]
+fn defs_file_is_checked_before_proving() {
+    let tmp = tempfile::tempdir().unwrap();
+    let good = std::fs::read_to_string(ADDER_DEFS).unwrap();
+    let file = tmp.path().join("defs.lean");
+    for (text, reason) in [
+        (
+            format!("{good}axiom cheat : False\n"),
+            "may hold only def and abbrev, found `axiom cheat : False`",
+        ),
+        (
+            good.replace(
+                "def datapath (s _t : State) :=",
+                "def datapath (s _t : State) := sorry --",
+            ),
+            "found `sorry`",
+        ),
+        (
+            format!("{good}theorem clear : True := trivial\n"),
+            "may hold only def and abbrev",
+        ),
+        (
+            format!("{good}set_option maxRecDepth 2\n"),
+            "may hold only def and abbrev",
+        ),
+        (good.replace("def data2 ", "def other "), "missing data2"),
+        (String::new(), "found nothing"),
+    ] {
+        std::fs::write(&file, text).unwrap();
+        let out = arch().arg(ADDER).arg("--defs").arg(&file).output().unwrap();
+        let ok = out.status.success();
+        let log = report(out);
+        assert!(!ok && log.contains(reason), "{reason}: {log}");
+    }
+    // No design is recognised by name: a computing pipeline needs the file.
+    for source in [ADDER, "examples/cpu_pipeline.arch"] {
+        let out = arch().arg(source).output().unwrap();
+        let ok = out.status.success();
+        let log = report(out);
+        assert!(!ok && log.contains("--defs describing the"), "{log}");
+    }
+    // Only a pipeline without wait stages takes the file.
+    for source in [
+        "tests/linklist_queue.arch",
+        "tests/pipeline_wait_stage.arch",
+    ] {
+        let out = arch()
+            .args([source, "--defs", ADDER_DEFS])
+            .output()
+            .unwrap();
+        let ok = out.status.success();
+        let log = report(out);
+        assert!(!ok && log.contains("--defs"), "{log}");
+    }
+}
+
+#[test]
+#[ignore = "requires Yosys and the Lean toolchain pinned in proofs/lean_yosys"]
+fn defs_that_misdescribe_the_pipeline_are_rejected() {
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("defs.lean");
+    let cpu = "examples/cpu_pipeline.arch";
+    let cpu_defs = "examples/cpu_pipeline.defs.lean";
+    let stall = "def stall1 (s : State) := hazard s";
+    for (source, defs, from, to) in [
+        // The offered sum is off by one.
+        (
+            ADDER,
+            ADDER_DEFS,
+            "(n_A s).setWidth 33 + (n_B s).setWidth 33⟩",
+            "(n_A s).setWidth 33 + (n_B s).setWidth 33 + 1⟩",
+        ),
+        // The source is claimed never valid.
+        (ADDER, ADDER_DEFS, "⟨n_start s,", "⟨false,"),
+        // The last stage drops the carry.
+        (
+            ADDER,
+            ADDER_DEFS,
+            "def data3 (s : State) := BitVec.ofBool (n_Co s) ++ n_S s",
+            "def data3 (s : State) := BitVec.ofBool false ++ n_S s",
+        ),
+        // A stage's stall condition is claimed never, then always, to hold.
+        (cpu, cpu_defs, stall, "def stall1 (s : State) := false"),
+        (cpu, cpu_defs, stall, "def stall1 (s : State) := true"),
+    ] {
+        let good = std::fs::read_to_string(defs).unwrap();
+        assert!(good.contains(from), "stale mutation: {from}");
+        std::fs::write(&file, good.replace(from, to)).unwrap();
+        let out = arch()
+            .arg(source)
+            .arg("--defs")
+            .arg(&file)
+            .output()
+            .unwrap();
+        let ok = out.status.success();
+        let log = report(out);
+        assert!(!ok && !log.contains("PROVED"), "accepted {to}: {log}");
+    }
 }
 
 #[test]
@@ -997,6 +1517,51 @@ fn pipeline_custom_ram_top_and_wiring_mutations() {
     assert!(!out.status.success() && report(out).contains("RamTop/t:$*ff*"));
 }
 
+#[test]
+#[ignore = "requires Yosys, yosys-smtbmc, z3 and the Lean toolchain pinned in proofs/lean_yosys"]
+fn altered_ram_top_prints_the_failing_run() {
+    let tmp = tempfile::tempdir().unwrap();
+    let top = tmp.path().join("top.sv");
+    let good = include_str!("pipeline_ram_top.sv");
+    let bad = good.replace(".rd_port_en(read)", ".rd_port_en(occupied)");
+    assert_ne!(good, bad);
+    std::fs::write(&top, bad).unwrap();
+    let out = arch()
+        .args([
+            "tests/pipeline_multi_wait.arch",
+            "tests/buf_mgr_sm/data_mem_sm.arch",
+            "--ram",
+            "DataMemSm",
+            "--ram-top",
+        ])
+        .arg(&top)
+        .output()
+        .unwrap();
+    let failed = !out.status.success();
+    let log = report(out);
+    assert!(failed, "{log}");
+    let verdict = log
+        .lines()
+        .find(|l| l.starts_with("TRACE Top.pins:"))
+        .unwrap_or_else(|| panic!("no trace verdict:\n{log}"));
+    assert!(verdict.contains("the obligation fails 3 cycles after reset"));
+    // One run, printed once, with the RAM words named and sharing a row.
+    let header = "The run up to that cycle, one column per cycle, inputs first:";
+    assert_eq!(log.matches(header).count(), 1, "{log}");
+    let rows: Vec<Vec<&str>> = log
+        .lines()
+        .skip_while(|l| !l.contains(header))
+        .skip(1)
+        .take_while(|l| l.starts_with("    "))
+        .map(|l| l.split_whitespace().collect())
+        .collect();
+    let row = |name: &str| rows.iter().find(|r| r[0] == name);
+    assert_eq!(row("cycle").unwrap()[1..], ["0", "1", "2", "3"], "{log}");
+    assert_eq!(row("rst").unwrap()[1..], ["1", "0", "0", "0"], "{log}");
+    assert_eq!(row("ram.mem[0..15]").map(|r| r.len()), Some(5), "{log}");
+    assert!(!rows.iter().any(|r| r[0].starts_with("ram.mem<")), "{log}");
+}
+
 const BUFFERED: [&str; 2] = [
     "tests/pipeline_multi_wait.arch",
     "tests/buf_mgr_sm/data_mem_sm.arch",
@@ -1381,4 +1946,295 @@ fn buf_mgr_banked_proof_and_mutations() {
     ] {
         reject_rtl_mutation(&dir, "buf", "BufMgr.lean", from, to);
     }
+}
+
+fn power_up(args: &[&str]) -> (bool, String) {
+    let out = arch().arg("--power-up").args(args).output().unwrap();
+    (out.status.success(), report(out))
+}
+
+#[test]
+fn power_up_rejects_unsupported_modules_before_starting_tools() {
+    for (args, reason) in [
+        (
+            vec!["tests/verilog_eval/Prob080_timer.arch"],
+            "needs a reset input",
+        ),
+        (
+            vec!["tests/prove_power_up/SmallCache.arch", "--top", "Missing"],
+            "no module Missing",
+        ),
+        (
+            vec![
+                "tests/prove_power_up/SmallCache.arch",
+                "--reset-cycles",
+                "0",
+            ],
+            "--reset-cycles must be at least 1",
+        ),
+        (
+            vec!["tests/prove_power_up/SmallCache.arch", "--valid", "entry"],
+            "expected --valid PORT=SIGNAL",
+        ),
+    ] {
+        let (ok, text) = power_up(&args);
+        assert!(!ok && text.contains(reason), "{args:?}\n{text}");
+    }
+    let out = arch()
+        .args([
+            "tests/prove_power_up/SmallCache.arch",
+            "--valid",
+            "entry=hit",
+        ])
+        .output()
+        .unwrap();
+    assert!(!out.status.success(), "--valid needs --power-up");
+}
+
+#[test]
+#[ignore = "requires Yosys and z3"]
+fn power_up_rejects_falling_edge_registers() {
+    // Every register of the model steps on one rising edge. The SD controller
+    // has one clock input but samples the data lines on its falling edge.
+    let mut files: Vec<String> = std::fs::read_dir("tests/sdc")
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|x| x == "arch"))
+        .map(|p| p.to_str().unwrap().to_owned())
+        .collect();
+    files.sort();
+    let mut args: Vec<&str> = files.iter().map(String::as_str).collect();
+    args.extend(["--top", "sdc_controller"]);
+    let (ok, text) = power_up(&args);
+    assert!(
+        !ok && text.contains("models one rising-edge clock")
+            && !text.contains("no compared output differs"),
+        "{text}"
+    );
+}
+
+#[test]
+#[ignore = "requires Yosys and z3"]
+fn power_up_search_reads_ghost_state_in_assumptions() {
+    // The unreset holding register reaches the output only on a read, and the
+    // rule "no read before the first write" needs the ghost register.
+    let file = "tests/prove_power_up/GhostRule.arch";
+    let (ok, text) = power_up(&[file]);
+    assert!(
+        ok && text.contains("assuming read_after_write")
+            && text.contains("no compared output differs"),
+        "{text}"
+    );
+
+    let source = std::fs::read_to_string(file).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let variant = |from: &str, to: &str| {
+        assert!(source.contains(from), "fixture changed: {from}");
+        let path = dir.path().join("GhostRule.arch");
+        std::fs::write(&path, source.replace(from, to)).unwrap();
+        power_up(&[path.to_str().unwrap()])
+    };
+    let rule = "(not rd) or written;";
+
+    // Without the rule, and with a ghost register that starts set, the read
+    // exposes the power-up value.
+    for (from, to) in [
+        ("  assume read_after_write: (not rd) or written;\n", ""),
+        ("reset rst => false;", "reset rst => true;"),
+    ] {
+        let (ok, text) = variant(from, to);
+        assert!(!ok && text.contains("dout differs in cycle"), "{text}");
+    }
+
+    // The same rule as a same-cycle implication.
+    let (ok, text) = variant(rule, "rd |-> written;");
+    assert!(
+        ok && text.contains("assuming read_after_write")
+            && text.contains("no compared output differs"),
+        "{text}"
+    );
+
+    // An implication that says less than the rule must not hide the read.
+    let (ok, text) = variant(rule, "wr |-> written;");
+    assert!(!ok && text.contains("dout differs in cycle"), "{text}");
+
+    // A next-cycle implication is refused, not dropped.
+    let (ok, text) = variant(rule, "rd |=> written;");
+    assert!(
+        !ok && text.contains("--power-up cannot use this assumption")
+            && !text.contains("no compared output differs"),
+        "{text}"
+    );
+}
+
+#[test]
+#[ignore = "requires Yosys and z3"]
+fn power_up_search_assumes_only_what_the_top_module_assumes() {
+    // `Leaf` assumes its input low. Inside `Top` that input is an unreset
+    // register, so keeping the assumption would assume the register away.
+    let source = "module Leaf
+  port clk: in Clock<SysDomain>;
+  port rst: in Reset<Sync>;
+  port d: in Bool;
+  port q: out Bool;
+  assume quiet: not d;
+  let q = d;
+end module Leaf
+module Top
+  port clk: in Clock<SysDomain>;
+  port rst: in Reset<Sync>;
+  port en: in Bool;
+  port i: in Bool;
+  port o: out Bool;
+  reg u: Bool INIT reset none;
+  seq on clk rising
+    if en
+      u <= i;
+    end if
+  end seq
+  inst leaf: Leaf
+    clk <- clk;
+    rst <- rst;
+    d <- u;
+    q -> o;
+  end inst leaf
+end module Top
+";
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("top.arch");
+    // An `init` value is not a reset: both copies still start anywhere.
+    for init in ["", "init false"] {
+        std::fs::write(&path, source.replace("INIT", init)).unwrap();
+        let (ok, text) = power_up(&[path.to_str().unwrap(), "--top", "Top"]);
+        assert!(
+            !ok && text.contains("o differs in cycle")
+                && text.contains("not assuming Leaf.quiet")
+                && !text.contains("assuming quiet"),
+            "{init}: {text}"
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires Yosys and z3"]
+fn power_up_search_on_plain_modules() {
+    let cache = "tests/prove_power_up/SmallCache.arch";
+    let depth = ["--trace-depth", "8"];
+
+    // Unreset tags and data are safe behind the reset valid bits.
+    let (ok, text) = power_up(&[&[cache, "--valid", "entry=hit"], &depth[..]].concat());
+    assert!(
+        ok && text.contains("of which entry while hit is high")
+            && text.contains("no compared output differs within 8 cycles")
+            && text.contains("It is not a proof"),
+        "{text}"
+    );
+
+    // The raw entry is power-up state until it is filled.
+    let (ok, text) = power_up(&[&[cache], &depth[..]].concat());
+    assert!(
+        !ok && text.contains("SmallCache: entry differs in cycle"),
+        "{text}"
+    );
+
+    // Returning the entry on a miss exposes it while the output is ready.
+    let dir = tempfile::tempdir().unwrap();
+    let source = std::fs::read_to_string(cache).unwrap();
+    let original = "data = hit_w ? words[idx] : mem_data;";
+    assert!(source.contains(original));
+    let mutant = dir.path().join("SmallCache.arch");
+    std::fs::write(&mutant, source.replace(original, "data = words[idx];")).unwrap();
+    let kept = dir.path().join("kept");
+    let args = [
+        mutant.to_str().unwrap(),
+        "--valid",
+        "entry=hit",
+        "--valid",
+        "data=ready",
+        "--out-dir",
+        kept.to_str().unwrap(),
+    ];
+    let (ok, text) = power_up(&[&args[..], &depth[..]].concat());
+    assert!(
+        !ok && text.contains("data while ready is high differs in cycle")
+            && !text.contains("entry while hit is high differs")
+            && text.contains("1 output(s) of SmallCache depend on power-up state"),
+        "{text}"
+    );
+    assert!(kept.join("smallcache_powerup0.vcd").is_file(), "{text}");
+    // The correct design passes under the same two qualifiers.
+    let (ok, text) = power_up(
+        &[
+            &[cache, "--valid", "entry=hit", "--valid", "data=ready"],
+            &depth[..],
+        ]
+        .concat(),
+    );
+    assert!(ok, "{text}");
+
+    // An input assumption in the source rules out the illegal pop.
+    let queue = "tests/prove_power_up/TwoSlotQueue.arch";
+    let (ok, text) = power_up(&[queue, "--valid", "dout=has"]);
+    assert!(
+        ok && text.contains("assuming pop_legal") && text.contains("no compared output differs"),
+        "{text}"
+    );
+    let source = std::fs::read_to_string(queue).unwrap();
+    let assumed = "  assume pop_legal: (not pop) or has_w;\n";
+    assert!(source.contains(assumed));
+    let free = dir.path().join("TwoSlotQueue.arch");
+    std::fs::write(&free, source.replace(assumed, "")).unwrap();
+    let (ok, text) = power_up(&[free.to_str().unwrap(), "--valid", "dout=has"]);
+    assert!(
+        !ok && !text.contains("assuming") && text.contains("dout while has is high differs"),
+        "{text}"
+    );
+    // Without the qualifier the unwritten slot shows at once.
+    let (ok, text) = power_up(&[queue]);
+    assert!(
+        !ok && text.contains("TwoSlotQueue: dout differs in cycle"),
+        "{text}"
+    );
+    // A low-active qualifier names the same condition.
+    let (ok, text) = power_up(&[queue, "--valid", "dout=!has"]);
+    assert!(
+        !ok && text.contains("dout while has is low differs"),
+        "{text}"
+    );
+
+    // An assumption that no run satisfies must not read as a clean search.
+    let never = dir.path().join("never");
+    std::fs::create_dir(&never).unwrap();
+    let never = never.join("TwoSlotQueue.arch");
+    std::fs::write(
+        &never,
+        source.replace(assumed, "  assume pop_legal: pop and (not pop);\n"),
+    )
+    .unwrap();
+    let (ok, text) = power_up(&[never.to_str().unwrap(), "--valid", "dout=has"]);
+    assert!(
+        !ok && text.contains("no run of TwoSlotQueue satisfies its assumptions")
+            && !text.contains("no compared output differs"),
+        "{text}"
+    );
+
+    // A registered output is qualified by its own guard.
+    let guarded = "tests/prove_power_up/GuardedOutput.arch";
+    let (ok, text) = power_up(&[guarded]);
+    assert!(
+        ok && text.contains("of which data while valid is high"),
+        "{text}"
+    );
+    // Neither must a qualifier that never holds. Reset stays low once released.
+    let (ok, text) = power_up(&[guarded, "--valid", "data=rst"]);
+    assert!(
+        !ok && text.contains("rst is never high within the searched depth")
+            && !text.contains("no compared output differs"),
+        "{text}"
+    );
+    let (ok, text) = power_up(&[guarded, "--valid", "data=load"]);
+    assert!(
+        !ok && text.contains("data while load is high differs"),
+        "{text}"
+    );
 }

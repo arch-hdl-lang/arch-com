@@ -1,7 +1,10 @@
 //! Specialize FIFO, pipeline and arbiter proofs against this compiler's fresh RTL.
 mod arbiter;
+mod defs;
 pub mod equiv;
+mod linklist;
 mod pipeline;
+mod powerup;
 mod ram;
 pub mod trace;
 
@@ -21,7 +24,7 @@ pub struct Args {
     /// ARCH sources containing the target and its dependencies, including any selected RAM.
     #[arg(required = true)]
     files: Vec<PathBuf>,
-    /// Select a FIFO, pipeline, arbiter or (with --ram) ARCH module by name.
+    /// Select a FIFO, linklist, pipeline, arbiter or (with --ram) ARCH module by name.
     #[arg(long)]
     top: Option<String>,
     /// Verify a latency-1 RAM with a wait pipeline or the BufMgr or BufMgrSm shared queue manager.
@@ -33,12 +36,24 @@ pub struct Args {
     /// Specialize FIFO DATA_WIDTH, e.g. 33 for the DMA read path including RLAST.
     #[arg(long)]
     width: Option<u32>,
+    /// Lean definitions kept beside the design that say what the proof is about. For a pipeline: Word, source, data0.. per stage and datapath.
+    #[arg(long, conflicts_with_all = ["ram", "ram_top", "width", "power_up"])]
+    defs: Option<PathBuf>,
     /// YosysLean Lake project (requires lake and yosys on PATH).
     #[arg(long, default_value = "proofs/lean_yosys")]
     lean_project: PathBuf,
     /// Keep SV, Yosys script, SMT model and Lean proof in a new directory.
     #[arg(long)]
     out_dir: Option<PathBuf>,
+    /// Search a module for an output that depends on power-up state (bounded, no Lean).
+    #[arg(long, conflicts_with_all = ["ram", "ram_top", "width"])]
+    power_up: bool,
+    /// Reset edges held before the power-up comparison starts.
+    #[arg(long, default_value_t = 1, requires = "power_up")]
+    reset_cycles: u32,
+    /// Compare output PORT only while SIGNAL is high (PORT=SIGNAL) or low (PORT=!SIGNAL).
+    #[arg(long, value_name = "PORT=SIGNAL", requires = "power_up")]
+    valid: Vec<String>,
     #[command(flatten)]
     trace: trace::TraceArgs,
 }
@@ -170,6 +185,12 @@ impl FifoShape {
     }
 }
 
+/// Lean's stack in KiB, 512 MB: a deep linklist queue overflows 128 MB.
+pub(crate) const LEAN_STACK: &str = "-s524288";
+
+// Lowering for one clock. Keeps registers without reset as free state.
+const SINGLE_CLOCK: &str = "async2sync\nopt -keepdc\ndffunmap";
+
 fn execute(dir: &Path, tool: &str, args: &[&str]) -> Result<()> {
     let status = Command::new(tool)
         .args(args)
@@ -186,6 +207,20 @@ fn execute(dir: &Path, tool: &str, args: &[&str]) -> Result<()> {
 pub fn run(args: Args) -> Result<()> {
     let ms = MultiSource::from_files(&args.files)?;
     let (ast, symbols, overloads) = run_check_multi(&ms)?;
+    if args.power_up {
+        let mut codegen = Codegen::new(&symbols, &ast, overloads).with_suppress_auto_sva(true);
+        return powerup::run(
+            &ast,
+            &mut codegen,
+            powerup::Request {
+                top: args.top.as_deref(),
+                cycles: args.reset_cycles,
+                valid: &args.valid,
+                plan: &args.trace.plan(&args.out_dir),
+                out_dir: args.out_dir,
+            },
+        );
+    }
     let pool_module = |name: &str| {
         args.ram.is_some()
             && args.top.as_deref().is_none_or(|top| top == name)
@@ -228,6 +263,7 @@ pub fn run(args: Args) -> Result<()> {
                     &m.name.name
                 }
                 Item::Fifo(f) => &f.name.name,
+                Item::Linklist(l) => &l.name.name,
                 Item::Arbiter(a) => &a.name.name,
                 Item::Pipeline(p) => &p.name.name,
                 _ => return None,
@@ -236,7 +272,7 @@ pub fn run(args: Args) -> Result<()> {
         })
         .collect();
     let (item, name) = match targets.as_slice() {
-        [] => bail!("no matching FIFO, pipeline or arbiter declaration in input"),
+        [] => bail!("no matching FIFO, linklist, pipeline or arbiter declaration in input"),
         [one] => *one,
         _ => {
             let names = targets
@@ -244,7 +280,9 @@ pub fn run(args: Args) -> Result<()> {
                 .map(|(_, name)| name.as_str())
                 .collect::<Vec<_>>()
                 .join(", ");
-            bail!("multiple FIFOs, pipelines or arbiters, select one with --top ({names})")
+            bail!(
+                "multiple FIFOs, linklists, pipelines or arbiters, select one with --top ({names})"
+            )
         }
     };
     if !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
@@ -264,6 +302,9 @@ pub fn run(args: Args) -> Result<()> {
     } else {
         None
     };
+    if args.defs.is_some() && !matches!(item, Item::Pipeline(_)) {
+        bail!("--defs is supported for pipelines only")
+    }
     let mut codegen = Codegen::new(&symbols, &ast, overloads).with_suppress_auto_sva(true);
     let (stem, proof_name, sv, lean, dual, summary) = match item {
         Item::Module(m) if pool => {
@@ -308,11 +349,44 @@ pub fn run(args: Args) -> Result<()> {
                 summary,
             )
         }
+        Item::Linklist(l) => {
+            if args.width.is_some() {
+                bail!("--width applies only to FIFOs")
+            }
+            let shape = linklist::Shape::check(l)?;
+            let summary = if shape.pool {
+                format!(
+                    "(depth {}, width {}) via Lean, for requests that meet Linklist.Env \
+                     (alloc, free, an accepted insert and a finishing delete in different \
+                     cycles; no insert in flight with a delete while one word is stored; \
+                     free only of a held handle): reset, slot ownership, status flags that count list nodes \
+                     apart from held handles, alloc of an unheld slot, two-cycle responses, \
+                     conservation and ordered payloads from accepted inserts to delete responses",
+                    shape.depth, shape.width
+                )
+            } else {
+                format!(
+                    "(depth {}, width {}) via Lean: reset, slot ownership, capacity, status \
+                     flags, two-cycle responses, conservation and ordered payloads from \
+                     accepted inserts to delete responses",
+                    shape.depth, shape.width
+                )
+            };
+            (
+                "linklist",
+                "Linklist.lean",
+                shape.specialize(&codegen.generate_items(std::slice::from_ref(item)))?,
+                shape.proof(),
+                false,
+                summary,
+            )
+        }
         Item::Pipeline(p) => {
             if args.width.is_some() {
                 bail!("--width applies only to FIFOs")
             }
-            let (lean, contract) = pipeline::prepare(p, memory.as_ref().map(|(_, m)| m))?;
+            let (lean, contract) =
+                pipeline::prepare(p, memory.as_ref().map(|(_, m)| m), args.defs.as_deref())?;
             let items: Vec<_> = ast
                 .items
                 .iter()
@@ -369,7 +443,7 @@ pub fn run(args: Args) -> Result<()> {
     let lower = if dual {
         "clk2fflogic\nopt_clean"
     } else {
-        "async2sync\nopt -keepdc\ndffunmap"
+        SINGLE_CLOCK
     };
     // Keep proof signals observable even if faulty RTL bypasses a stage.
     let keep = if dual {
@@ -439,13 +513,23 @@ write_smt2 -wires ram.smt2
         )?);
     }
     fs::write(&proof, lean).into_diagnostic()?;
-    check_lean(
+    let report = check_lean(
         project,
         &proof,
-        stem == "fifo" || pool,
+        stem == "fifo" || stem == "linklist" || pool,
         stem == "pipeline",
         &plan,
-    )?;
+    )
+    .wrap_err_with(|| match &args.defs {
+        Some(defs) => format!(
+            "the design or the definitions in {} may be at fault",
+            defs.display()
+        ),
+        None => "the proof did not go through".to_owned(),
+    })?;
+    if args.defs.is_some() {
+        defs::check_axioms(&report, "Pipe.exactly_once")?;
+    }
     let scope = if let Some(d) = design {
         format!(
             ", verified ARCH module {} wiring and external read results",
@@ -488,7 +572,7 @@ fn check_lean(
     fifo: bool,
     pipeline: bool,
     plan: &trace::Plan,
-) -> Result<()> {
+) -> Result<String> {
     let mut build = vec!["build", "YosysLean"];
     if fifo {
         build.push("YosysLean.Fifo");
@@ -503,7 +587,7 @@ fn check_lean(
         trace::report(project, proof, &stdout, plan);
         bail!("lake failed ({status}), Lean proof incomplete");
     }
-    Ok(())
+    Ok(stdout)
 }
 
 // Run Lean on one file and return its verdict and report. The caller decides
@@ -513,7 +597,7 @@ fn lean_output(project: &Path, proof: &Path) -> Result<(std::process::ExitStatus
         .to_str()
         .ok_or_else(|| miette::miette!("expected UTF-8 proof path"))?;
     let out = Command::new("lake")
-        .args(["env", "lean", "-s131072", file])
+        .args(["env", "lean", LEAN_STACK, file])
         .current_dir(project)
         .output()
         .into_diagnostic()

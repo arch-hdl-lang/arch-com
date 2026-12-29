@@ -88,7 +88,7 @@ As a first-class construct, the compiler verifies both sides exist, enforces dat
 
 Because the compiler knows what a FIFO / counter / FSM is, it emits safety properties automatically:
 
-- `_auto_no_overflow` / `_auto_no_underflow` on every FIFO
+- On every FIFO, checks on the pointers: `_auto_no_overflow` (never more than `DEPTH` entries) and step checks `_auto_push_step` / `_auto_pop_step` / `_auto_hold_step` (the entry count rises by one on a push, falls by one on a pop, and otherwise holds). A dual-clock FIFO has no single count, so each clock domain gets a bound against the other side's synchronized pointer (`_auto_no_overflow` on the write clock, `_auto_no_underflow` on the read clock) and step checks on its own pointer (`_auto_push_step` / `_auto_push_hold`, `_auto_pop_step` / `_auto_pop_hold`). None of these read `push_ready` against `full` or `pop_valid` against `empty`: the FIFO drives those outputs from the flags, so such a check can never fail. Every FIFO also checks its producer: `_auto_push_valid_hold` and `_auto_push_data_hold` require that once `push_valid` is high with `push_ready` low, `push_valid` stays high and `push_data` stays unchanged until the word is taken. A producer that withdraws an offered word trips them; build with `--no-auto-asserts` if that is intended. They are left out of a FIFO in overwrite mode (`OVERFLOW != 0`), where `push_ready` is always high. Two covers, `_auto_cover_full` and `_auto_cover_backpressure`, record whether a run ever filled the FIFO and ever held a producer off
 - `_auto_count_range` (`count_r <= MAX`) on every counter
 - `_auto_legal_state` (`state_r < N`) plus per-state reachability covers and per-transition covers on every FSM
 - Per-module and per-construct user `assert` / `cover` properties
@@ -3990,6 +3990,14 @@ Every operation on a linklist has a latency declaration --- the number of clock 
 | **end** linklist TaskQueue                                                  |
 +-----------------------------------------------------------------------------+
 
+**Status ports and `alloc`.** `alloc` takes a slot from the shared pool without linking it, and `free` returns one; a handle held this way is not a list node. On a list that declares `alloc` together with an insert or delete op, the pool and the list are counted apart:
+
+- `length` is the number of list nodes and `empty` is `length == 0`. An insert counts from the cycle its request is accepted, a delete from the cycle its response is valid. Handles held through `alloc` are not counted.
+- `full` means the pool has no free slot, whether the slots are list nodes or allocated handles. `alloc_req_ready` and the insert `req_ready` follow the pool.
+- `delete_head_req_ready` (and `delete_req_ready`) is high only when the list has a node.
+
+A list with no `alloc` op, and a list with only `alloc`/`free`, have one population, so there `length`, `empty` and `full` all describe it.
+
 **12.5 Declaration --- Doubly-Linked LRU List**
 
 +------------------------------------------------------------------------------------+
@@ -6996,6 +7004,7 @@ Arch's 2-state simulation eliminates X/Z propagation by construction, but severa
 | Out-of-range bit-select `val[i]` on `UInt<W>`/`SInt<W>` at runtime | `arch sim`: hard abort. Generated SV: auto-emitted `assert property (idx < W)`. Same scope/flag story as Vec. EBMC-verified. | ✅ Implemented |
 | Out-of-range variable part-select `val[start +:W]` / `val[start -:W]` | `arch sim`: hard abort on over/underflow. Generated SV: `assert property (start + W <= W_base)` for `+:`, and `start < W_base && start >= W - 1` for `-:`. | ✅ Implemented |
 | Division by zero in a `const` expression (param default, const let initializer) | `arch check`: compile-time error `divide by zero in constant expression: divisor evaluates to 0` — catches `param X: const = A / 0;` and transitive cases where a param folds to zero. | ✅ Implemented |
+| `assert` / `assume` rule false at a clock edge | `arch sim`: hard abort, `ARCH-ERROR: ASSERTION FAILED: Module.rule` (`ASSUMPTION FAILED` for `assume`). On by default; `--no-asserts` turns it off. Same-cycle rules in a `module` only — see *Rule checking in `arch sim`* below. Generated SV: the rule's `assert property` / `assume property`. | ✅ Implemented |
 | Division by zero at runtime (`/` or `%` with a non-const divisor) | `arch sim`: hard abort via `_ARCH_DCHK` (always on). Generated SV: auto-emitted `_auto_div0_div0_<n>: assert property ((divisor) != 0)` in `translate_off/on`. Seq/latch contexts only. Const divisors (literals, const-param refs, folded arithmetic) are exempt from both runtime check and SVA. Verified with EBMC 5.11: PROVED when the divisor is structurally non-zero (e.g., `den \| 1`); REFUTED for unconstrained inputs. | ✅ Implemented |
 | Undriven output port | Compile-time error (single-driver rule) | ✅ Static |
 | Implicit latch (incomplete `comb`) | Compile-time error | ✅ Static |
@@ -7009,6 +7018,19 @@ The first column lists sources of undefined values. The second column indicates 
 (All items from earlier plans have been implemented. This list is retained for historical reference; see the table above for current coverage.)
 
 > ◈ These runtime checks are simulation-only; they have no effect on generated SystemVerilog. The goal is to detect, at simulation time, the undefined behaviors that a 4-state simulator would expose via X propagation, without the overhead of a full 4-state simulation kernel.
+
+**Rule checking in `arch sim`.** `arch sim` checks the `assert` and `assume` rules of every `module` and counts its `cover` hits, with no flag. The check uses the clock, reset and sampling point of the `assert property` that `arch build` emits for the same rule, so the two agree on which clock edge a rule fails at:
+
+- A rule is evaluated at each rising edge of the module's first `Clock` port, on the settled values from just before the edge — before any register updates. An input the testbench changes in the same `eval()` as the clock rise is the value the rule reads.
+- Nothing is evaluated while the module's reset is active. A module with no `Reset` port is checked at every edge; a module with no `Clock` port is not checked.
+- A false `assert` prints `ARCH-ERROR: ASSERTION FAILED: Module.rule` to stderr and aborts; a false `assume` prints `ARCH-ERROR: ASSUMPTION FAILED: Module.rule` and aborts. Under simulation an `assume` is a check on the testbench.
+- Each `cover` is counted. When the run ends normally, one line per cover goes to stderr: `ARCH-COVER: Module.rule: hit N times` or `ARCH-COVER: Module.rule: never hit`. Counts are summed over the instances of a module; nothing is printed after an abort.
+- Rules declared in a `bus` are checked as the port's own copy (`Module.<port>_<rule>`), and `ghost` code runs in simulation so rules can read it.
+- `past(expr, N)`, `rose(a)` and `fell(a)` read a history that takes one sample of the pre-edge value at every rising clock edge, in reset or not, as `$past` does. A history starts at zero, and a rule is checked from the first edge with reset inactive, so before `N` edges have passed `past(expr, N)` reads 0. This is what Verilator does on the emitted SV; `arch formal` instead skips the cycles that have no history. (Narrow signed values compare as unsigned in `arch sim` in rules as elsewhere, arch#952.)
+- `a |=> b` at the top of a rule: when `a` holds at one edge with reset inactive, `b` must hold at the next edge. An edge with reset active drops the pending check, as `disable iff` does; reset is looked at on clock edges only. `cover x: a |=> b` counts the edges where `b` follows `a` (ARCH's own definition; it was not compared with a SystemVerilog simulator's count).
+- `--no-asserts` turns all of this off.
+
+Not checked, with a note naming the rule when the model is built: a rule that looks ahead (`##N`, or a `|=>` that is not the top of the rule), a rule that takes `past` of a value wider than 64 bits or one whose width the simulator cannot tell (a Vec, struct, enum, float, or the result of a call), and a rule that names a signal the simulation model does not hold (a credit channel's `__chwire_*` counters). Not checked, silently: `assert<bound_err>` (specification-only), rules declared in `fsm`, `pipeline` and the other non-`module` constructs, the compiler's own auto-emitted assertions (`_auto_*`, `--auto-thread-asserts`), and rules in a thread-bearing module under `--thread-sim parallel` (`--thread-sim both` checks none). Those remain checked by Verilator `--assert` on the emitted SV and by `arch formal`.
 
 **20.2 Arch Intermediate Representation (FIR)**
 
@@ -8901,6 +8923,75 @@ Arch includes three verification constructs built directly into the language. Th
   **assume name: expr**   Ignored          Input constraint     Restricts the input space for formal analysis
   -------------------------------------------------------------------------------------------------------------
 
+**Modeling state for rules: `ghost`.** A rule sometimes needs history that the design does not keep, such as how many beats of a burst have passed. A `ghost Name ... end ghost Name` block inside a `module` holds modeling code for that. It may contain `reg`, `wire`, `let`, `comb` and `seq`, written as anywhere else in a module.
+
+```
+ghost Beats
+  reg left: UInt<8> reset rst => 0;
+  let final_beat: Bool = left == 0;
+  seq on clk rising
+    if ar_valid and (not active)
+      left <= ar_len;
+    elsif r_valid and (left != 0)
+      left <= left -% 1;
+    end if
+  end seq
+end ghost Beats
+
+assert last_on_final_beat: (not (active and r_valid)) or (r_last == final_beat);
+```
+
+`arch build` emits ghost code inside `// synopsys translate_off` / `translate_on`, after the design's own logic and before the assertions that read it, so a synthesis tool reads exactly the design that has no ghost block. `arch sim` and `arch formal` compile it like any other module code, and `arch prove --power-up` keeps it so that an `assume` can read it. Four rules make skipping it sound, and each is a compile error:
+
+1. **Only `assert`, `assume`, `cover` and ghost code may read or assign a ghost signal.** A design `let`, `comb`, `seq`, instance connection (input or output) or `guard` that names one is rejected.
+2. **Ghost code may assign only ghost signals.** It reads design signals freely.
+3. **Every ghost `reg` has a reset.** `reset none` is rejected, because a rule that reads the register would then depend on its power-up value.
+4. **Ghost code stays in its region.** A ghost `reg` must be assigned in a ghost `seq` (a value that never changes is a `let`), ghost code may not hold a `log` statement, and a ghost signal may not have the name of a global declaration such as a function or a package constant.
+
+Ghost signals share the module's namespace, so a ghost name may not repeat a design name. `ghost` is a contextual keyword: it opens a block only at the start of a module item and followed by a name, and stays a legal identifier everywhere else. A ghost block is accepted in a `module` and in a `bus`; `fsm` and the other constructs do not take one yet.
+
+**Rules of a protocol: `assert`, `assume`, `cover` and `ghost` in a `bus`.** A bus may state the rules of its protocol once, next to its signals, with the state they need:
+
+```
+bus BurstRead
+  param LEN_W: const = 4;
+  ar_valid: out Bool;
+  ar_ready: in Bool;
+  ar_len: out UInt<LEN_W>;
+  r_valid: in Bool;
+  r_ready: out Bool;
+  r_last: in Bool;
+
+  ghost Beats
+    reg open: Bool reset => false;
+    reg left: UInt<LEN_W> reset => 0;
+    seq
+      if ar_valid and ar_ready
+        open <= true;
+        left <= ar_len;
+      elsif r_valid and r_ready
+        if left == 0
+          open <= false;
+        else
+          left <= left -% 1;
+        end if
+      end if
+    end seq
+  end ghost Beats
+
+  assert one_burst_at_a_time: (not ar_valid) or (not open);
+  assume last_on_final_beat: (not r_valid) or (r_last == (left == 0));
+end bus BurstRead
+```
+
+- **Role.** Rules are written from the initiator's side, like the signal directions: `assert` is a duty of the initiator, and `assume` is what the initiator may rely on, so a duty of the target. A module with an `initiator` port gets them as written; a module with a `target` port gets `assert` and `assume` swapped. `cover` is the same on both sides.
+- **One copy per port.** Every module port of the bus gets its own copy of the rules and of the ghost code, as if the module had declared them. For `port rd: initiator BurstRead;` the rule is named `rd_last_on_final_beat`, the ghost register `rd_left`, a bus signal `x` stands for `rd.x`, and a bus `param` takes the port's value. Everything said above about module ghost blocks then applies: the ghost code is emitted inside `translate_off`, and the design may not read it.
+- **Clock and reset.** A bus has neither, so ghost code in a bus names neither: write `seq ... end seq` with no `on` clause and `reset => VALUE` with no signal. The module that has the port supplies them and must have exactly one `Clock` port and exactly one `Reset` port; otherwise it is a compile error at the port.
+- **What a rule may read.** Only the signals, params and ghost signals of its own bus. A name of the module that has the port is an error, so a rule means the same at every port. It may call a function declared at the top level or in a package, not one declared inside a module. Ghost code in a bus cannot use a type `param` of the bus yet, and a `match` in it takes literals and `Enum::Variant` patterns only. Every rule has a name.
+- **Where the bus may come from.** The bus may be declared at the top level or in a `package`, and the port may name it through a `type` alias; the alias's params apply, and the port's own win.
+- **Separate compilation.** The `.archi` file of a bus carries its rules and ghost blocks, so a module compiled against the stub owes the same rules.
+- **Limits.** Only a `module` can have a port of a bus with rules; `fsm`, `pipeline` and the other constructs reject it. A `Vec` of bus ports (`initiator Vec<Bus, N>`) and a port declared inside `generate` reject it too. The protocol assertions that a `handshake_channel` adds automatically are separate and stay asserted on both sides.
+
 **Vacuity guarding (soundness).** A "proof" that holds only because its premise is never exercised is a trap, not a pass, and `arch formal` detects both classes. (1) *Unsatisfiable assumptions*: if the `assume` clauses are jointly unsatisfiable the constrained state space is empty and every property would prove trivially — `arch formal` runs one satisfiability check on the constrained system and, if it is empty, reports every property as **VACUOUS** (a hard failure, exit 1) rather than PROVED. (2) *Unreachable antecedent*: an implication `a |-> b` / `a |=> b` proves vacuously whenever the antecedent `a` is unreachable (the consequent is never tested — even a false consequent "passes"). After such a property discharges, `arch formal` checks whether the antecedent is satisfiable at any cycle of the unroll; if it never fires, the result is **VACUOUS**, not PROVED. Both checks are conservative: an inconclusive (`unknown`/timeout) reachability result leaves the property PROVED rather than falsely flagging vacuity.
 
 **Counterexample replay (soundness).** The refutation side carries the dual guard: whenever the solver claims a violation (REFUTED) or cover hit, `arch formal` independently re-evaluates the property on the solver's own model — concretely, width- and signedness-exact against the query's bit-vector semantics, with float operations interpreted over the *identical* proven operator definitions the query inlined. A confirmed violation is reported as usual (at the earliest independently-confirmed cycle); if replay cannot decide some cycle, the solver's verdict is retained with a note. Only a *confident contradiction* — every cycle decidable and none violating — escalates: the result is reported as **ENCODING UNSOUND** (exit 3, distinct from a design bug's exit 1), meaning the counterexample is an artifact of a compiler bug in the query generation, not a design error. The emergency kill-switch `ARCH_FORMAL_NO_REPLAY=1` disables the pass.
@@ -8945,7 +9036,7 @@ Backend behavior:
 
 - **`arch build`** emits the SV equivalents directly (`$past`, `$rose`, `$fell`, `|=>`, `##N`). Verilator (`--assert`) accepts `$past`, `$rose`, `$fell`, and `|=>`; `##N` is full-SVA and goes to EBMC / commercial tools (Verilator 5.x rejects it as "unsupported sequence expression").
 - **`arch formal`** BMC encoder supports all five via cycle-shifted term references: `past(expr, N)` at cycle `t` evaluates `expr` at `t - N`; `rose(a)` / `fell(a)` are depth-1 past edges; `##N expr` evaluates `expr` at `t + N`; top-level `a |=> b` checks `a@t → b@(t + 1 + future_depth(a))`. Cycles below `max_past_depth` and above `bound − max_future_depth − (1 if top-level |=> else 0)` are skipped under SVA's vacuous-true / vacuous-no-hit semantics.
-- **`arch sim`** does not currently lower `assert`/`cover` to runtime checks, so all temporal forms drop with the assertion.
+- **`arch sim`** checks rules that use `past`, `rose`, `fell` and a top-level `a |=> b` (see *Rule checking in `arch sim`* in §Simulation). Histories start at zero and rules are checked from the first edge out of reset, where `arch formal` skips the cycles without history. A rule that uses `##N`, or `|=>` below the top of the rule, is not checked; `arch sim` prints a note naming each such rule when it builds the model.
 
 Out of scope (intentionally): sequence composition (`##[a:b]`, `[*n]`, `throughout`, `within`, `first_match`) and unbounded-liveness (`s_eventually`, strong/weak property operators). Those are left to a dedicated SVA sidecar or model-checking tool — ARCH's philosophy keeps the verification surface small enough that an LLM can generate correct usage without prior training.
 

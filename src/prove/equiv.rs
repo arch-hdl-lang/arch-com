@@ -1,10 +1,11 @@
-//! Compare combinational functions, fixed-rate pipelines or transaction histories.
+//! Compare combinational functions, fixed-rate pipelines, transaction histories or queue streams.
 mod comb;
 mod extract;
 mod fixed;
 mod gating;
 mod policy;
 mod powerup;
+mod stream;
 mod transaction;
 mod upstream;
 use super::{
@@ -19,10 +20,10 @@ use std::{
 
 #[derive(clap::Args)]
 pub struct Args {
-    /// Gold module, pipeline with optional controller, or read-first BufMgr directory.
+    /// Gold module, pipeline with optional controller, fifo or linklist queue, or read-first BufMgr directory.
     #[arg(long, required_unless_present = "gating")]
     gold: Option<PathBuf>,
-    /// Gate module, pipeline with optional controller, or pending-write BufMgr directory.
+    /// Gate module, pipeline with optional controller, linklist queue or fifo, or pending-write BufMgr directory.
     #[arg(long)]
     gate: PathBuf,
     /// Common top name. By default each file supplies one top, directories select BufMgr.
@@ -70,6 +71,9 @@ pub struct Args {
     /// Reset edges held before the power-up comparison starts.
     #[arg(long, default_value_t = 1, requires = "power_up", value_parser = clap::value_parser!(u32).range(1..=8))]
     reset_cycles: u32,
+    /// Compare output OUT of each controller top only while its Bool output VALID is high, written OUT=VALID. Other outputs are compared on every cycle.
+    #[arg(long, value_name = "OUT=VALID", requires = "power_up", value_parser = paired)]
+    power_up_when: Vec<(String, String)>,
     /// Equivalence proof backend.
     #[arg(long, default_value="lean", value_parser=["lean"])]
     backend: String,
@@ -172,6 +176,9 @@ pub fn run(args: Args) -> Result<()> {
         {
             return comb::run(args);
         }
+        if stream::candidate(&source.items) {
+            return stream::run(args);
+        }
         let combined = matches!(
             source.items.as_slice(),
             [Item::Pipeline(_), Item::Module(_)]
@@ -229,4 +236,13 @@ pub fn run(args: Args) -> Result<()> {
     check_lean(&args.lean_project, &path, true, false, &plan)?;
     println!("PROVED sequential equivalence of BufMgr via Lean after reset: init_done, free_count_out, both ready signals, response valid and valid payloads on every cycle (no fairness assumption)");
     Ok(())
+}
+
+fn paired(text: &str) -> std::result::Result<(String, String), String> {
+    match text.split_once('=') {
+        Some((pin, valid)) if !pin.is_empty() && !valid.is_empty() => {
+            Ok((pin.to_owned(), valid.to_owned()))
+        }
+        _ => Err("expected OUT=VALID".to_owned()),
+    }
 }

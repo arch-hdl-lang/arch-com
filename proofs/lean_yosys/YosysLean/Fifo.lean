@@ -22,6 +22,44 @@ theorem ordered (empty : pending 0 = [])
   | zero => simp [history,empty]
   | succ k ih => simp only [history,ih,List.append_assoc,move k]
 
+/-- One step of a queue held in indexed storage: an optional removal at
+    the front and an optional addition at the back. -/
+theorem shift {old new : Nat → α} {d e : Nat} {g p : Bool} {x y : α}
+    (pos : g = true → d ≠ 0) (head : g = true → x = old 0)
+    (size : e = d - g.toNat + p.toNat)
+    (keep : ∀ i, i < d - g.toNat → new i = old (i + g.toNat))
+    (add : p = true → new (d - g.toNat) = y) :
+    (if g then [x] else []) ++ List.ofFn (fun i : Fin e => new i) =
+      List.ofFn (fun i : Fin d => old i) ++ (if p then [y] else []) := by
+  subst size
+  have front : (if g then [x] else []) ++ List.ofFn (fun i : Fin (d - g.toNat) => new i) =
+      List.ofFn (fun i : Fin d => old i) := by
+    apply List.ext_getElem
+    · cases g
+      · simp
+      · have := pos rfl; simp; omega
+    intro i h1 h2
+    cases g
+    · simp at h1; simpa using keep i (by simpa using h1)
+    · cases i with
+      | zero => simpa using head rfl
+      | succ i =>
+        have b : i < d - 1 := by simp at h1; omega
+        simpa using keep i (by simpa using b)
+  have back : List.ofFn (fun i : Fin (d - g.toNat + p.toNat) => new i) =
+      List.ofFn (fun i : Fin (d - g.toNat) => new i) ++ (if p then [y] else []) := by
+    cases p
+    · simp
+    · apply List.ext_getElem
+      · simp [-List.ofFn_succ]
+      intro i h1 h2
+      by_cases lt : i < d - g.toNat
+      · simp [-List.ofFn_succ, lt]
+      · have eq : i = d - g.toNat := by simp [-List.ofFn_succ] at h1; omega
+        subst eq
+        simpa [-List.ofFn_succ, List.getElem_append] using add rfl
+  rw [back, ← List.append_assoc, front]
+
 /-- Once a word is waiting, the sink must eventually offer readiness.
     If other words arrive meanwhile, they cannot delay the fixed prefix. -/
 theorem delivery (ready : Nat → Prop)
@@ -57,4 +95,38 @@ theorem delivery (ready : Nat → Prop)
     refine ⟨j+1,by omega,?_⟩
     rw [history,List.length_append]
     omega
+
+/-- Two event streams carry the same words: whatever each has produced by
+    any two sample counts, one list is a prefix of the other. The sample
+    counts are independent, so the streams may differ in timing. -/
+def Agree (a b : Nat → List α) : Prop :=
+  ∀ m n, history a m <+: history b n ∨ history b n <+: history a m
+
+/-- Agreement read by position: a word both streams have produced at the
+    same position is the same word. -/
+theorem Agree.index {a b : Nat → List α} (same : Agree a b) (m n k : Nat)
+    (ha : k < (history a m).length) (hb : k < (history b n).length) :
+    (history a m)[k] = (history b n)[k] := by
+  cases same m n with
+  | inl h => exact h.getElem ha
+  | inr h => exact (h.getElem hb).symm
+
+example : ¬ Agree (fun _ => [0]) (fun _ => [1]) := by
+  intro h
+  have := h.index 1 1 0 (by simp [history]) (by simp [history])
+  simp [history] at this
+
+/-- Two queues that each deliver a prefix of what they accepted, in order,
+    deliver agreeing streams whenever they accept agreeing streams. Neither
+    the storage nor the timing of either queue appears. -/
+theorem agree_delivered {pushA popA pendA pushB popB pendB : Nat → List α}
+    (orderA : ∀ n, history pushA n = history popA n ++ pendA n)
+    (orderB : ∀ n, history pushB n = history popB n ++ pendB n)
+    (same : Agree pushA pushB) : Agree popA popB := by
+  intro m n
+  have a : history popA m <+: history pushA m := by rw [orderA]; exact List.prefix_append _ _
+  have b : history popB n <+: history pushB n := by rw [orderB]; exact List.prefix_append _ _
+  cases same m n with
+  | inl h => exact List.prefix_or_prefix_of_prefix (a.trans h) b
+  | inr h => exact List.prefix_or_prefix_of_prefix a (b.trans h)
 end YosysLean.Fifo

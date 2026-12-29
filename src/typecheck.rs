@@ -464,6 +464,9 @@ impl<'a> TypeChecker<'a> {
         // as warnings and also catches cycles that span hierarchy.
         self.check_whole_design_comb_loops();
         if self.errors.is_empty() {
+            self.errors = crate::ghost::check(self.source, &self.file_scopes);
+        }
+        if self.errors.is_empty() {
             Ok((self.warnings, self.overload_map))
         } else {
             Err(self.errors)
@@ -12266,6 +12269,41 @@ pub fn linklist_num_heads(l: &crate::ast::LinklistDecl) -> u32 {
         ExprKind::Literal(LitKind::Sized(_, v)) => *v as u32,
         _ => 1,
     }
+}
+
+/// A queue of exactly `insert_tail` and `delete_head` on one singly linked
+/// chain. Both backends let the two ops overlap in every phase for this
+/// shape, which `arch prove` checks. Other op sets keep sequential
+/// controllers.
+pub fn linklist_queue_pair(l: &crate::ast::LinklistDecl) -> bool {
+    linklist_num_heads(l) == 1
+        && matches!(l.kind, crate::ast::LinklistKind::Singly)
+        && l.track_tail
+        && l.ops.len() == 2
+        && ["insert_tail", "delete_head"]
+            .iter()
+            .all(|n| l.ops.iter().any(|op| op.name.name == *n && op.latency == 2))
+}
+
+/// A single-head linklist that declares `alloc` next to an insert or delete
+/// op. `alloc` takes slots that are never linked, so such a list counts its
+/// linked nodes separately from the free list: `empty`, `length`, the delete
+/// ready and the first-node test follow the chain, and `full` follows the pool.
+pub fn linklist_counts_nodes(l: &crate::ast::LinklistDecl) -> bool {
+    let has = |names: &[&str]| {
+        l.ops
+            .iter()
+            .any(|op| names.contains(&op.name.name.as_str()))
+    };
+    linklist_num_heads(l) == 1
+        && has(&["alloc"])
+        && has(&[
+            "insert_head",
+            "insert_tail",
+            "insert_after",
+            "delete_head",
+            "delete",
+        ])
 }
 
 /// ceil_log2 for u32. Compatibility shim — delegates to [`crate::width::clog2`].

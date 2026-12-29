@@ -7,7 +7,7 @@ The command builds its Lean dependencies automatically. With an installed
 `--lean-project /path/to/arch-com/proofs/lean_yosys` from the matching revision.
 
 Pass the source files needed to elaborate a design. If there are several
-FIFOs, pipelines or arbiters, the CLI lists their names. Use `--top` to select one.
+FIFOs, linklists, pipelines or arbiters, the CLI lists their names. Use `--top` to select one.
 By default the proof covers the selected construct in isolation. Use
 [`--ram`](#reading-an-arch-ram) to compose a wait pipeline with a RAM or prove the
 [banked BufMgr](#banked-bufmgr-shared-queues) or [BufMgrSm](#bufmgrsm-shared-queues) shared queues.
@@ -29,6 +29,8 @@ after reset. They therefore reject an unreset policy register even when no
 output can observe it, and policy extraction reports it as an unsupported
 transition. Use `--power-up` to prove separately that
 [no output depends on power-up state](#power-up-independence-of-the-controllers).
+For a plain module, `arch prove --power-up` runs a
+[bounded search](#power-up-search-for-plain-modules) for the same dependence.
 
 The FIFO, arbiter, pipeline, wait-stage and BufMgrSm tests each inject a flag
 without reset that is only ever set and gates an output. Every such design is
@@ -570,10 +572,15 @@ TRACE GateTop.advance: the obligation fails 2 cycles after reset, waveform .../t
 The values are read from the waveform. Cycle 0 holds arbitrary power-on
 values, and an input the failure does not depend on holds whatever the solver
 chose. A value of at most four bits is decimal, a wider one hexadecimal. A
-signal inside an instance is named by its path. The table shows the last 12
+signal inside an instance is named by its path. A RAM word is named by its
+index, and neighbouring words that hold the same values in every printed cycle
+share one row, such as `ram.mem[0..15]`. The table shows the last 12
 cycles and at most 32 signals, and its last line says what was left to the
 waveform. A register that a Yosys pass keeps under a generated name, as in a
 dual-clock FIFO, shows under its own net name among the other signals.
+When several theorems fail on a run that prints the same, the table appears
+under the first of them and each later verdict names that theorem instead.
+Each verdict keeps its own waveform.
 
 Only a step obligation is restated: a theorem that destructures a state `s`,
 or `s` and its successor `t`. For any other failed theorem, or when Lean
@@ -585,6 +592,48 @@ with `yosys-smtbmc`:
 - **not reached within N cycles**, which is inconclusive.
 - **no search**, with the reason. The assignment must map completely to
   public nets of one model.
+
+A model with no reset input and no run from reset in its proof, such as a
+stand-alone RAM, is handled on its own. When the failed theorem assumes
+nothing of its states but one step between them, the reported states are
+replayed from power-up with nothing assumed:
+
+- **fails one step after a power-up state** (or **in a power-up state** for a
+  theorem over one state), with a waveform and the printed run. Cycle 0 is
+  the state Lean reported. Other variables of the theorem, such as an
+  address, are listed under the run.
+
+If the model cannot power up in that state, the verdict is **no search** with
+that reason.
+
+A verdict with no run to print names the state Lean reported, one row per
+signal and one column per state:
+
+```
+TRACE Pipe.transition: the obligation holds at every cycle from 1 to 20 after reset.
+  The state Lean reported is therefore not reached within that depth. ...
+  The state Lean reported, by signal name:
+                         before  after
+    addr_in                 0x0      -
+    mem_valid                 1      -
+    rst                       0      0
+    --
+    fetch_valid_r             0      0
+    dataaccess_fsm_busy       1      0
+    dataaccess_valid_r        0      1
+    - where Lean gave no value
+```
+
+Inputs come first. `before` and `after` are the two states of a step theorem;
+a theorem over one state has a single `value` column, and one that does not
+order its two states keeps Lean's own marks. Lean reports only the fields the
+failure depends on, so a cell it left out shows `-`. Part of a wider net is
+named with its bits, as in `req_valid[2]`. Where `clk2fflogic` keeps the last
+value of a net as state, as in a dual-clock FIFO, the row carries Yosys's
+name for it, `wr_ptr_bin#sampled`. A variable of the theorem that is not a
+state field is listed after the table as Lean printed it. The table shows
+at most 32 rows and says how many fields it left out. It is omitted when
+Lean marks the counterexample as potentially spurious.
 
 Measured by mutating the RTL of these constructs. Other proof modes were
 not measured with this check:
@@ -872,11 +921,11 @@ target/debug/arch prove-equiv --power-up \
 **Theorem.** For each top, `GoldPower.independent` and `GatePower.independent`
 take two runs `x` and `y` of the same flattened model. `Pair x y` requires
 only that both follow the transition relation, that every input pin including
-`rst` has the same value in both runs on every cycle, and that `rst` is at
+the reset has the same value in both runs on every cycle, and that the reset is at
 its asserted level on the first N cycles. The states at cycle 0 are unrelated and arbitrary.
-The conclusion holds on every cycle from N on: `in_ready`, `out_valid` and
-the first-stage flush pin of the pipeline instance are equal, and `data_out`
-is equal whenever `out_valid` is high. There is no fairness premise, and
+The conclusion holds on every cycle from N on: every output of the top and
+the first-stage flush pin of the pipeline instance are equal, except that
+`data_out` is only required to be equal whenever `out_valid` is high. There is no fairness premise, and
 reset may be asserted again later.
 
 **Reset length.** `--reset-cycles N` (default 1, at most 8) sets N. A design
@@ -886,7 +935,21 @@ unchanged. Their `Run` leaves the state before its single reset edge free, so
 they already cover longer resets, but they still require the policy state to
 reach its reset value on one edge.
 
-**Reset kind and level.** The `rst` port of the top may be any
+**Port names and outputs.** The top's own ports need no fixed names. The
+clock and the reset are found by type, and the top must have exactly one
+`Clock` input and one `Reset` input. Other inputs are Bool, Bit or UInt.
+Every output must be Bool, Bit or a UInt of literal width, and every output
+is compared, so a top may have outputs beyond the handshake. An output is
+compared on every cycle unless it is paired with a valid:
+`--power-up-when OUT=VALID` (repeatable, applied to both tops) compares
+`OUT` only while the Bool output `VALID` is high. `VALID` must itself be
+compared on every cycle. `data_out` is paired with `out_valid` when a top has
+both names and no flag names `data_out`; a payload output under another name
+is compared on every cycle until it is paired. The final report lists, per
+top, what was compared and how. The ports of the pipeline itself keep the
+fixed names of the previous section.
+
+**Reset kind and level.** The reset port of the top may be any
 `Reset<Sync|Async, High|Low>`. The declared level sets the value the premise
 holds `rst` at, so an active-low top is held at 0. For `Reset<Async, ...>` the
 proof is over the clocked model that Yosys `async2sync` builds: `rst` is
@@ -971,12 +1034,186 @@ does not cover the read, an unreset flag under a two-edge reset, a free register
 it is valid or only while it is invalid, and a two-edge reset. It also
 replays saved proofs with the `data_out` clause removed, with its
 `out_valid` qualification removed and with the guard mask removed, and
-checks that each change flips the result.
+checks that each change flips the result. A further test renames the clock,
+reset and outputs of both tops, releases the renamed reset in a saved proof
+(rejected), exports the guarded word as an extra output with and without its
+pairing (proved, rejected with the output named), and checks the rejected
+pairings and a second reset input.
 
 ```sh
 cargo test --test prove_equiv_cli power_up -- --include-ignored
 (cd proofs/lean_yosys && lake env lean -s131072 ../../power-up-proof/PowerUp.lean)
 ```
+
+## Power-up search for plain modules
+
+`arch prove --power-up` searches one module for an output that depends on
+power-up state. It is a bounded search with Yosys and z3. It does not use Lean
+and it is not a proof: finding nothing only covers the searched depth.
+
+```sh
+target/debug/arch prove --power-up tests/prove_power_up/SmallCache.arch \
+  --valid entry=hit --trace-depth 8
+```
+
+```text
+POWER-UP SmallCache: two copies receive the same inputs from different power-up states. Reset rst is high in the first 1 cycle(s), counted from 0, and low afterwards.
+POWER-UP SmallCache: comparing 4 output(s), of which entry while hit is high.
+POWER-UP SmallCache: no compared output differs within 8 cycles after reset. This search is bounded. It is not a proof.
+```
+
+The command builds every given file, flattens the selected module and
+instantiates it twice on shared inputs. Registers and memories start
+unconstrained in both copies. An `init` value is not a reset, so it is
+ignored here. Reset holds for the first `--reset-cycles` edges
+(default 1) and stays released afterwards. Each output must then be equal in
+the two copies. `--trace-depth` sets how many cycles after reset are searched
+(default 20). Pass `--top` when the input holds several modules; instances of
+modules from the other files are included.
+
+When an output differs the command names it with the cycle and a waveform,
+removes it from the comparison and searches again, for at most eight outputs.
+It then exits with an error:
+
+```text
+POWER-UP SmallCache: data while ready is high differs in cycle 1, waveform kept/smallcache_powerup0.vcd
+Error: 1 output(s) of SmallCache depend on power-up state; no other differs within 8 cycles after reset
+```
+
+In the waveform the two copies are `gold` and `gate`. Without `--out-dir`
+the waveform is copied to a kept temporary directory.
+
+**Which outputs count, and when.** An output is compared in every cycle
+unless it has a qualifier:
+
+- `--valid PORT=SIGNAL` compares `PORT` only while `SIGNAL` is high.
+  `PORT=!SIGNAL` compares it while `SIGNAL` is low. `SIGNAL` is a one-bit port
+  or internal signal of the selected module, read from the first copy.
+- A registered output declared with `guard g` is compared only while `g` is
+  high. `--valid` for the same port replaces this.
+
+A `guard` on an internal register does not qualify any output. A data output
+that is driven straight from unreset storage, such as `entry` above, differs
+at once unless it is qualified.
+
+**Input assumptions.** Every `assume name: expr;` of the top module
+constrains the inputs of both copies in each cycle outside reset, and the
+report lists the names. An assumption inside an instantiated module is not
+used, because it speaks about signals that the design around it drives; the
+report lists those as `not assuming Module.name`. Without one the search is free to drive any input
+sequence. `tests/prove_power_up/TwoSlotQueue.arch` passes only because it
+assumes that the environment never pops while empty. The assertions of the
+design itself are ignored.
+
+An assumption is one condition on the current cycle, optionally written
+`a |-> b`. A rule over several cycles keeps its history in a
+[`ghost` block](ARCH_HDL_Specification.md), which the search keeps in both
+copies although synthesis skips it.
+`tests/prove_power_up/GhostRule.arch` reads an unreset register only after
+the first write, and its ghost register records that a write happened. The
+command refuses an assumption with `|=>` or `$past` instead of dropping it.
+
+**A clean result is checked for being empty.** Before comparing, the command
+asks for one run that satisfies the assumptions up to the last searched cycle,
+and one run in which each qualifier holds. If there is none it stops with
+`no run of M satisfies its assumptions` or `S is never high within the
+searched depth`, because nothing would have been compared.
+
+**Limits.**
+
+- The module needs exactly one `Clock` input and one `Reset` input. Every
+  register steps on the rising edge of that clock in the model, so the command
+  refuses a design with a register on the falling edge and any input module
+  that has a clock output. A clock derived in another way is not detected and
+  is not modelled correctly.
+- The search stops after 60 seconds per run. An exhausted search over even a
+  small memory grows quickly with depth, so lower `--trace-depth` for
+  memories. Building the model stops after 300 seconds, which large memories
+  reach.
+- Reset is not asserted again after it is released.
+- Qualifiers come from the command line or a registered output's `guard`.
+  There is no per-element guard, so the qualifier for a memory read has to be
+  a signal that already exists in the design.
+
+`cargo test --release --test prove_cli power_up -- --include-ignored` runs the
+regressions. They mutate the cache to return its entry on a miss and remove
+the queue's assumption, and require both to be reported.
+
+## A FIFO and a linked-list queue deliver the same stream
+
+```sh
+target/debug/arch prove-equiv --gold tests/fifo_queue.arch --gate tests/linklist_queue.arch
+cargo test --test prove_equiv_cli queue_stream -- --include-ignored
+```
+
+When one file holds a single-clock `fifo` and the other a linklist queue of
+the shape described below, `prove-equiv` compares the words they deliver. The
+two are not compared cycle by cycle: the FIFO pops in the cycle of its
+handshake and the linklist answers a delete two cycles later.
+
+**Events.**
+
+| | accepted word | delivered word |
+|---|---|---|
+| `fifo` | `push_data` when `push_valid && push_ready` | `pop_data` when `pop_valid && pop_ready` |
+| linklist | `insert_tail_req_data` when `insert_tail_req_valid && insert_tail_req_ready` | `delete_head_resp_data` when `delete_head_resp_valid` |
+
+**Theorem.** Take any run of the FIFO from reset and any run of the linklist
+from reset. `QueueStream.same_stream` states: if the two accepted streams
+agree, then the two delivered streams agree. Two streams agree when, for any
+two cycle counts, the words one has produced so far are a prefix of the words
+the other has produced so far. `QueueStream.same_word` reads this by
+position: the k-th delivered word is the same on both sides once both have
+delivered it.
+
+The two runs have separate cycle counts and are unrelated except through that
+hypothesis. Nothing is assumed about inputs matching in any cycle, about when
+either side is offered words, or about when either sink takes them.
+
+Linklist responses are counted from the second cycle after reset.
+`no_early_response` states that the first cycle carries none, so no delivery
+is left out.
+
+Three further statements:
+
+- `same_contents`: after equal accepted lists, delivered words followed by
+  stored words are equal on both sides.
+- `drained`: after equal accepted lists, two empty queues have delivered equal
+  lists.
+- `fifo_catches_up`: if the FIFO's sink is fair and the FIFO has accepted what
+  the linklist accepted, the FIFO eventually delivers everything the linklist
+  has delivered.
+
+**How it is proved.** The generated file `Equiv.lean` holds the FIFO proof
+and the linklist proof that `arch prove` produces, each against its own
+exported model, followed by
+[QueueStream.lean.in](../proofs/lean_yosys/Prove/QueueStream.lean.in). Both
+proofs end in `accepted = delivered ++ stored`. The comparison is
+`YosysLean.Fifo.agree_delivered`: two lists that are each a prefix of agreeing
+lists agree. It adds no solver obligation, and its strength is that of the
+two per-design theorems. Depth does not enter the statement, so the two
+depths may differ. The word widths must be equal.
+
+**Not claimed.** The reverse of `fifo_catches_up` is not proved, because the
+linklist has no fairness theorem. No statement relates the two designs'
+ready signals, status flags, latency or throughput.
+
+**Regression.** Four RTL changes on each side are rejected with a
+counterexample in that side's step law: on the FIFO an inverted word, accepting when full, swapped
+neighbours at the output and a read pointer that does not advance; on the
+linklist an inverted word, the old free-count update, a wrong successor and
+`full` tied low. The `full` change changes no delivered word. It is rejected by
+the linklist's status conjunct, and with that conjunct removed the stream
+theorem still checks on the changed RTL. A ninth change makes the linklist
+raise `delete_head_resp_valid` in the cycle after reset; only
+`no_early_response` rejects it. Five changes to the statement are
+also rejected: dropping the hypothesis on accepted words, counting an offered
+word as accepted on either side, counting a valid FIFO word as delivered
+without `pop_ready`, and reading the linklist response inverted.
+
+The proof takes about 3 seconds for the two depth-4 fixtures, and about 10
+seconds for `tests/axi_dma/S2mmFifo.arch` (depth 16) against
+`tests/cvdp/hw_task_queue.arch` (depth 8), both 32 bits wide.
 
 ## Latency-aligned FP32 pipelines
 
@@ -1316,8 +1553,9 @@ For ARCH source edits rerun `arch prove` to emit fresh RTL.
 ```sh
 cargo build --bin arch
 target/debug/arch prove examples/simple_pipeline.arch
-target/debug/arch prove examples/cpu_pipeline.arch
-target/debug/arch prove tests/cvdp/pipelined_adder_32bit.arch
+target/debug/arch prove examples/cpu_pipeline.arch --defs examples/cpu_pipeline.defs.lean
+target/debug/arch prove tests/cvdp/pipelined_adder_32bit.arch \
+  --defs tests/cvdp/pipelined_adder_32bit.defs.lean
 target/debug/arch prove tests/pipeline_stalled.arch --out-dir pipe-proof
 ```
 
@@ -1349,13 +1587,48 @@ the payload guarantee.
 | Pipeline | Payload contract |
 | --- | --- |
 | Registered copies, including `SimplePipe` and `StalledPipe` | Every bit from the UInt input through the output, plus any direct final valid assignment |
-| [CpuPipe](../proofs/lean_yosys/Prove/CpuPayload.lean.in) | PC, destination and write intent through writeback. Separate local checks cover decode operand capture, forwarding, addition, writeback data and suppression of invalid writes |
-| [pipelined_adder_32bit](../proofs/lean_yosys/Prove/AdderPayload.lean.in) | For each `start`, the full 33-bit unsigned sum including carry, reconstructed at each stage from partial bytes and remaining operands. `done` agrees with final validity |
+| Any pipeline without wait stages, with `--defs FILE` | Whatever `FILE` defines as the word in each stage. See below |
 
-The CPU and adder contracts are selected by pipeline and stage names. The
-CPU check follows the example's hazard and ALU equations. It does not
-establish ISA correctness or model an external register file. For other
-pipelines the CLI infers a chain of one direct register copy per stage,
+#### Describing a computing pipeline with `--defs`
+
+A pipeline whose stages compute has no payload the CLI can infer, and
+without `--defs` it is refused. `--defs FILE` passes Lean definitions kept
+beside the design that say which word each stage holds. The compiler knows
+no design by name. For an `n`-stage pipeline the file defines, over the
+imported `State` and its `n_<signal>` accessors:
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `Word` | a type | The word a transaction carries |
+| `source` | `State → Packet Word` | The word offered to the first stage and whether it is valid |
+| `data0` .. `data{n-1}` | `State → Word` | The word stage `i` holds, expressed in the final word's terms |
+| `datapath` | `State → State → Prop` | Extra facts about one clock step, proved with the stage links (`True` if none) |
+| `stall{i}` (optional) | `State → Bool` | Stage `i`'s own stall condition, when the source expression is outside what the CLI translates |
+
+Helper definitions are allowed. The same four theorems are then proved
+about that word. Lean checks each definition against the RTL, so a file
+that misdescribes a stage fails, as the test does with a sum that is off
+by one. **The file is part of the claim.** The `PROVED` line names it,
+and a definition that says little (a one-bit `Word`, a `datapath` of
+`True`) proves correspondingly little.
+
+The file may hold only `def` and `abbrev` declarations, each starting its
+own line. Proof text, `sorry`, axioms, attributes, notation, macros,
+options, strings and block comments are rejected before Lean runs. The
+definitions are emitted inside their own namespace, so a helper cannot
+replace a name the generic proof uses. After Lean succeeds, the axioms it
+reports are checked against a fixed list.
+
+Two files ship as examples:
+
+| File | Word |
+| --- | --- |
+| [cpu_pipeline.defs.lean](../examples/cpu_pipeline.defs.lean) | PC, destination and write intent through writeback. `datapath` adds decode operand capture, forwarding, addition, writeback data and suppression of invalid writes. `stall1` is the load-use hazard |
+| [pipelined_adder_32bit.defs.lean](../tests/cvdp/pipelined_adder_32bit.defs.lean) | For each `start`, the full 33-bit unsigned sum including carry, reconstructed at each stage from partial bytes and remaining operands. `datapath` says `done` agrees with final validity |
+
+The CPU file follows the example's hazard and ALU equations. It does not
+establish ISA correctness or model an external register file. Without
+`--defs` the CLI infers a chain of one direct register copy per stage,
 with a direct final output. Widths can be literal or a constant parameter
 with a literal default (2–1024 bits). The first stage can assign `valid_r`
 explicitly, otherwise every advancing cycle accepts a word. Stall, flush
@@ -1809,6 +2082,253 @@ plus built-in priority and round-robin examples. Mutations must yield
 concrete counterexamples for multiple grants, incorrect QoS, corrupted
 grant history, reversed fixed priority, a stuck pointer and incorrect release.
 
+## Linked-list queues
+
+```sh
+target/debug/arch prove tests/linklist_queue.arch --out-dir queue-proof
+target/debug/arch prove tests/linklist_queue6.arch
+target/debug/arch prove tests/cvdp/hw_task_queue.arch
+target/debug/arch prove examples/pkt_queue.arch --top TaskQueue
+cargo test --test prove_cli linklist -- --include-ignored
+```
+
+A `linklist` with exactly `op insert_tail` then `op delete_head` is a queue
+whose words sit in a shared pool and are chained through `_next_mem`. The
+proof covers `kind singly` with `track tail: true`, one head, a literal
+`DEPTH` from 2 to 128, a `UInt` payload of 1 to 64 bits, a synchronous reset,
+two-cycle ops and the `empty`, `full` and `length` ports. The same queue with
+`op alloc` and `op free` before the two queue ops is proved under a condition
+on its requests, described [below](#queues-that-share-the-pool-with-alloc-and-free).
+Other op sets, doubly linked and circular kinds and `NUM_HEADS` are refused
+before any tool runs.
+
+**What is proved.** An insert is counted in the cycle its request is
+accepted, and a delete in the cycle its response is valid.
+
+- **Order and payload.** `Linklist.ordered_payloads` states that the accepted
+  insert words equal the delete responses followed by the words still stored,
+  in order, for every run from reset.
+- **Conservation.** `Linklist.conservation` gives the same statement for
+  counts.
+- **Status and handshakes.** `Linklist.status` states that at most `DEPTH`
+  words are stored, `length` equals that number, `full` and `empty` match it,
+  an insert is ready exactly when no insert is busy and a slot is free, and a
+  delete is ready exactly when no delete is busy and a word is stored.
+- **Latency.** `Linklist.responses` states that each accepted request is
+  answered two cycles later.
+
+**Stored words.** The stored words are the linked nodes followed by an insert
+that holds a slot but is not linked yet. The linked nodes are the list reached
+by following `_next_mem` from the head, once per linked word.
+
+The proof has two parts.
+
+- **One clock step, by the solver.** `Linklist.transfer` states what one step
+  does to each register, to the link and the word of one arbitrary slot, and
+  to one arbitrary free-list entry. `Linklist.clear` states that reset leaves
+  every slot on the free list once. Neither names the other slots, so the
+  goals grow with the size of the memories and not with the number of pairs
+  of slots.
+- **The list, by induction in Lean.** The invariant `Linklist.Inv` states that
+  the free entries, the linked nodes and a slot awaiting its link form one
+  list in which no handle occurs twice and every handle is below `DEPTH`, that
+  the tail register names the last linked node, and that a busy delete holds
+  the head and its word. One step moves slots between the three groups, so
+  the new list is a rearrangement of the old one and has no repeats either.
+  Writing the successor of the tail appends one node, because the tail occurs
+  once among the linked nodes. This part is the same text at every depth.
+
+One step is lifted to runs by the same history lemmas as the FIFO proof.
+
+**Depth.** Any literal `DEPTH` from 2 to 128 is accepted, a power of two or
+not. The free-list pointers wrap at `DEPTH`, so the solver invariant
+`Linklist.Safe` states that both pointers are below `DEPTH` and that the write
+pointer is the read pointer plus the free count wrapped at `DEPTH`. A handle at
+or above `DEPTH` names no slot, so the step facts about a slot hold for
+handles below `DEPTH`, and the list invariant keeps every free entry, linked
+node and slot awaiting its link below `DEPTH`. With six slots the pointers as
+they were before they wrapped at `DEPTH` are rejected: the step obligation
+fails with a counterexample. A depth of 2 has one-bit handles, which Yosys
+exports as `Bool`; the proof converts them, and a one-bit payload likewise.
+
+Measured one proof at a time on one machine, CPU time and peak memory for the
+whole `arch prove` run:
+
+| `DEPTH` | payload bits | CPU time | peak memory |
+|---|---|---|---|
+| 2 | 1 | 5 s | 1.5 GB |
+| 2 | 8 | 5 s | 1.5 GB |
+| 3 | 8 | 5 s | 1.5 GB |
+| 4 | 8 | 5 s | 1.5 GB |
+| 6 | 8 | 6 s | 1.5 GB |
+| 7 | 8 | 6 s | 1.5 GB |
+| 8 | 8 | 7 s | 1.5 GB |
+| 16 | 8 | 9 s | 1.6 GB |
+| 16 | 64 | 11 s | 1.7 GB |
+| 32 | 8 | 18 s | 1.8 GB |
+| 37 | 64 | 32 s | 2.0 GB |
+| 63 | 64 | 62 s | 2.6 GB |
+| 64 | 8 | 49 s | 2.5 GB |
+| 64 | 64 | 62 s | 2.7 GB |
+| 100 | 8 | 131 s | 3.6 GB |
+| 127 | 64 | 227 s | 4.5 GB |
+| 128 | 8 | 187 s | 3.2 GB |
+| 128 | 64 | 201 s | 5.1 GB |
+
+These runs shared the machine with other jobs (load average 30 to 70). A run
+of the proof as it stood one change earlier, with two fewer facts in the step
+statement and the machine less loaded, took 4 s at depth 16, 36 s at depth
+64, and at depth 128 100 s with 8-bit words and 153 s with 64-bit words.
+
+Lean runs with a 512 MB stack, which depth 128 needs: it fails with 128 MB.
+The step obligation has a 600 s solver budget. Depths above 128 were not
+measured and are refused before any tool runs.
+
+An earlier form of this proof named the i-th node for every i and stated that
+all pairs of slots differ. Its cost grew with the square of the depth: 17 s at
+depth 8, 140 s and 3.8 GB at depth 16, and no result at depth 20 within 120 s
+of solver time.
+
+**The payload type.** Yosys does not read `parameter type`, so the proof
+replaces the payload type name in the emitted text with its width. Nothing
+else in the module changes, and `linklist.sv` in the output directory is the
+text that was proved.
+
+**Overlap.** The two ops may overlap in every phase. This proof found that
+the emitted RTL lost an insert accepted in the cycle a delete finished,
+because both controllers assigned the free count, and that a delete accepted
+while the first node was being linked read a stale head. On that RTL the step
+obligation fails four cycles after reset, with a waveform. The queue shape
+now uses one update for the free count, decides whether an insert is first
+when it links, and lets a delete read the node being linked. `req_ready` is
+unchanged. `arch sim` applies the same handling, and
+[linklist_queue_tb.cpp](../tests/linklist_queue_tb.cpp) checks both cases and
+20,000 random cycles against a reference queue.
+
+The regression restores the old free-count update, removes the head
+forwarding, ignores the finishing delete when deciding whether an insert is
+first, freezes the tail, inverts the stored word, frees a linked slot, follows
+the wrong link, writes a new link into a slot that is not the tail, resets
+the free list to one slot repeated, ties `full` low and adds a flag without
+reset. Each is rejected with a counterexample, at depth 4 and at depth 6.
+
+**Scope.** This is one proof run per depth, with the same proof text, and
+not one theorem for all depths: the solver still reads the memories of the
+depth at hand. There is no fairness theorem: nothing is proved about a delete
+eventually being requested. Linklists with any other op set keep their
+sequential controllers and are not covered. Their controllers share the free
+count and head registers in the same way, so overlapping ops on them are
+unverified.
+
+### Queues that share the pool with `alloc` and `free`
+
+```sh
+target/debug/arch prove tests/linklist_alloc_queue.arch --out-dir pool-proof
+cargo test --test prove_cli linklist_pool -- --include-ignored
+```
+
+A `linklist` with exactly `op alloc`, `op free`, `op insert_tail` and
+`op delete_head`, in that order, is the same queue with a second user of its
+pool: `alloc` takes a slot by handle without linking it and `free` returns
+one. The other conditions are those of the queue above, with one-cycle
+`alloc` and `free` and a literal `DEPTH` from 2 to 12. `read_data`,
+`write_data` and the other ops are still refused: `write_data` can change a
+stored word, which the payload theorem does not model.
+
+**The held handles.** Which handles are held is not RTL state. The proof
+follows it in `Linklist.allocated`, one bit per slot: set when an `alloc`
+request is accepted, for the slot at the front of the free list, and cleared
+when a `free` request names it. The theorems below are stated against that
+set.
+
+**What the surroundings must do.** Unlike the two-op queue, this proof holds
+only for runs whose requests meet `Linklist.Env` in every cycle. `arch prove`
+prints the condition in its `PROVED` line. In each cycle:
+
+- At most one of these happens: an `alloc` is accepted, a `free` is
+  requested, an insert is accepted, a delete finishes (the cycle after it is
+  accepted). Each of the four writes the free count and a free-list pointer,
+  and the emitted controllers do not combine their writes.
+- While exactly one word is stored (`length == 1`), an insert and a delete
+  are not accepted in the same cycle, and a delete is not accepted in the
+  cycle after an insert is accepted. In the first case the delete removes the
+  node the insert links behind, and in the second the insert is the first
+  node and the head register is still being written.
+- A `free` names a handle below `DEPTH` that is held. The RTL acts on
+  `free_req_valid` alone, whatever the handle and whether or not
+  `free_req_ready` is high; for a held handle it is always high.
+
+The condition is stricter than ready/valid: `delete_head_req_ready` is high
+in both cycles the second item excludes. Each clause is necessary for this
+proof. With any one removed, at depth 3 and at depth 4, an obligation fails
+with a counterexample (the bound on the freed handle only at depth 3, where
+a two-bit handle can name a slot that does not exist).
+
+Everything else may overlap: an `alloc` or `free` with the acceptance of a
+delete or the second cycle of an insert, and an insert with a delete when the
+list holds no word or more than one. Runs that break the condition are
+outside the theorem, and the emitted RTL is wrong on some of them: it loses
+words, returns a slot twice, or miscounts. That is a limit of the RTL,
+measured with a reference model in both simulators, not of the proof.
+
+**What is proved,** for every run from reset that meets the condition:
+
+- **Order, payload, conservation and latency.** `Linklist.ordered_payloads`,
+  `Linklist.conservation` and `Linklist.responses`, as for the queue above.
+  The stored words are the list's words only.
+- **Status.** `Linklist.status` states that `length` is the number of stored
+  words and `empty` is `length == 0`, whatever is held; that `full` is high
+  exactly when the stored words and the held handles together fill the pool;
+  that `alloc` is ready exactly when they do not, and an insert exactly when
+  they do not and no insert is busy; that a delete is ready exactly when no
+  delete is busy and a word is stored; and that `free` is ready exactly when
+  a slot is in use.
+- **Allocation.** `Linklist.allocation` states that an accepted `alloc` is
+  answered in the next cycle with a handle below `DEPTH` that was not held,
+  and that it is held from then on. The invariant states that held handles,
+  free entries, linked nodes and a slot awaiting its link are pairwise
+  distinct, so a held handle is never a list node.
+
+**The defect this proof was written for.** Before the list's nodes were
+counted apart from the pool, `empty`, `length`, the delete ready and the test
+for the first node all read the free count, which also counts held handles.
+With requests fully spaced, which meets the condition above, `alloc`, then
+`insert_tail(x)`, then `delete_head` returned a word other than `x` and put
+the held slot back on the free list. Each of those four reads, put back alone
+in the emitted text, makes an obligation fail with a counterexample: the
+three status reads fail `Linklist.flags`, and the first-node test and the
+delete guard fail the step obligation with a handle held. Further mutations
+cover the pool side: `full` computed from the list alone, an `alloc` that
+answers with the head, a `free` that returns the head, an inverted word and
+a wrong successor.
+
+**Depth.** This proof still has the earlier form of the queue proof: it names
+the i-th node for every i and states that all pairs of slot owners differ, so
+its cost grows with the square of the depth, and each held handle adds a case
+per slot. It has not been moved to the list induction of the two-op queue, so
+its limit is far lower. Measured one proof at a time, wall time and peak memory
+for the whole `arch prove` run, with other proofs running on the machine:
+
+| `DEPTH` | payload bits | wall time | peak memory |
+|---|---|---|---|
+| 2 | 1 | 10 s | 1.5 GB |
+| 3 | 8 | 10 s | 1.5 GB |
+| 4 | 8 | 10 s | 1.5 GB |
+| 6 | 8 | 21 s | 1.8 GB |
+| 8 | 32 | 65 s | 2.2 GB |
+| 12 | 8 | 316 s (117 s CPU) | 2.8 GB |
+| 16 | 64 | 1306 s (333 s CPU) | 4.0 GB |
+
+Depth 16 proved, but used more than half of the 600 s solver budget in CPU
+time on a loaded machine, so depths above 12 are refused before any tool
+runs. Depths 13 to 15 were not measured.
+
+**Not covered.** Overlapping requests outside the condition, the six-op
+example `examples/linklist_basic.arch`, doubly linked lists and
+`insert_head`, `insert_after`, `delete`, `next` and `prev`. `prove-equiv`
+does not compare this shape with a FIFO, because a FIFO has no counterpart of
+the condition.
+
 ## FIFOs
 
 ```sh
@@ -1924,3 +2444,40 @@ a bypassed synchronizer stage and a wrong clock.
 ```sh
 cargo test --test prove_cli -- --include-ignored --nocapture
 ```
+
+## Running the proof tests
+
+The tests that run Yosys and Lean are `#[ignore]`d, so a plain `cargo test`
+passes on a machine without those tools. `scripts/run_prove_tests.sh` runs
+them. It needs `cargo`, `lake`, `yosys`, `yosys-smtbmc` and `z3` on PATH and
+fails if one is missing.
+
+```sh
+scripts/run_prove_tests.sh quick   # one proof-and-mutation test per kind of design
+scripts/run_prove_tests.sh full    # everything except the two 20-30 minute tests
+scripts/run_prove_tests.sh all     # everything; needs about 18 GiB of memory
+```
+
+The script builds the Lean library once, builds the two test binaries once,
+then runs each test as its own process, `JOBS` at a time (default 2), and
+prints the time and peak memory of each. One Lean proof uses one core and
+about 2 to 2.7 GiB. A few equivalence tests start up to six proofs at once on
+their own threads; the script runs those one at a time. A single test can
+still be run directly with `cargo test --test prove_cli <name> --
+--include-ignored`.
+
+In CI the same script runs from `.github/workflows/prove-tests.yml`, which is
+separate from the required `cargo test` gate and is not a required check:
+
+| Tier | When |
+|---|---|
+| `quick` | Pull requests and pushes to `main` that touch `src/prove.rs`, `src/prove/**`, `src/codegen/**`, `proofs/lean_yosys/**`, the two test files, `tests/prove_equiv/**`, the script or the workflow |
+| `full` | Nightly, and on manual dispatch |
+
+The `quick` tier takes about 5 minutes and `full` about 27. The two tests
+that only `all` runs (`gating_axi_dma_multi`, `gating_axi_dma_thread`) take
+over 20 minutes each and 12 to 18 GiB, and are run locally.
+
+The workflow pins Yosys and z3 to one dated OSS CAD Suite release and Lean to
+`proofs/lean_yosys/lean-toolchain`. To move either pin, change it in the
+workflow or the toolchain file and run the `full` tier by manual dispatch.

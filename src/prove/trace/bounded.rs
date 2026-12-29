@@ -160,7 +160,7 @@ fn lean(project: &Path, dir: &Path, file: &Path) -> Result<String, String> {
     let errors = sink.try_clone().map_err(|e| e.to_string())?;
     let mut command = Command::new("lake");
     command
-        .args(["env", "lean", "-s131072"])
+        .args(["env", "lean", super::super::LEAN_STACK])
         .arg(file)
         .current_dir(project)
         .stdin(Stdio::null())
@@ -310,7 +310,7 @@ pub(super) fn replay(
         return Err("the model holds a memory".to_owned());
     }
     let model = nets(&smt)?;
-    let (on, off) = level(&model, &site.reset)?;
+    let (on, off) = level(&model, site.reset.as_ref().map_err(Clone::clone)?)?;
     let mut cubes: Vec<Vec<String>> = vec![Vec::new(); cycle as usize + 1];
     for a in assigns {
         let at = cycle
@@ -330,6 +330,49 @@ pub(super) fn replay(
     match bmc(dir, &site.model, stem, &script, cycle + 1)? {
         Bmc::Hit(at) if at == cycle => Ok(dir.join(format!("{stem}.vcd"))),
         _ => Err("yosys-smtbmc did not reproduce Lean's run".to_owned()),
+    }
+}
+
+/// Draw the reported state, or pair of states, as a run that starts at
+/// power-up with nothing assumed. Returns the cycle of the last state.
+pub(super) fn power_step(
+    dir: &Path,
+    site: &Site,
+    assigns: &[Assign],
+    states: u32,
+    stem: &str,
+) -> Result<(u32, PathBuf), String> {
+    // Lean's unmarked fields belong to the last state the theorem binds.
+    let cycle = states.saturating_sub(1);
+    if assigns.iter().any(|a| a.back > cycle) {
+        return Err("the counterexample names more states than the theorem binds".to_owned());
+    }
+    if cycle == 1 && !site.ordered {
+        return Err("the counterexample spans states whose order the theorem does not fix".into());
+    }
+    let smt = fs::read_to_string(dir.join(&site.model))
+        .map_err(|e| format!("cannot read {} ({e})", site.model))?;
+    if smt.contains("; yosys-smt2-memory ") || smt.contains("(Array ") {
+        return Err("the model holds a memory, which the search does not constrain".to_owned());
+    }
+    let model = nets(&smt)?;
+    let mut cubes: Vec<Vec<String>> = vec![Vec::new(); cycle as usize + 1];
+    for a in assigns {
+        let at = cycle - a.back;
+        cubes[at as usize].push(field_at(&model, a.field, &a.value, at)?);
+    }
+    let mut script = String::new();
+    for (at, cube) in cubes.iter().enumerate() {
+        let all = format!("(and true {})", cube.join(" "));
+        if at as u32 == cycle {
+            script += &format!("state {at}\nassert (not {all})\n");
+        } else {
+            script += &format!("state {at}\nassume {all}\n");
+        }
+    }
+    match bmc(dir, &site.model, stem, &script, cycle + 1)? {
+        Bmc::Hit(at) if at == cycle => Ok((cycle, dir.join(format!("{stem}.vcd")))),
+        _ => Err("the model cannot power up in the state Lean reported".to_owned()),
     }
 }
 
