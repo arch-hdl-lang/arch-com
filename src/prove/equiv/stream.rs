@@ -49,6 +49,9 @@ fn prepare(file: &Path) -> Result<Side> {
         }
         Item::Linklist(l) => {
             let shape = linklist::Shape::check(l)?;
+            if shape.heads > 1 {
+                bail!("expected a single-head linklist queue: a fifo is one queue")
+            }
             if shape.pool {
                 // That proof holds under assumptions about the requests,
                 // which a FIFO has no counterpart for.

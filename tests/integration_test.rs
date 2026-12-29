@@ -7948,23 +7948,35 @@ end linklist MhQ
         sim.contains("_length_r[delete_head_req_head_idx] != 0"),
         "missing per-head delete ready gate"
     );
-    // Busy-cycle head/tail access uses the latched idx
+    // Both controllers work on values sampled at the edge: the latched
+    // head index of each, read before either one updates a register.
     assert!(
-        sim.contains("_head_r[_ctrl_delete_head_head_idx]"),
-        "missing busy-cycle head ref"
+        sim.contains("_ll_ins = _ctrl_insert_tail_head_idx, _ll_del = _ctrl_delete_head_head_idx"),
+        "missing sampled head indices"
     );
     assert!(
-        sim.contains("_tail_r[_ctrl_insert_tail_head_idx]"),
-        "missing busy-cycle tail ref"
+        sim.contains("_head_r[_ll_del] = _ll_next"),
+        "missing busy-cycle head advance"
     );
-    // Per-head length updates
     assert!(
-        sim.contains("_length_r[_ctrl_insert_tail_head_idx]++"),
+        sim.contains("_tail_r[_ll_ins] = _ll_handle"),
+        "missing busy-cycle tail update"
+    );
+    // A link and a finish on one head leave its length unchanged.
+    assert!(
+        sim.contains("if (!_ll_same) _length_r[_ll_ins]++"),
         "missing length inc in insert"
     );
     assert!(
-        sim.contains("_length_r[_ctrl_delete_head_head_idx]--"),
+        sim.contains("if (!_ll_same) _length_r[_ll_del]--"),
         "missing length dec in delete"
+    );
+    // One update carries both changes to the free count.
+    assert!(
+        sim.contains(
+            "_fl_cnt = (uint8_t)(_ll_cnt - (_ll_ins_take ? 1 : 0) + (_ll_del_busy ? 1 : 0))"
+        ),
+        "missing combined free count update"
     );
 }
 

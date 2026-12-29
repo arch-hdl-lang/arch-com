@@ -85,6 +85,21 @@ fn rejects_unsupported_targets_before_starting_tools() {
     }
     // A linklist queue is proved for depths 2 to LINKLIST_MAX_DEPTH.
     let tmp = tempfile::tempdir().unwrap();
+    // A head index past the last head is left undefined by the emitted RTL,
+    // so the number of heads must fill its index.
+    for heads in [3, 6, LINKLIST_MAX_HEADS * 2] {
+        let file = tmp.path().join(format!("heads{heads}.arch"));
+        std::fs::write(&file, linklist_multi_queue(8, 8, heads)).unwrap();
+        let out = arch().arg(file).output().unwrap();
+        assert!(!out.status.success());
+        let log = report(out);
+        assert!(
+            log.contains(&format!(
+                "expected literal NUM_HEADS that is a power of two in 2..={LINKLIST_MAX_HEADS}"
+            )),
+            "{log}"
+        );
+    }
     for depth in [1, LINKLIST_MAX_DEPTH + 1] {
         let file = tmp.path().join(format!("queue{depth}.arch"));
         let rtl = linklist_queue(include_str!("linklist_queue6.arch"), depth, 8);
@@ -376,6 +391,220 @@ fn reject_weaker_env(dir: &std::path::Path, clause: &str, weaker: &str) {
         log.contains("The prover found a counterexample"),
         "{clause}: {log}"
     );
+}
+
+// Several queues on one pool. Each mutation removes one piece of the overlap
+// handling, sends a request to the wrong queue, or breaks the list itself.
+#[test]
+#[ignore = "requires Yosys and the Lean toolchain pinned in proofs/lean_yosys"]
+fn linklist_multi_queue_proofs_and_mutations() {
+    let tmp = tempfile::tempdir().unwrap();
+    prove_linklist_multi_queue(
+        tmp.path(),
+        "tests/linklist_multi_queue.arch",
+        "Fixture",
+        (8, 8, 2),
+    );
+    // One-bit handles and payload, counts that fill their register (3 and 7),
+    // a depth that is not a power of two, and two-bit and three-bit head indices.
+    for shape in [(2, 1, 2), (3, 8, 2), (4, 8, 2), (6, 8, 4), (7, 8, 8)] {
+        let (depth, width, heads) = shape;
+        let file = tmp.path().join(format!("multi{depth}_{heads}.arch"));
+        std::fs::write(&file, linklist_multi_queue(depth, width, heads)).unwrap();
+        prove_linklist_multi_queue(
+            tmp.path(),
+            file.to_str().unwrap(),
+            &format!("Multi{depth}_{heads}"),
+            shape,
+        );
+    }
+    reject_linklist_multi_mutations(&tmp.path().join("Multi4_2"));
+    let dir = tmp.path().join("Multi6_4");
+    reject_linklist_multi_mutations(&dir);
+    // Reset fills the free list with distinct handles, two of which (6 and
+    // 7) name no slot.
+    reject_mutation(
+        &dir,
+        "_fl_mem[_ll_i] <= HANDLE_W'(_ll_i);",
+        "_fl_mem[_ll_i] <= HANDLE_W'(_ll_i + 2);",
+    );
+}
+
+// The same proof text at a larger depth that is not a power of two, and at
+// the largest accepted depth. Kept apart because the last one takes minutes.
+#[test]
+#[ignore = "requires Yosys and the Lean toolchain pinned in proofs/lean_yosys"]
+fn linklist_multi_queue_large_depths() {
+    let tmp = tempfile::tempdir().unwrap();
+    for shape in [(37, 64, 4), (LINKLIST_MAX_DEPTH, 8, 2)] {
+        let (depth, width, heads) = shape;
+        let file = tmp.path().join(format!("multi{depth}_{heads}.arch"));
+        std::fs::write(&file, linklist_multi_queue(depth, width, heads)).unwrap();
+        prove_linklist_multi_queue(
+            tmp.path(),
+            file.to_str().unwrap(),
+            &format!("Multi{depth}_{heads}"),
+            shape,
+        );
+    }
+}
+
+fn prove_linklist_multi_queue(
+    tmp: &std::path::Path,
+    source: &str,
+    dir: &str,
+    (depth, width, heads): (u32, u32, u32),
+) {
+    let out = arch()
+        .args([source, "--out-dir"])
+        .arg(tmp.join(dir))
+        .output()
+        .unwrap();
+    let ok = out.status.success();
+    let log = report(out);
+    assert!(
+        ok && log.contains(&format!(
+            "PROVED LinkMultiQueue (depth {depth}, width {width}, {heads} heads)"
+        )) && log.contains("Linklist.ordered_payloads")
+            && log.contains("Linklist.conservation")
+            && log.contains("Linklist.status")
+            && log.contains("Linklist.responses")
+            && !log.contains("sorryAx"),
+        "{log}"
+    );
+}
+
+const LINKLIST_MAX_HEADS: u32 = 8;
+
+// The two-head fixture with another depth, payload width and number of heads.
+fn linklist_multi_queue(depth: u32, width: u32, heads: u32) -> String {
+    let fixture = include_str!("linklist_multi_queue.arch");
+    let handle = depth.next_power_of_two().ilog2().max(1);
+    let count = (depth + 1).next_power_of_two().ilog2();
+    let index = heads.next_power_of_two().ilog2();
+    let text = fixture
+        .replace("DEPTH: const = 8", &format!("DEPTH: const = {depth}"))
+        .replace(
+            "NUM_HEADS: const = 2",
+            &format!("NUM_HEADS: const = {heads}"),
+        )
+        .replace("UInt<8>", &format!("UInt<{width}>"))
+        .replace(
+            "req_head_idx: in UInt<1>",
+            &format!("req_head_idx: in UInt<{index}>"),
+        )
+        .replace(
+            "resp_handle:  out UInt<3>",
+            &format!("resp_handle:  out UInt<{handle}>"),
+        )
+        .replace("length: out UInt<4>", &format!("length: out UInt<{count}>"));
+    assert!(text.contains(&format!("DEPTH: const = {depth};")));
+    text
+}
+
+fn reject_linklist_multi_mutations(dir: &std::path::Path) {
+    let (ins, del) = ("_ctrl_insert_tail_head_idx", "_ctrl_delete_head_head_idx");
+    let mutations = [
+        // The free count as it was before the fix: a finishing delete
+        // overwrites the decrement of an insert accepted in the same cycle.
+        (
+            "_fl_cnt <= _fl_cnt - CNT_W'(_ll_ins_take) + CNT_W'(_ll_del_give);".to_string(),
+            "if (_ll_del_give) _fl_cnt <= _fl_cnt + 1'b1; else _fl_cnt <= _fl_cnt - CNT_W'(_ll_ins_take);".to_string(),
+        ),
+        // The length of one head as it was: the finishing delete's write
+        // wins over the linking insert's, in either position.
+        (
+            format!("if (_ctrl_insert_tail_busy && !_ll_same) _length_r[{ins}]"),
+            format!("if (_ctrl_insert_tail_busy) _length_r[{ins}]"),
+        ),
+        (
+            format!("if (_ll_del_give && !_ll_same) _length_r[{del}]"),
+            format!("if (_ll_del_give) _length_r[{del}]"),
+        ),
+        // The busy delete removes the only linked node, so the insert is first.
+        (
+            format!(" || (_ll_same && _length_r[{ins}] == CNT_W'(1));"),
+            ";".to_string(),
+        ),
+        // The first node must set the head even when a delete finishes too.
+        (
+            "if (_ctrl_insert_tail_busy && _ll_ins_first) _head_r".to_string(),
+            "if (_ctrl_insert_tail_busy && _ll_ins_first && !_ll_same) _head_r".to_string(),
+        ),
+        // Requests served on a queue they did not name.
+        (
+            format!("{ins}  <= insert_tail_req_head_idx;"),
+            format!("{ins}  <= ~insert_tail_req_head_idx;"),
+        ),
+        (
+            "_ctrl_delete_head_slot      <= _head_r[delete_head_req_head_idx];".to_string(),
+            "_ctrl_delete_head_slot      <= _head_r[~delete_head_req_head_idx];".to_string(),
+        ),
+        (
+            "_ctrl_delete_head_resp_data <= _data_mem[_head_r[delete_head_req_head_idx]];"
+                .to_string(),
+            "_ctrl_delete_head_resp_data <= _data_mem[_head_r[~delete_head_req_head_idx]];"
+                .to_string(),
+        ),
+        // A delete is ready when any queue holds a word, as on a single queue.
+        (
+            "assign delete_head_req_ready = !_ctrl_delete_head_busy && (_length_r[delete_head_req_head_idx] != '0);".to_string(),
+            "assign delete_head_req_ready = !_ctrl_delete_head_busy && !(_fl_cnt == CNT_W'(DEPTH));".to_string(),
+        ),
+        (
+            "if (!_ctrl_delete_head_busy && delete_head_req_valid && (_length_r[delete_head_req_head_idx] != '0)) begin".to_string(),
+            "if (!_ctrl_delete_head_busy && delete_head_req_valid && !(_fl_cnt == CNT_W'(DEPTH))) begin".to_string(),
+        ),
+        // The tail of the queue stays put, or the tail of another queue moves.
+        (
+            format!("_tail_r[{ins}] <= _ctrl_insert_tail_resp_handle;"),
+            format!("_tail_r[{ins}] <= _tail_r[{ins}];"),
+        ),
+        (
+            format!("_tail_r[{ins}] <= _ctrl_insert_tail_resp_handle;"),
+            format!("_tail_r[~{ins}] <= _ctrl_insert_tail_resp_handle;"),
+        ),
+        (
+            "<= insert_tail_req_data;".to_string(),
+            "<= ~insert_tail_req_data;".to_string(),
+        ),
+        // Return a slot that is still linked.
+        (
+            "_fl_mem[_fl_wrp[HANDLE_W-1:0]] <= _ctrl_delete_head_slot;".to_string(),
+            format!("_fl_mem[_fl_wrp[HANDLE_W-1:0]] <= _tail_r[{del}];"),
+        ),
+        // Follow the wrong link, or advance the head of another queue.
+        (
+            format!("_head_r[{del}] <= _next_mem[_ctrl_delete_head_slot];"),
+            format!("_head_r[{del}] <= _next_mem[_head_r[{del}] + 1'b1];"),
+        ),
+        (
+            format!("_head_r[{del}] <= _next_mem[_ctrl_delete_head_slot];"),
+            format!("_head_r[~{del}] <= _next_mem[_ctrl_delete_head_slot];"),
+        ),
+        // Write the link of a new node into a slot that is not the tail.
+        (
+            format!("_next_mem[_tail_r[{ins}]] <= _ctrl_insert_tail_resp_handle;"),
+            format!("_next_mem[_tail_r[{ins}] ^ 1'b1] <= _ctrl_insert_tail_resp_handle;"),
+        ),
+        // Reset puts slot 0 on the free list once per entry, or leaves a
+        // queue with a length and no nodes.
+        (
+            "_fl_mem[_ll_i] <= HANDLE_W'(_ll_i);".to_string(),
+            "_fl_mem[_ll_i] <= '0;".to_string(),
+        ),
+        (
+            "_length_r[_ll_i] <= '0;".to_string(),
+            "_length_r[_ll_i] <= CNT_W'(1);".to_string(),
+        ),
+        (
+            "assign full   = (_fl_cnt == '0);".to_string(),
+            "assign full   = 1'b0;".to_string(),
+        ),
+    ];
+    for (original, replacement) in &mutations {
+        reject_mutation(dir, original, replacement);
+    }
 }
 
 fn generated_linklist_queue(
