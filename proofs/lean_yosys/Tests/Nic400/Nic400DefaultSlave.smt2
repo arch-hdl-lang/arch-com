@@ -57,7 +57,7 @@
 (define-fun |Nic400DefaultSlave_n _threads._t0_loop_cnt_0| ((state |Nic400DefaultSlave_s|)) (_ BitVec 16) (|Nic400DefaultSlave#6| state))
 ; yosys-smt2-witness {"offset": 0, "path": ["$auto$async2sync.cc:253:execute$1603"], "smtname": 7, "smtoffset": 0, "type": "reg", "width": 1}
 (define-fun |Nic400DefaultSlave#7| ((state |Nic400DefaultSlave_s|)) (_ BitVec 1) ((_ extract 53 53) state)) ; $auto$async2sync.cc:253:execute$1603
-(define-fun |Nic400DefaultSlave#8| ((state |Nic400DefaultSlave_s|)) (_ BitVec 1) (bvand (|Nic400DefaultSlave#5| state) (|Nic400DefaultSlave#7| state))) ; \_threads._t0_state
+(define-fun |Nic400DefaultSlave#8| ((state |Nic400DefaultSlave_s|)) (_ BitVec 1) (ite (= ((_ extract 0 0) (|Nic400DefaultSlave#5| state)) #b1) (|Nic400DefaultSlave#7| state) #b0)) ; \_threads._t0_state
 ; yosys-smt2-wire _threads._t0_state 1
 (define-fun |Nic400DefaultSlave_n _threads._t0_state| ((state |Nic400DefaultSlave_s|)) Bool (= ((_ extract 0 0) (|Nic400DefaultSlave#8| state)) #b1))
 ; yosys-smt2-witness {"offset": 0, "path": ["$auto$async2sync.cc:253:execute$1605"], "smtname": 9, "smtoffset": 0, "type": "reg", "width": 2}
@@ -70,7 +70,7 @@
 (define-fun |Nic400DefaultSlave_n _threads._t2_loop_cnt_0| ((state |Nic400DefaultSlave_s|)) (_ BitVec 16) (|Nic400DefaultSlave#11| state))
 ; yosys-smt2-witness {"offset": 0, "path": ["$auto$async2sync.cc:253:execute$1607"], "smtname": 12, "smtoffset": 0, "type": "reg", "width": 1}
 (define-fun |Nic400DefaultSlave#12| ((state |Nic400DefaultSlave_s|)) (_ BitVec 1) ((_ extract 56 56) state)) ; $auto$async2sync.cc:253:execute$1607
-(define-fun |Nic400DefaultSlave#13| ((state |Nic400DefaultSlave_s|)) (_ BitVec 1) (bvand (|Nic400DefaultSlave#5| state) (|Nic400DefaultSlave#12| state))) ; \_threads._t2_state
+(define-fun |Nic400DefaultSlave#13| ((state |Nic400DefaultSlave_s|)) (_ BitVec 1) (ite (= ((_ extract 0 0) (|Nic400DefaultSlave#5| state)) #b1) (|Nic400DefaultSlave#12| state) #b0)) ; \_threads._t2_state
 ; yosys-smt2-wire _threads._t2_state 1
 (define-fun |Nic400DefaultSlave_n _threads._t2_state| ((state |Nic400DefaultSlave_s|)) Bool (= ((_ extract 0 0) (|Nic400DefaultSlave#13| state)) #b1))
 ; yosys-smt2-witness {"offset": 0, "path": ["$auto$async2sync.cc:253:execute$1609"], "smtname": 14, "smtoffset": 0, "type": "reg", "width": 2}
@@ -83,7 +83,7 @@
 (define-fun |Nic400DefaultSlave_n _threads._t4_loop_cnt_0| ((state |Nic400DefaultSlave_s|)) (_ BitVec 16) (|Nic400DefaultSlave#16| state))
 ; yosys-smt2-witness {"offset": 0, "path": ["$auto$async2sync.cc:253:execute$1611"], "smtname": 17, "smtoffset": 0, "type": "reg", "width": 1}
 (define-fun |Nic400DefaultSlave#17| ((state |Nic400DefaultSlave_s|)) (_ BitVec 1) ((_ extract 59 59) state)) ; $auto$async2sync.cc:253:execute$1611
-(define-fun |Nic400DefaultSlave#18| ((state |Nic400DefaultSlave_s|)) (_ BitVec 1) (bvand (|Nic400DefaultSlave#5| state) (|Nic400DefaultSlave#17| state))) ; \_threads._t4_state
+(define-fun |Nic400DefaultSlave#18| ((state |Nic400DefaultSlave_s|)) (_ BitVec 1) (ite (= ((_ extract 0 0) (|Nic400DefaultSlave#5| state)) #b1) (|Nic400DefaultSlave#17| state) #b0)) ; \_threads._t4_state
 ; yosys-smt2-wire _threads._t4_state 1
 (define-fun |Nic400DefaultSlave_n _threads._t4_state| ((state |Nic400DefaultSlave_s|)) Bool (= ((_ extract 0 0) (|Nic400DefaultSlave#18| state)) #b1))
 (define-fun |Nic400DefaultSlave#19| ((state |Nic400DefaultSlave_s|)) (_ BitVec 2) (ite (= ((_ extract 0 0) (|Nic400DefaultSlave#5| state)) #b1) (|Nic400DefaultSlave#0| state) #b00)) ; \_threads._t5_state
@@ -95,7 +95,7 @@
 (define-fun |Nic400DefaultSlave_n $auto$async2sync.cc:253:execute$1625| ((state |Nic400DefaultSlave_s|)) (_ BitVec 8) (|Nic400DefaultSlave#20| state))
 ; yosys-smt2-witness {"offset": 0, "path": ["$auto$async2sync.cc:253:execute$1637"], "smtname": 21, "smtoffset": 0, "type": "reg", "width": 1}
 (define-fun |Nic400DefaultSlave#21| ((state |Nic400DefaultSlave_s|)) (_ BitVec 1) ((_ extract 68 68) state)) ; $auto$async2sync.cc:253:execute$1637
-(define-fun |Nic400DefaultSlave#22| ((state |Nic400DefaultSlave_s|)) (_ BitVec 1) (bvand (|Nic400DefaultSlave#5| state) (|Nic400DefaultSlave#21| state))) ; \_threads.m_0_b_valid
+(define-fun |Nic400DefaultSlave#22| ((state |Nic400DefaultSlave_s|)) (_ BitVec 1) (ite (= ((_ extract 0 0) (|Nic400DefaultSlave#5| state)) #b1) (|Nic400DefaultSlave#21| state) #b0)) ; \_threads.m_0_b_valid
 ; yosys-smt2-wire _threads.m_0_b_valid 1
 (define-fun |Nic400DefaultSlave_n _threads.m_0_b_valid| ((state |Nic400DefaultSlave_s|)) Bool (= ((_ extract 0 0) (|Nic400DefaultSlave#22| state)) #b1))
 ; yosys-smt2-witness {"offset": 0, "path": ["$auto$async2sync.cc:253:execute$1629"], "smtname": 23, "smtoffset": 0, "type": "reg", "width": 1}
@@ -114,12 +114,12 @@
 (define-fun |Nic400DefaultSlave#30| ((state |Nic400DefaultSlave_s|)) Bool (or  (|Nic400DefaultSlave#28| state) false  (|Nic400DefaultSlave#29| state) false)) ; $flatten\_threads.$logic_or$probes.v:228$509_Y
 (define-fun |Nic400DefaultSlave#31| ((state |Nic400DefaultSlave_s|)) Bool (and (or  (|Nic400DefaultSlave#27| state) false) (or  (|Nic400DefaultSlave#30| state) false))) ; $flatten\_threads.$1\m_0_w_ready[0:0]
 (define-fun |Nic400DefaultSlave#32| ((state |Nic400DefaultSlave_s|)) Bool (= (|Nic400DefaultSlave#10| state) #b01)) ; \_threads.post_auto_thread_t1_wait_until_s0_pending
-(define-fun |Nic400DefaultSlave#33| ((state |Nic400DefaultSlave_s|)) (_ BitVec 1) (bvor (ite (|Nic400DefaultSlave#31| state) #b1 #b0) (ite (|Nic400DefaultSlave#32| state) #b1 #b0))) ; \_threads.m_0_w_ready
+(define-fun |Nic400DefaultSlave#33| ((state |Nic400DefaultSlave_s|)) (_ BitVec 1) (ite (|Nic400DefaultSlave#32| state) #b1 (ite (|Nic400DefaultSlave#31| state) #b1 #b0))) ; \_threads.m_0_w_ready
 ; yosys-smt2-wire _threads.m_0_w_ready 1
 (define-fun |Nic400DefaultSlave_n _threads.m_0_w_ready| ((state |Nic400DefaultSlave_s|)) Bool (= ((_ extract 0 0) (|Nic400DefaultSlave#33| state)) #b1))
 ; yosys-smt2-register $auto$async2sync.cc:253:execute$1637 1
 (define-fun |Nic400DefaultSlave_n $auto$async2sync.cc:253:execute$1637| ((state |Nic400DefaultSlave_s|)) Bool (= ((_ extract 0 0) (|Nic400DefaultSlave#21| state)) #b1))
-(define-fun |Nic400DefaultSlave#34| ((state |Nic400DefaultSlave_s|)) (_ BitVec 1) (bvand (|Nic400DefaultSlave#5| state) (|Nic400DefaultSlave#23| state))) ; \_threads.m_1_b_valid
+(define-fun |Nic400DefaultSlave#34| ((state |Nic400DefaultSlave_s|)) (_ BitVec 1) (ite (= ((_ extract 0 0) (|Nic400DefaultSlave#5| state)) #b1) (|Nic400DefaultSlave#23| state) #b0)) ; \_threads.m_1_b_valid
 ; yosys-smt2-wire _threads.m_1_b_valid 1
 (define-fun |Nic400DefaultSlave_n _threads.m_1_b_valid| ((state |Nic400DefaultSlave_s|)) Bool (= ((_ extract 0 0) (|Nic400DefaultSlave#34| state)) #b1))
 ; yosys-smt2-witness {"offset": 0, "path": ["$auto$async2sync.cc:253:execute$1641"], "smtname": 35, "smtoffset": 0, "type": "reg", "width": 8}
@@ -134,10 +134,10 @@
 (define-fun |Nic400DefaultSlave#41| ((state |Nic400DefaultSlave_s|)) Bool (or  (|Nic400DefaultSlave#39| state) false  (|Nic400DefaultSlave#40| state) false)) ; $flatten\_threads.$logic_or$probes.v:255$529_Y
 (define-fun |Nic400DefaultSlave#42| ((state |Nic400DefaultSlave_s|)) Bool (and (or  (|Nic400DefaultSlave#38| state) false) (or  (|Nic400DefaultSlave#41| state) false))) ; $flatten\_threads.$1\m_1_w_ready[0:0]
 (define-fun |Nic400DefaultSlave#43| ((state |Nic400DefaultSlave_s|)) Bool (= (|Nic400DefaultSlave#15| state) #b01)) ; \_threads.post_auto_thread_t3_wait_until_s0_pending
-(define-fun |Nic400DefaultSlave#44| ((state |Nic400DefaultSlave_s|)) (_ BitVec 1) (bvor (ite (|Nic400DefaultSlave#42| state) #b1 #b0) (ite (|Nic400DefaultSlave#43| state) #b1 #b0))) ; \_threads.m_1_w_ready
+(define-fun |Nic400DefaultSlave#44| ((state |Nic400DefaultSlave_s|)) (_ BitVec 1) (ite (|Nic400DefaultSlave#43| state) #b1 (ite (|Nic400DefaultSlave#42| state) #b1 #b0))) ; \_threads.m_1_w_ready
 ; yosys-smt2-wire _threads.m_1_w_ready 1
 (define-fun |Nic400DefaultSlave_n _threads.m_1_w_ready| ((state |Nic400DefaultSlave_s|)) Bool (= ((_ extract 0 0) (|Nic400DefaultSlave#44| state)) #b1))
-(define-fun |Nic400DefaultSlave#45| ((state |Nic400DefaultSlave_s|)) (_ BitVec 1) (bvand (|Nic400DefaultSlave#5| state) (|Nic400DefaultSlave#4| state))) ; \_threads.m_2_b_valid
+(define-fun |Nic400DefaultSlave#45| ((state |Nic400DefaultSlave_s|)) (_ BitVec 1) (ite (= ((_ extract 0 0) (|Nic400DefaultSlave#5| state)) #b1) (|Nic400DefaultSlave#4| state) #b0)) ; \_threads.m_2_b_valid
 ; yosys-smt2-wire _threads.m_2_b_valid 1
 (define-fun |Nic400DefaultSlave_n _threads.m_2_b_valid| ((state |Nic400DefaultSlave_s|)) Bool (= ((_ extract 0 0) (|Nic400DefaultSlave#45| state)) #b1))
 (define-fun |Nic400DefaultSlave#46| ((state |Nic400DefaultSlave_s|)) Bool (not (or  (= ((_ extract 0 0) (|Nic400DefaultSlave#19| state)) #b1) (= ((_ extract 1 1) (|Nic400DefaultSlave#19| state)) #b1)))) ; \_threads.post_auto_thread_t5_wait_until_s1_complete
@@ -148,7 +148,7 @@
 (define-fun |Nic400DefaultSlave#51| ((state |Nic400DefaultSlave_s|)) Bool (or  (|Nic400DefaultSlave#49| state) false  (|Nic400DefaultSlave#50| state) false)) ; $flatten\_threads.$logic_or$probes.v:282$549_Y
 (define-fun |Nic400DefaultSlave#52| ((state |Nic400DefaultSlave_s|)) Bool (and (or  (|Nic400DefaultSlave#48| state) false) (or  (|Nic400DefaultSlave#51| state) false))) ; $flatten\_threads.$1\m_2_w_ready[0:0]
 (define-fun |Nic400DefaultSlave#53| ((state |Nic400DefaultSlave_s|)) Bool (= (|Nic400DefaultSlave#19| state) #b01)) ; \_threads.post_auto_thread_t5_wait_until_s0_pending
-(define-fun |Nic400DefaultSlave#54| ((state |Nic400DefaultSlave_s|)) (_ BitVec 1) (bvor (ite (|Nic400DefaultSlave#52| state) #b1 #b0) (ite (|Nic400DefaultSlave#53| state) #b1 #b0))) ; \_threads.m_2_w_ready
+(define-fun |Nic400DefaultSlave#54| ((state |Nic400DefaultSlave_s|)) (_ BitVec 1) (ite (|Nic400DefaultSlave#53| state) #b1 (ite (|Nic400DefaultSlave#52| state) #b1 #b0))) ; \_threads.m_2_w_ready
 ; yosys-smt2-wire _threads.m_2_w_ready 1
 (define-fun |Nic400DefaultSlave_n _threads.m_2_w_ready| ((state |Nic400DefaultSlave_s|)) Bool (= ((_ extract 0 0) (|Nic400DefaultSlave#54| state)) #b1))
 ; yosys-smt2-wire _threads.post_auto_thread_t0_branch_s1_b0 1
@@ -526,32 +526,32 @@
 (define-fun |Nic400DefaultSlave_n rst| ((state |Nic400DefaultSlave_s|)) Bool (= ((_ extract 0 0) (|Nic400DefaultSlave#5| state)) #b1))
 (define-fun |Nic400DefaultSlave#186| ((state |Nic400DefaultSlave_s|)) Bool (and (or  (|Nic400DefaultSlave#70| state) false) (or  (= ((_ extract 0 0) (|Nic400DefaultSlave#55| state)) #b1) false))) ; $logic_and$probes.v:591$460_Y
 (define-fun |Nic400DefaultSlave#187| ((state |Nic400DefaultSlave_s|)) (_ BitVec 8) (ite (|Nic400DefaultSlave#186| state) ((_ extract 7 0) (|Nic400DefaultSlave#168| state)) (|Nic400DefaultSlave#64| state))) ; $0\rd_len[7:0]
-(define-fun |Nic400DefaultSlave#188| ((state |Nic400DefaultSlave_s|)) (_ BitVec 8) (ite (= ((_ extract 0 0) (|Nic400DefaultSlave#5| state)) #b1) (|Nic400DefaultSlave#187| state) #b00000000)) ; $auto$rtlil.cc:3399:Mux$1678
+(define-fun |Nic400DefaultSlave#188| ((state |Nic400DefaultSlave_s|)) (_ BitVec 8) (ite (= ((_ extract 0 0) (|Nic400DefaultSlave#5| state)) #b1) (|Nic400DefaultSlave#187| state) #b00000000)) ; $auto$rtlil.cc:3399:Mux$1676
 (define-fun |Nic400DefaultSlave#189| ((state |Nic400DefaultSlave_s|)) Bool (and (or  (|Nic400DefaultSlave#104| state) false) (or  (= ((_ extract 0 0) (|Nic400DefaultSlave#57| state)) #b1) false))) ; $logic_and$probes.v:610$467_Y
 (define-fun |Nic400DefaultSlave#190| ((state |Nic400DefaultSlave_s|)) (_ BitVec 8) (ite (|Nic400DefaultSlave#189| state) ((_ extract 15 8) (|Nic400DefaultSlave#168| state)) (|Nic400DefaultSlave#98| state))) ; $0\rd_len[15:8]
-(define-fun |Nic400DefaultSlave#191| ((state |Nic400DefaultSlave_s|)) (_ BitVec 8) (ite (= ((_ extract 0 0) (|Nic400DefaultSlave#5| state)) #b1) (|Nic400DefaultSlave#190| state) #b00000000)) ; $auto$rtlil.cc:3399:Mux$1674
+(define-fun |Nic400DefaultSlave#191| ((state |Nic400DefaultSlave_s|)) (_ BitVec 8) (ite (= ((_ extract 0 0) (|Nic400DefaultSlave#5| state)) #b1) (|Nic400DefaultSlave#190| state) #b00000000)) ; $auto$rtlil.cc:3399:Mux$1672
 (define-fun |Nic400DefaultSlave#192| ((state |Nic400DefaultSlave_s|)) Bool (and (or  (= ((_ extract 0 0) (|Nic400DefaultSlave#34| state)) #b1) false) (or  (|Nic400DefaultSlave#40| state) false))) ; $logic_and$probes.v:616$470_Y
 (define-fun |Nic400DefaultSlave#193| ((state |Nic400DefaultSlave_s|)) (_ BitVec 1) (ite (|Nic400DefaultSlave#192| state) #b0 (|Nic400DefaultSlave#34| state))) ; $procmux$953_Y
 (define-fun |Nic400DefaultSlave#194| ((state |Nic400DefaultSlave_s|)) Bool (and (or  (|Nic400DefaultSlave#109| state) false) (or  (= ((_ extract 0 0) (|Nic400DefaultSlave#44| state)) #b1) false))) ; $logic_and$probes.v:614$468_Y
 (define-fun |Nic400DefaultSlave#195| ((state |Nic400DefaultSlave_s|)) Bool (and (or  (|Nic400DefaultSlave#194| state) false) (or  (|Nic400DefaultSlave#111| state) false))) ; $logic_and$probes.v:614$469_Y
-(define-fun |Nic400DefaultSlave#196| ((state |Nic400DefaultSlave_s|)) (_ BitVec 1) (bvor (|Nic400DefaultSlave#193| state) (ite (|Nic400DefaultSlave#195| state) #b1 #b0))) ; $0\b_pending[1:1]
-(define-fun |Nic400DefaultSlave#197| ((state |Nic400DefaultSlave_s|)) (_ BitVec 1) (ite (= ((_ extract 0 0) (|Nic400DefaultSlave#5| state)) #b1) (|Nic400DefaultSlave#196| state) #b0)) ; $auto$rtlil.cc:3399:Mux$1666
+(define-fun |Nic400DefaultSlave#196| ((state |Nic400DefaultSlave_s|)) (_ BitVec 1) (ite (|Nic400DefaultSlave#195| state) #b1 (|Nic400DefaultSlave#193| state))) ; $0\b_pending[1:1]
+(define-fun |Nic400DefaultSlave#197| ((state |Nic400DefaultSlave_s|)) (_ BitVec 1) (ite (= ((_ extract 0 0) (|Nic400DefaultSlave#5| state)) #b1) (|Nic400DefaultSlave#196| state) #b0)) ; $auto$rtlil.cc:3399:Mux$1664
 (define-fun |Nic400DefaultSlave#198| ((state |Nic400DefaultSlave_s|)) Bool (and (or  (= ((_ extract 0 0) (|Nic400DefaultSlave#22| state)) #b1) false) (or  (|Nic400DefaultSlave#29| state) false))) ; $logic_and$probes.v:597$463_Y
 (define-fun |Nic400DefaultSlave#199| ((state |Nic400DefaultSlave_s|)) (_ BitVec 1) (ite (|Nic400DefaultSlave#198| state) #b0 (|Nic400DefaultSlave#22| state))) ; $procmux$964_Y
 (define-fun |Nic400DefaultSlave#200| ((state |Nic400DefaultSlave_s|)) Bool (and (or  (|Nic400DefaultSlave#75| state) false) (or  (= ((_ extract 0 0) (|Nic400DefaultSlave#33| state)) #b1) false))) ; $logic_and$probes.v:595$461_Y
 (define-fun |Nic400DefaultSlave#201| ((state |Nic400DefaultSlave_s|)) Bool (and (or  (|Nic400DefaultSlave#200| state) false) (or  (|Nic400DefaultSlave#77| state) false))) ; $logic_and$probes.v:595$462_Y
-(define-fun |Nic400DefaultSlave#202| ((state |Nic400DefaultSlave_s|)) (_ BitVec 1) (bvor (|Nic400DefaultSlave#199| state) (ite (|Nic400DefaultSlave#201| state) #b1 #b0))) ; $0\b_pending[0:0]
+(define-fun |Nic400DefaultSlave#202| ((state |Nic400DefaultSlave_s|)) (_ BitVec 1) (ite (|Nic400DefaultSlave#201| state) #b1 (|Nic400DefaultSlave#199| state))) ; $0\b_pending[0:0]
 (define-fun |Nic400DefaultSlave#203| ((state |Nic400DefaultSlave_s|)) (_ BitVec 1) (ite (= ((_ extract 0 0) (|Nic400DefaultSlave#5| state)) #b1) (|Nic400DefaultSlave#202| state) #b0)) ; $auto$rtlil.cc:3399:Mux$1690
 (define-fun |Nic400DefaultSlave#204| ((state |Nic400DefaultSlave_s|)) Bool (and (or  (|Nic400DefaultSlave#138| state) false) (or  (= ((_ extract 0 0) (|Nic400DefaultSlave#59| state)) #b1) false))) ; $logic_and$probes.v:629$474_Y
 (define-fun |Nic400DefaultSlave#205| ((state |Nic400DefaultSlave_s|)) (_ BitVec 8) (ite (|Nic400DefaultSlave#204| state) ((_ extract 23 16) (|Nic400DefaultSlave#168| state)) (|Nic400DefaultSlave#132| state))) ; $0\rd_len[23:16]
-(define-fun |Nic400DefaultSlave#206| ((state |Nic400DefaultSlave_s|)) (_ BitVec 8) (ite (= ((_ extract 0 0) (|Nic400DefaultSlave#5| state)) #b1) (|Nic400DefaultSlave#205| state) #b00000000)) ; $auto$rtlil.cc:3399:Mux$1676
-(define-fun |Nic400DefaultSlave#207| ((state |Nic400DefaultSlave_s|)) (_ BitVec 1) (bvor (ite (|Nic400DefaultSlave#138| state) #b1 #b0) (|Nic400DefaultSlave#18| state))) ; $flatten\_threads.$procmux$1163_Y
+(define-fun |Nic400DefaultSlave#206| ((state |Nic400DefaultSlave_s|)) (_ BitVec 8) (ite (= ((_ extract 0 0) (|Nic400DefaultSlave#5| state)) #b1) (|Nic400DefaultSlave#205| state) #b00000000)) ; $auto$rtlil.cc:3399:Mux$1674
+(define-fun |Nic400DefaultSlave#207| ((state |Nic400DefaultSlave_s|)) (_ BitVec 1) (ite (= ((_ extract 0 0) (|Nic400DefaultSlave#18| state)) #b1) #b1 (ite (|Nic400DefaultSlave#138| state) #b1 #b0))) ; $flatten\_threads.$procmux$1163_Y
 (define-fun |Nic400DefaultSlave#208| ((state |Nic400DefaultSlave_s|)) Bool (and (or  (|Nic400DefaultSlave#130| state) false) (or  (|Nic400DefaultSlave#133| state) false))) ; $flatten\_threads.$logic_and$probes.v:403$698_Y
-(define-fun |Nic400DefaultSlave#209| ((state |Nic400DefaultSlave_s|)) (_ BitVec 1) (bvor (|Nic400DefaultSlave#207| state) (ite (|Nic400DefaultSlave#208| state) #b1 #b0))) ; $flatten\_threads.$procmux$1166_Y
+(define-fun |Nic400DefaultSlave#209| ((state |Nic400DefaultSlave_s|)) (_ BitVec 1) (ite (|Nic400DefaultSlave#208| state) #b1 (|Nic400DefaultSlave#207| state))) ; $flatten\_threads.$procmux$1166_Y
 (define-fun |Nic400DefaultSlave#210| ((state |Nic400DefaultSlave_s|)) Bool (and (or  (|Nic400DefaultSlave#130| state) false) (or  (|Nic400DefaultSlave#135| state) false))) ; $flatten\_threads.$logic_and$probes.v:405$700_Y
 (define-fun |Nic400DefaultSlave#211| ((state |Nic400DefaultSlave_s|)) (_ BitVec 1) (ite (|Nic400DefaultSlave#210| state) #b0 (|Nic400DefaultSlave#209| state))) ; $flatten\_threads.$procmux$1168_Y
 (define-fun |Nic400DefaultSlave#212| ((state |Nic400DefaultSlave_s|)) (_ BitVec 1) (ite (= ((_ extract 0 0) (|Nic400DefaultSlave#18| state)) #b1) (|Nic400DefaultSlave#211| state) (|Nic400DefaultSlave#207| state))) ; $flatten\_threads.$0\_t4_state[0:0]
-(define-fun |Nic400DefaultSlave#213| ((state |Nic400DefaultSlave_s|)) (_ BitVec 1) (ite (= ((_ extract 0 0) (|Nic400DefaultSlave#5| state)) #b1) (|Nic400DefaultSlave#212| state) #b0)) ; $auto$rtlil.cc:3399:Mux$1686
+(define-fun |Nic400DefaultSlave#213| ((state |Nic400DefaultSlave_s|)) (_ BitVec 1) (ite (= ((_ extract 0 0) (|Nic400DefaultSlave#5| state)) #b1) (|Nic400DefaultSlave#212| state) #b0)) ; $auto$rtlil.cc:3399:Mux$1680
 (define-fun |Nic400DefaultSlave#214| ((state |Nic400DefaultSlave_s|)) (_ BitVec 2) (ite (|Nic400DefaultSlave#126| state) #b01 (|Nic400DefaultSlave#15| state))) ; $flatten\_threads.$procmux$1172_Y
 (define-fun |Nic400DefaultSlave#215| ((state |Nic400DefaultSlave_s|)) (_ BitVec 2) (ite (|Nic400DefaultSlave#113| state) #b10 (|Nic400DefaultSlave#214| state))) ; $flatten\_threads.$procmux$1174_Y
 (define-fun |Nic400DefaultSlave#216| ((state |Nic400DefaultSlave_s|)) (_ BitVec 2) (ite (|Nic400DefaultSlave#126| state) (|Nic400DefaultSlave#215| state) (|Nic400DefaultSlave#214| state))) ; $flatten\_threads.$procmux$1176_Y
@@ -564,14 +564,14 @@
 (define-fun |Nic400DefaultSlave#223| ((state |Nic400DefaultSlave_s|)) (_ BitVec 2) (ite (|Nic400DefaultSlave#126| state) #b01 (|Nic400DefaultSlave#222| state))) ; $flatten\_threads.$procmux$1190_Y
 (define-fun |Nic400DefaultSlave#224| ((state |Nic400DefaultSlave_s|)) (_ BitVec 2) (ite (|Nic400DefaultSlave#40| state) (|Nic400DefaultSlave#223| state) (|Nic400DefaultSlave#222| state))) ; $flatten\_threads.$procmux$1192_Y
 (define-fun |Nic400DefaultSlave#225| ((state |Nic400DefaultSlave_s|)) (_ BitVec 2) (ite (|Nic400DefaultSlave#58| state) (|Nic400DefaultSlave#224| state) (|Nic400DefaultSlave#221| state))) ; $flatten\_threads.$0\_t3_state[1:0]
-(define-fun |Nic400DefaultSlave#226| ((state |Nic400DefaultSlave_s|)) (_ BitVec 2) (ite (= ((_ extract 0 0) (|Nic400DefaultSlave#5| state)) #b1) (|Nic400DefaultSlave#225| state) #b00)) ; $auto$rtlil.cc:3399:Mux$1688
-(define-fun |Nic400DefaultSlave#227| ((state |Nic400DefaultSlave_s|)) (_ BitVec 1) (bvor (ite (|Nic400DefaultSlave#104| state) #b1 #b0) (|Nic400DefaultSlave#13| state))) ; $flatten\_threads.$procmux$1198_Y
+(define-fun |Nic400DefaultSlave#226| ((state |Nic400DefaultSlave_s|)) (_ BitVec 2) (ite (= ((_ extract 0 0) (|Nic400DefaultSlave#5| state)) #b1) (|Nic400DefaultSlave#225| state) #b00)) ; $auto$rtlil.cc:3399:Mux$1682
+(define-fun |Nic400DefaultSlave#227| ((state |Nic400DefaultSlave_s|)) (_ BitVec 1) (ite (= ((_ extract 0 0) (|Nic400DefaultSlave#13| state)) #b1) #b1 (ite (|Nic400DefaultSlave#104| state) #b1 #b0))) ; $flatten\_threads.$procmux$1198_Y
 (define-fun |Nic400DefaultSlave#228| ((state |Nic400DefaultSlave_s|)) Bool (and (or  (|Nic400DefaultSlave#96| state) false) (or  (|Nic400DefaultSlave#99| state) false))) ; $flatten\_threads.$logic_and$probes.v:366$664_Y
-(define-fun |Nic400DefaultSlave#229| ((state |Nic400DefaultSlave_s|)) (_ BitVec 1) (bvor (|Nic400DefaultSlave#227| state) (ite (|Nic400DefaultSlave#228| state) #b1 #b0))) ; $flatten\_threads.$procmux$1201_Y
+(define-fun |Nic400DefaultSlave#229| ((state |Nic400DefaultSlave_s|)) (_ BitVec 1) (ite (|Nic400DefaultSlave#228| state) #b1 (|Nic400DefaultSlave#227| state))) ; $flatten\_threads.$procmux$1201_Y
 (define-fun |Nic400DefaultSlave#230| ((state |Nic400DefaultSlave_s|)) Bool (and (or  (|Nic400DefaultSlave#96| state) false) (or  (|Nic400DefaultSlave#101| state) false))) ; $flatten\_threads.$logic_and$probes.v:368$666_Y
 (define-fun |Nic400DefaultSlave#231| ((state |Nic400DefaultSlave_s|)) (_ BitVec 1) (ite (|Nic400DefaultSlave#230| state) #b0 (|Nic400DefaultSlave#229| state))) ; $flatten\_threads.$procmux$1203_Y
 (define-fun |Nic400DefaultSlave#232| ((state |Nic400DefaultSlave_s|)) (_ BitVec 1) (ite (= ((_ extract 0 0) (|Nic400DefaultSlave#13| state)) #b1) (|Nic400DefaultSlave#231| state) (|Nic400DefaultSlave#227| state))) ; $flatten\_threads.$0\_t2_state[0:0]
-(define-fun |Nic400DefaultSlave#233| ((state |Nic400DefaultSlave_s|)) (_ BitVec 1) (ite (= ((_ extract 0 0) (|Nic400DefaultSlave#5| state)) #b1) (|Nic400DefaultSlave#232| state) #b0)) ; $auto$rtlil.cc:3399:Mux$1668
+(define-fun |Nic400DefaultSlave#233| ((state |Nic400DefaultSlave_s|)) (_ BitVec 1) (ite (= ((_ extract 0 0) (|Nic400DefaultSlave#5| state)) #b1) (|Nic400DefaultSlave#232| state) #b0)) ; $auto$rtlil.cc:3399:Mux$1684
 (define-fun |Nic400DefaultSlave#234| ((state |Nic400DefaultSlave_s|)) (_ BitVec 2) (ite (|Nic400DefaultSlave#92| state) #b01 (|Nic400DefaultSlave#10| state))) ; $flatten\_threads.$procmux$1207_Y
 (define-fun |Nic400DefaultSlave#235| ((state |Nic400DefaultSlave_s|)) (_ BitVec 2) (ite (|Nic400DefaultSlave#79| state) #b10 (|Nic400DefaultSlave#234| state))) ; $flatten\_threads.$procmux$1209_Y
 (define-fun |Nic400DefaultSlave#236| ((state |Nic400DefaultSlave_s|)) (_ BitVec 2) (ite (|Nic400DefaultSlave#92| state) (|Nic400DefaultSlave#235| state) (|Nic400DefaultSlave#234| state))) ; $flatten\_threads.$procmux$1211_Y
@@ -584,35 +584,35 @@
 (define-fun |Nic400DefaultSlave#243| ((state |Nic400DefaultSlave_s|)) (_ BitVec 2) (ite (|Nic400DefaultSlave#92| state) #b01 (|Nic400DefaultSlave#242| state))) ; $flatten\_threads.$procmux$1225_Y
 (define-fun |Nic400DefaultSlave#244| ((state |Nic400DefaultSlave_s|)) (_ BitVec 2) (ite (|Nic400DefaultSlave#29| state) (|Nic400DefaultSlave#243| state) (|Nic400DefaultSlave#242| state))) ; $flatten\_threads.$procmux$1227_Y
 (define-fun |Nic400DefaultSlave#245| ((state |Nic400DefaultSlave_s|)) (_ BitVec 2) (ite (|Nic400DefaultSlave#56| state) (|Nic400DefaultSlave#244| state) (|Nic400DefaultSlave#241| state))) ; $flatten\_threads.$0\_t1_state[1:0]
-(define-fun |Nic400DefaultSlave#246| ((state |Nic400DefaultSlave_s|)) (_ BitVec 2) (ite (= ((_ extract 0 0) (|Nic400DefaultSlave#5| state)) #b1) (|Nic400DefaultSlave#245| state) #b00)) ; $auto$rtlil.cc:3399:Mux$1684
-(define-fun |Nic400DefaultSlave#247| ((state |Nic400DefaultSlave_s|)) (_ BitVec 1) (bvor (ite (|Nic400DefaultSlave#70| state) #b1 #b0) (|Nic400DefaultSlave#8| state))) ; $flatten\_threads.$procmux$1233_Y
+(define-fun |Nic400DefaultSlave#246| ((state |Nic400DefaultSlave_s|)) (_ BitVec 2) (ite (= ((_ extract 0 0) (|Nic400DefaultSlave#5| state)) #b1) (|Nic400DefaultSlave#245| state) #b00)) ; $auto$rtlil.cc:3399:Mux$1686
+(define-fun |Nic400DefaultSlave#247| ((state |Nic400DefaultSlave_s|)) (_ BitVec 1) (ite (= ((_ extract 0 0) (|Nic400DefaultSlave#8| state)) #b1) #b1 (ite (|Nic400DefaultSlave#70| state) #b1 #b0))) ; $flatten\_threads.$procmux$1233_Y
 (define-fun |Nic400DefaultSlave#248| ((state |Nic400DefaultSlave_s|)) Bool (and (or  (|Nic400DefaultSlave#62| state) false) (or  (|Nic400DefaultSlave#65| state) false))) ; $flatten\_threads.$logic_and$probes.v:329$630_Y
-(define-fun |Nic400DefaultSlave#249| ((state |Nic400DefaultSlave_s|)) (_ BitVec 1) (bvor (|Nic400DefaultSlave#247| state) (ite (|Nic400DefaultSlave#248| state) #b1 #b0))) ; $flatten\_threads.$procmux$1236_Y
+(define-fun |Nic400DefaultSlave#249| ((state |Nic400DefaultSlave_s|)) (_ BitVec 1) (ite (|Nic400DefaultSlave#248| state) #b1 (|Nic400DefaultSlave#247| state))) ; $flatten\_threads.$procmux$1236_Y
 (define-fun |Nic400DefaultSlave#250| ((state |Nic400DefaultSlave_s|)) Bool (and (or  (|Nic400DefaultSlave#62| state) false) (or  (|Nic400DefaultSlave#67| state) false))) ; $flatten\_threads.$logic_and$probes.v:331$632_Y
 (define-fun |Nic400DefaultSlave#251| ((state |Nic400DefaultSlave_s|)) (_ BitVec 1) (ite (|Nic400DefaultSlave#250| state) #b0 (|Nic400DefaultSlave#249| state))) ; $flatten\_threads.$procmux$1238_Y
 (define-fun |Nic400DefaultSlave#252| ((state |Nic400DefaultSlave_s|)) (_ BitVec 1) (ite (= ((_ extract 0 0) (|Nic400DefaultSlave#8| state)) #b1) (|Nic400DefaultSlave#251| state) (|Nic400DefaultSlave#247| state))) ; $flatten\_threads.$0\_t0_state[0:0]
-(define-fun |Nic400DefaultSlave#253| ((state |Nic400DefaultSlave_s|)) (_ BitVec 1) (ite (= ((_ extract 0 0) (|Nic400DefaultSlave#5| state)) #b1) (|Nic400DefaultSlave#252| state) #b0)) ; $auto$rtlil.cc:3399:Mux$1664
+(define-fun |Nic400DefaultSlave#253| ((state |Nic400DefaultSlave_s|)) (_ BitVec 1) (ite (= ((_ extract 0 0) (|Nic400DefaultSlave#5| state)) #b1) (|Nic400DefaultSlave#252| state) #b0)) ; $auto$rtlil.cc:3399:Mux$1688
 (define-fun |Nic400DefaultSlave#254| ((state |Nic400DefaultSlave_s|)) Bool (and (or  (= ((_ extract 0 0) (|Nic400DefaultSlave#45| state)) #b1) false) (or  (|Nic400DefaultSlave#50| state) false))) ; $logic_and$probes.v:635$477_Y
 (define-fun |Nic400DefaultSlave#255| ((state |Nic400DefaultSlave_s|)) (_ BitVec 1) (ite (|Nic400DefaultSlave#254| state) #b0 (|Nic400DefaultSlave#45| state))) ; $procmux$942_Y
 (define-fun |Nic400DefaultSlave#256| ((state |Nic400DefaultSlave_s|)) Bool (and (or  (|Nic400DefaultSlave#143| state) false) (or  (= ((_ extract 0 0) (|Nic400DefaultSlave#54| state)) #b1) false))) ; $logic_and$probes.v:633$475_Y
 (define-fun |Nic400DefaultSlave#257| ((state |Nic400DefaultSlave_s|)) Bool (and (or  (|Nic400DefaultSlave#256| state) false) (or  (|Nic400DefaultSlave#145| state) false))) ; $logic_and$probes.v:633$476_Y
-(define-fun |Nic400DefaultSlave#258| ((state |Nic400DefaultSlave_s|)) (_ BitVec 1) (bvor (|Nic400DefaultSlave#255| state) (ite (|Nic400DefaultSlave#257| state) #b1 #b0))) ; $0\b_pending[2:2]
+(define-fun |Nic400DefaultSlave#258| ((state |Nic400DefaultSlave_s|)) (_ BitVec 1) (ite (|Nic400DefaultSlave#257| state) #b1 (|Nic400DefaultSlave#255| state))) ; $0\b_pending[2:2]
 (define-fun |Nic400DefaultSlave#259| ((state |Nic400DefaultSlave_s|)) (_ BitVec 1) (ite (= ((_ extract 0 0) (|Nic400DefaultSlave#5| state)) #b1) (|Nic400DefaultSlave#258| state) #b0)) ; $auto$rtlil.cc:3399:Mux$1692
 (define-fun |Nic400DefaultSlave#260| ((state |Nic400DefaultSlave_s|)) (_ BitVec 16) (ite (= ((_ extract 0 0) (|Nic400DefaultSlave#18| state)) #b1) (|Nic400DefaultSlave#16| state) #b0000000000000000)) ; $flatten\_threads.$procmux$1113_Y
 (define-fun |Nic400DefaultSlave#261| ((state |Nic400DefaultSlave_s|)) (_ BitVec 16) (bvadd (|Nic400DefaultSlave#16| state) #b0000000000000001)) ; $auto$wreduce.cc:514:run$1601 [15:0]
 (define-fun |Nic400DefaultSlave#262| ((state |Nic400DefaultSlave_s|)) (_ BitVec 16) (ite (|Nic400DefaultSlave#130| state) (|Nic400DefaultSlave#261| state) (|Nic400DefaultSlave#260| state))) ; $flatten\_threads.$procmux$1117_Y
 (define-fun |Nic400DefaultSlave#263| ((state |Nic400DefaultSlave_s|)) (_ BitVec 16) (ite (= ((_ extract 0 0) (|Nic400DefaultSlave#18| state)) #b1) (|Nic400DefaultSlave#262| state) (|Nic400DefaultSlave#260| state))) ; $flatten\_threads.$0\_t4_loop_cnt_0[15:0]
-(define-fun |Nic400DefaultSlave#264| ((state |Nic400DefaultSlave_s|)) (_ BitVec 16) (ite (= ((_ extract 0 0) (|Nic400DefaultSlave#5| state)) #b1) (|Nic400DefaultSlave#263| state) #b0000000000000000)) ; $auto$rtlil.cc:3399:Mux$1670
+(define-fun |Nic400DefaultSlave#264| ((state |Nic400DefaultSlave_s|)) (_ BitVec 16) (ite (= ((_ extract 0 0) (|Nic400DefaultSlave#5| state)) #b1) (|Nic400DefaultSlave#263| state) #b0000000000000000)) ; $auto$rtlil.cc:3399:Mux$1666
 (define-fun |Nic400DefaultSlave#265| ((state |Nic400DefaultSlave_s|)) (_ BitVec 16) (ite (= ((_ extract 0 0) (|Nic400DefaultSlave#13| state)) #b1) (|Nic400DefaultSlave#11| state) #b0000000000000000)) ; $flatten\_threads.$procmux$1121_Y
 (define-fun |Nic400DefaultSlave#266| ((state |Nic400DefaultSlave_s|)) (_ BitVec 16) (bvadd (|Nic400DefaultSlave#11| state) #b0000000000000001)) ; $auto$wreduce.cc:514:run$1600 [15:0]
 (define-fun |Nic400DefaultSlave#267| ((state |Nic400DefaultSlave_s|)) (_ BitVec 16) (ite (|Nic400DefaultSlave#96| state) (|Nic400DefaultSlave#266| state) (|Nic400DefaultSlave#265| state))) ; $flatten\_threads.$procmux$1125_Y
 (define-fun |Nic400DefaultSlave#268| ((state |Nic400DefaultSlave_s|)) (_ BitVec 16) (ite (= ((_ extract 0 0) (|Nic400DefaultSlave#13| state)) #b1) (|Nic400DefaultSlave#267| state) (|Nic400DefaultSlave#265| state))) ; $flatten\_threads.$0\_t2_loop_cnt_0[15:0]
-(define-fun |Nic400DefaultSlave#269| ((state |Nic400DefaultSlave_s|)) (_ BitVec 16) (ite (= ((_ extract 0 0) (|Nic400DefaultSlave#5| state)) #b1) (|Nic400DefaultSlave#268| state) #b0000000000000000)) ; $auto$rtlil.cc:3399:Mux$1672
+(define-fun |Nic400DefaultSlave#269| ((state |Nic400DefaultSlave_s|)) (_ BitVec 16) (ite (= ((_ extract 0 0) (|Nic400DefaultSlave#5| state)) #b1) (|Nic400DefaultSlave#268| state) #b0000000000000000)) ; $auto$rtlil.cc:3399:Mux$1668
 (define-fun |Nic400DefaultSlave#270| ((state |Nic400DefaultSlave_s|)) (_ BitVec 16) (ite (= ((_ extract 0 0) (|Nic400DefaultSlave#8| state)) #b1) (|Nic400DefaultSlave#6| state) #b0000000000000000)) ; $flatten\_threads.$procmux$1129_Y
 (define-fun |Nic400DefaultSlave#271| ((state |Nic400DefaultSlave_s|)) (_ BitVec 16) (bvadd (|Nic400DefaultSlave#6| state) #b0000000000000001)) ; $auto$wreduce.cc:514:run$1602 [15:0]
 (define-fun |Nic400DefaultSlave#272| ((state |Nic400DefaultSlave_s|)) (_ BitVec 16) (ite (|Nic400DefaultSlave#62| state) (|Nic400DefaultSlave#271| state) (|Nic400DefaultSlave#270| state))) ; $flatten\_threads.$procmux$1133_Y
 (define-fun |Nic400DefaultSlave#273| ((state |Nic400DefaultSlave_s|)) (_ BitVec 16) (ite (= ((_ extract 0 0) (|Nic400DefaultSlave#8| state)) #b1) (|Nic400DefaultSlave#272| state) (|Nic400DefaultSlave#270| state))) ; $flatten\_threads.$0\_t0_loop_cnt_0[15:0]
-(define-fun |Nic400DefaultSlave#274| ((state |Nic400DefaultSlave_s|)) (_ BitVec 16) (ite (= ((_ extract 0 0) (|Nic400DefaultSlave#5| state)) #b1) (|Nic400DefaultSlave#273| state) #b0000000000000000)) ; $auto$rtlil.cc:3399:Mux$1680
+(define-fun |Nic400DefaultSlave#274| ((state |Nic400DefaultSlave_s|)) (_ BitVec 16) (ite (= ((_ extract 0 0) (|Nic400DefaultSlave#5| state)) #b1) (|Nic400DefaultSlave#273| state) #b0000000000000000)) ; $auto$rtlil.cc:3399:Mux$1670
 (define-fun |Nic400DefaultSlave#275| ((state |Nic400DefaultSlave_s|)) (_ BitVec 2) (ite (|Nic400DefaultSlave#160| state) #b01 (|Nic400DefaultSlave#19| state))) ; $flatten\_threads.$procmux$1137_Y
 (define-fun |Nic400DefaultSlave#276| ((state |Nic400DefaultSlave_s|)) (_ BitVec 2) (ite (|Nic400DefaultSlave#147| state) #b10 (|Nic400DefaultSlave#275| state))) ; $flatten\_threads.$procmux$1139_Y
 (define-fun |Nic400DefaultSlave#277| ((state |Nic400DefaultSlave_s|)) (_ BitVec 2) (ite (|Nic400DefaultSlave#160| state) (|Nic400DefaultSlave#276| state) (|Nic400DefaultSlave#275| state))) ; $flatten\_threads.$procmux$1141_Y
@@ -625,7 +625,7 @@
 (define-fun |Nic400DefaultSlave#284| ((state |Nic400DefaultSlave_s|)) (_ BitVec 2) (ite (|Nic400DefaultSlave#160| state) #b01 (|Nic400DefaultSlave#283| state))) ; $flatten\_threads.$procmux$1155_Y
 (define-fun |Nic400DefaultSlave#285| ((state |Nic400DefaultSlave_s|)) (_ BitVec 2) (ite (|Nic400DefaultSlave#50| state) (|Nic400DefaultSlave#284| state) (|Nic400DefaultSlave#283| state))) ; $flatten\_threads.$procmux$1157_Y
 (define-fun |Nic400DefaultSlave#286| ((state |Nic400DefaultSlave_s|)) (_ BitVec 2) (ite (|Nic400DefaultSlave#60| state) (|Nic400DefaultSlave#285| state) (|Nic400DefaultSlave#282| state))) ; $flatten\_threads.$0\_t5_state[1:0]
-(define-fun |Nic400DefaultSlave#287| ((state |Nic400DefaultSlave_s|)) (_ BitVec 2) (ite (= ((_ extract 0 0) (|Nic400DefaultSlave#5| state)) #b1) (|Nic400DefaultSlave#286| state) #b00)) ; $auto$rtlil.cc:3399:Mux$1682
+(define-fun |Nic400DefaultSlave#287| ((state |Nic400DefaultSlave_s|)) (_ BitVec 2) (ite (= ((_ extract 0 0) (|Nic400DefaultSlave#5| state)) #b1) (|Nic400DefaultSlave#286| state) #b00)) ; $auto$rtlil.cc:3399:Mux$1678
 (define-fun |Nic400DefaultSlave_a| ((state |Nic400DefaultSlave_s|)) Bool true)
 (define-fun |Nic400DefaultSlave_u| ((state |Nic400DefaultSlave_s|)) Bool true)
 (define-fun |Nic400DefaultSlave_i| ((state |Nic400DefaultSlave_s|)) Bool true)
