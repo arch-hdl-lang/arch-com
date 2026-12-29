@@ -85,6 +85,21 @@ fn rejects_unsupported_targets_before_starting_tools() {
     }
     // A linklist queue is proved for depths 2 to LINKLIST_MAX_DEPTH.
     let tmp = tempfile::tempdir().unwrap();
+    // A head index past the last head is left undefined by the emitted RTL,
+    // so the number of heads must fill its index.
+    for heads in [3, 6, LINKLIST_MAX_HEADS * 2] {
+        let file = tmp.path().join(format!("heads{heads}.arch"));
+        std::fs::write(&file, linklist_multi_queue(8, 8, heads)).unwrap();
+        let out = arch().arg(file).output().unwrap();
+        assert!(!out.status.success());
+        let log = report(out);
+        assert!(
+            log.contains(&format!(
+                "expected literal NUM_HEADS that is a power of two in 2..={LINKLIST_MAX_HEADS}"
+            )),
+            "{log}"
+        );
+    }
     for depth in [1, LINKLIST_MAX_DEPTH + 1] {
         let file = tmp.path().join(format!("queue{depth}.arch"));
         let rtl = linklist_queue(include_str!("linklist_queue6.arch"), depth, 8);
@@ -408,6 +423,220 @@ fn reject_weaker_env(dir: &std::path::Path, from: &str, to: &str, clause: &str, 
         log.contains("The prover found a counterexample"),
         "{clause}: {log}"
     );
+}
+
+// Several queues on one pool. Each mutation removes one piece of the overlap
+// handling, sends a request to the wrong queue, or breaks the list itself.
+#[test]
+#[ignore = "requires Yosys and the Lean toolchain pinned in proofs/lean_yosys"]
+fn linklist_multi_queue_proofs_and_mutations() {
+    let tmp = tempfile::tempdir().unwrap();
+    prove_linklist_multi_queue(
+        tmp.path(),
+        "tests/linklist_multi_queue.arch",
+        "Fixture",
+        (8, 8, 2),
+    );
+    // One-bit handles and payload, counts that fill their register (3 and 7),
+    // a depth that is not a power of two, and two-bit and three-bit head indices.
+    for shape in [(2, 1, 2), (3, 8, 2), (4, 8, 2), (6, 8, 4), (7, 8, 8)] {
+        let (depth, width, heads) = shape;
+        let file = tmp.path().join(format!("multi{depth}_{heads}.arch"));
+        std::fs::write(&file, linklist_multi_queue(depth, width, heads)).unwrap();
+        prove_linklist_multi_queue(
+            tmp.path(),
+            file.to_str().unwrap(),
+            &format!("Multi{depth}_{heads}"),
+            shape,
+        );
+    }
+    reject_linklist_multi_mutations(&tmp.path().join("Multi4_2"));
+    let dir = tmp.path().join("Multi6_4");
+    reject_linklist_multi_mutations(&dir);
+    // Reset fills the free list with distinct handles, two of which (6 and
+    // 7) name no slot.
+    reject_mutation(
+        &dir,
+        "_fl_mem[_ll_i] <= HANDLE_W'(_ll_i);",
+        "_fl_mem[_ll_i] <= HANDLE_W'(_ll_i + 2);",
+    );
+}
+
+// The same proof text at a larger depth that is not a power of two, and at
+// the largest accepted depth. Kept apart because the last one takes minutes.
+#[test]
+#[ignore = "requires Yosys and the Lean toolchain pinned in proofs/lean_yosys"]
+fn linklist_multi_queue_large_depths() {
+    let tmp = tempfile::tempdir().unwrap();
+    for shape in [(37, 64, 4), (LINKLIST_MAX_DEPTH, 8, 2)] {
+        let (depth, width, heads) = shape;
+        let file = tmp.path().join(format!("multi{depth}_{heads}.arch"));
+        std::fs::write(&file, linklist_multi_queue(depth, width, heads)).unwrap();
+        prove_linklist_multi_queue(
+            tmp.path(),
+            file.to_str().unwrap(),
+            &format!("Multi{depth}_{heads}"),
+            shape,
+        );
+    }
+}
+
+fn prove_linklist_multi_queue(
+    tmp: &std::path::Path,
+    source: &str,
+    dir: &str,
+    (depth, width, heads): (u32, u32, u32),
+) {
+    let out = arch()
+        .args([source, "--out-dir"])
+        .arg(tmp.join(dir))
+        .output()
+        .unwrap();
+    let ok = out.status.success();
+    let log = report(out);
+    assert!(
+        ok && log.contains(&format!(
+            "PROVED LinkMultiQueue (depth {depth}, width {width}, {heads} heads)"
+        )) && log.contains("Linklist.ordered_payloads")
+            && log.contains("Linklist.conservation")
+            && log.contains("Linklist.status")
+            && log.contains("Linklist.responses")
+            && !log.contains("sorryAx"),
+        "{log}"
+    );
+}
+
+const LINKLIST_MAX_HEADS: u32 = 8;
+
+// The two-head fixture with another depth, payload width and number of heads.
+fn linklist_multi_queue(depth: u32, width: u32, heads: u32) -> String {
+    let fixture = include_str!("linklist_multi_queue.arch");
+    let handle = depth.next_power_of_two().ilog2().max(1);
+    let count = (depth + 1).next_power_of_two().ilog2();
+    let index = heads.next_power_of_two().ilog2();
+    let text = fixture
+        .replace("DEPTH: const = 8", &format!("DEPTH: const = {depth}"))
+        .replace(
+            "NUM_HEADS: const = 2",
+            &format!("NUM_HEADS: const = {heads}"),
+        )
+        .replace("UInt<8>", &format!("UInt<{width}>"))
+        .replace(
+            "req_head_idx: in UInt<1>",
+            &format!("req_head_idx: in UInt<{index}>"),
+        )
+        .replace(
+            "resp_handle:  out UInt<3>",
+            &format!("resp_handle:  out UInt<{handle}>"),
+        )
+        .replace("length: out UInt<4>", &format!("length: out UInt<{count}>"));
+    assert!(text.contains(&format!("DEPTH: const = {depth};")));
+    text
+}
+
+fn reject_linklist_multi_mutations(dir: &std::path::Path) {
+    let (ins, del) = ("_ctrl_insert_tail_head_idx", "_ctrl_delete_head_head_idx");
+    let mutations = [
+        // The free count as it was before the fix: a finishing delete
+        // overwrites the decrement of an insert accepted in the same cycle.
+        (
+            "_fl_cnt <= _fl_cnt - CNT_W'(_ll_ins_take) + CNT_W'(_ll_del_give);".to_string(),
+            "if (_ll_del_give) _fl_cnt <= _fl_cnt + 1'b1; else _fl_cnt <= _fl_cnt - CNT_W'(_ll_ins_take);".to_string(),
+        ),
+        // The length of one head as it was: the finishing delete's write
+        // wins over the linking insert's, in either position.
+        (
+            format!("if (_ctrl_insert_tail_busy && !_ll_same) _length_r[{ins}]"),
+            format!("if (_ctrl_insert_tail_busy) _length_r[{ins}]"),
+        ),
+        (
+            format!("if (_ll_del_give && !_ll_same) _length_r[{del}]"),
+            format!("if (_ll_del_give) _length_r[{del}]"),
+        ),
+        // The busy delete removes the only linked node, so the insert is first.
+        (
+            format!(" || (_ll_same && _length_r[{ins}] == CNT_W'(1));"),
+            ";".to_string(),
+        ),
+        // The first node must set the head even when a delete finishes too.
+        (
+            "if (_ctrl_insert_tail_busy && _ll_ins_first) _head_r".to_string(),
+            "if (_ctrl_insert_tail_busy && _ll_ins_first && !_ll_same) _head_r".to_string(),
+        ),
+        // Requests served on a queue they did not name.
+        (
+            format!("{ins}  <= insert_tail_req_head_idx;"),
+            format!("{ins}  <= ~insert_tail_req_head_idx;"),
+        ),
+        (
+            "_ctrl_delete_head_slot      <= _head_r[delete_head_req_head_idx];".to_string(),
+            "_ctrl_delete_head_slot      <= _head_r[~delete_head_req_head_idx];".to_string(),
+        ),
+        (
+            "_ctrl_delete_head_resp_data <= _data_mem[_head_r[delete_head_req_head_idx]];"
+                .to_string(),
+            "_ctrl_delete_head_resp_data <= _data_mem[_head_r[~delete_head_req_head_idx]];"
+                .to_string(),
+        ),
+        // A delete is ready when any queue holds a word, as on a single queue.
+        (
+            "assign delete_head_req_ready = !_ctrl_delete_head_busy && (_length_r[delete_head_req_head_idx] != '0);".to_string(),
+            "assign delete_head_req_ready = !_ctrl_delete_head_busy && !(_fl_cnt == CNT_W'(DEPTH));".to_string(),
+        ),
+        (
+            "if (!_ctrl_delete_head_busy && delete_head_req_valid && (_length_r[delete_head_req_head_idx] != '0)) begin".to_string(),
+            "if (!_ctrl_delete_head_busy && delete_head_req_valid && !(_fl_cnt == CNT_W'(DEPTH))) begin".to_string(),
+        ),
+        // The tail of the queue stays put, or the tail of another queue moves.
+        (
+            format!("_tail_r[{ins}] <= _ctrl_insert_tail_resp_handle;"),
+            format!("_tail_r[{ins}] <= _tail_r[{ins}];"),
+        ),
+        (
+            format!("_tail_r[{ins}] <= _ctrl_insert_tail_resp_handle;"),
+            format!("_tail_r[~{ins}] <= _ctrl_insert_tail_resp_handle;"),
+        ),
+        (
+            "<= insert_tail_req_data;".to_string(),
+            "<= ~insert_tail_req_data;".to_string(),
+        ),
+        // Return a slot that is still linked.
+        (
+            "_fl_mem[_fl_wrp[HANDLE_W-1:0]] <= _ctrl_delete_head_slot;".to_string(),
+            format!("_fl_mem[_fl_wrp[HANDLE_W-1:0]] <= _tail_r[{del}];"),
+        ),
+        // Follow the wrong link, or advance the head of another queue.
+        (
+            format!("_head_r[{del}] <= _next_mem[_ctrl_delete_head_slot];"),
+            format!("_head_r[{del}] <= _next_mem[_head_r[{del}] + 1'b1];"),
+        ),
+        (
+            format!("_head_r[{del}] <= _next_mem[_ctrl_delete_head_slot];"),
+            format!("_head_r[~{del}] <= _next_mem[_ctrl_delete_head_slot];"),
+        ),
+        // Write the link of a new node into a slot that is not the tail.
+        (
+            format!("_next_mem[_tail_r[{ins}]] <= _ctrl_insert_tail_resp_handle;"),
+            format!("_next_mem[_tail_r[{ins}] ^ 1'b1] <= _ctrl_insert_tail_resp_handle;"),
+        ),
+        // Reset puts slot 0 on the free list once per entry, or leaves a
+        // queue with a length and no nodes.
+        (
+            "_fl_mem[_ll_i] <= HANDLE_W'(_ll_i);".to_string(),
+            "_fl_mem[_ll_i] <= '0;".to_string(),
+        ),
+        (
+            "_length_r[_ll_i] <= '0;".to_string(),
+            "_length_r[_ll_i] <= CNT_W'(1);".to_string(),
+        ),
+        (
+            "assign full   = (_fl_cnt == '0);".to_string(),
+            "assign full   = 1'b0;".to_string(),
+        ),
+    ];
+    for (original, replacement) in &mutations {
+        reject_mutation(dir, original, replacement);
+    }
 }
 
 fn generated_linklist_queue(
@@ -837,11 +1066,14 @@ fn pipeline_rtl_proofs_and_mutations() {
         ),
         ("tests/pipeline_stalled.arch", "StalledPipe"),
     ] {
-        let out = arch()
-            .args([source, "--out-dir"])
-            .arg(tmp.path().join(name))
-            .output()
-            .unwrap();
+        // A pipeline that computes ships its payload definitions beside it.
+        let defs = source.replace(".arch", ".defs.lean");
+        let mut run = arch();
+        run.args([source, "--out-dir"]).arg(tmp.path().join(name));
+        if std::path::Path::new(&defs).exists() {
+            run.args(["--defs", &defs]);
+        }
+        let out = run.output().unwrap();
         let ok = out.status.success();
         let log = report(out);
         assert!(
@@ -896,6 +1128,110 @@ fn pipeline_rtl_proofs_and_mutations() {
         "out_valid",
         "commit_valid_r",
     );
+}
+
+const ADDER: &str = "tests/cvdp/pipelined_adder_32bit.arch";
+const ADDER_DEFS: &str = "tests/cvdp/pipelined_adder_32bit.defs.lean";
+
+// These fail before Yosys or Lean run.
+#[test]
+fn defs_file_is_checked_before_proving() {
+    let tmp = tempfile::tempdir().unwrap();
+    let good = std::fs::read_to_string(ADDER_DEFS).unwrap();
+    let file = tmp.path().join("defs.lean");
+    for (text, reason) in [
+        (
+            format!("{good}axiom cheat : False\n"),
+            "may hold only def and abbrev, found `axiom cheat : False`",
+        ),
+        (
+            good.replace(
+                "def datapath (s _t : State) :=",
+                "def datapath (s _t : State) := sorry --",
+            ),
+            "found `sorry`",
+        ),
+        (
+            format!("{good}theorem clear : True := trivial\n"),
+            "may hold only def and abbrev",
+        ),
+        (
+            format!("{good}set_option maxRecDepth 2\n"),
+            "may hold only def and abbrev",
+        ),
+        (good.replace("def data2 ", "def other "), "missing data2"),
+        (String::new(), "found nothing"),
+    ] {
+        std::fs::write(&file, text).unwrap();
+        let out = arch().arg(ADDER).arg("--defs").arg(&file).output().unwrap();
+        let ok = out.status.success();
+        let log = report(out);
+        assert!(!ok && log.contains(reason), "{reason}: {log}");
+    }
+    // No design is recognised by name: a computing pipeline needs the file.
+    for source in [ADDER, "examples/cpu_pipeline.arch"] {
+        let out = arch().arg(source).output().unwrap();
+        let ok = out.status.success();
+        let log = report(out);
+        assert!(!ok && log.contains("--defs describing the"), "{log}");
+    }
+    // Only a pipeline without wait stages takes the file.
+    for source in [
+        "tests/linklist_queue.arch",
+        "tests/pipeline_wait_stage.arch",
+    ] {
+        let out = arch()
+            .args([source, "--defs", ADDER_DEFS])
+            .output()
+            .unwrap();
+        let ok = out.status.success();
+        let log = report(out);
+        assert!(!ok && log.contains("--defs"), "{log}");
+    }
+}
+
+#[test]
+#[ignore = "requires Yosys and the Lean toolchain pinned in proofs/lean_yosys"]
+fn defs_that_misdescribe_the_pipeline_are_rejected() {
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("defs.lean");
+    let cpu = "examples/cpu_pipeline.arch";
+    let cpu_defs = "examples/cpu_pipeline.defs.lean";
+    let stall = "def stall1 (s : State) := hazard s";
+    for (source, defs, from, to) in [
+        // The offered sum is off by one.
+        (
+            ADDER,
+            ADDER_DEFS,
+            "(n_A s).setWidth 33 + (n_B s).setWidth 33⟩",
+            "(n_A s).setWidth 33 + (n_B s).setWidth 33 + 1⟩",
+        ),
+        // The source is claimed never valid.
+        (ADDER, ADDER_DEFS, "⟨n_start s,", "⟨false,"),
+        // The last stage drops the carry.
+        (
+            ADDER,
+            ADDER_DEFS,
+            "def data3 (s : State) := BitVec.ofBool (n_Co s) ++ n_S s",
+            "def data3 (s : State) := BitVec.ofBool false ++ n_S s",
+        ),
+        // A stage's stall condition is claimed never, then always, to hold.
+        (cpu, cpu_defs, stall, "def stall1 (s : State) := false"),
+        (cpu, cpu_defs, stall, "def stall1 (s : State) := true"),
+    ] {
+        let good = std::fs::read_to_string(defs).unwrap();
+        assert!(good.contains(from), "stale mutation: {from}");
+        std::fs::write(&file, good.replace(from, to)).unwrap();
+        let out = arch()
+            .arg(source)
+            .arg("--defs")
+            .arg(&file)
+            .output()
+            .unwrap();
+        let ok = out.status.success();
+        let log = report(out);
+        assert!(!ok && !log.contains("PROVED"), "accepted {to}: {log}");
+    }
 }
 
 #[test]

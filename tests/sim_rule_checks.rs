@@ -1,5 +1,6 @@
-//! `arch sim` checks same-cycle `assert` / `assume` rules at every rising
-//! clock edge while reset is inactive, and counts `cover` hits.
+//! `arch sim` checks `assert` / `assume` rules at every rising clock edge
+//! while reset is inactive, and counts `cover` hits. That covers same-cycle
+//! rules and those using `past`, `rose`, `fell` and a top-level `|=>`.
 //!
 //! Each design below runs once clean and once per violation; the testbench
 //! picks the violation from the `BAD` environment variable and prints one
@@ -61,6 +62,7 @@ module Rules
   cover saw_five: cnt == 5;
   cover never: cnt == 15;
   assert next_ok: en |=> (cnt < 13);
+  assert ahead: ##1 en |=> (cnt < 13);
 end module Rules
 "#;
 
@@ -110,8 +112,8 @@ fn a_clean_run_passes_and_reports_covers() {
         text.contains("ARCH-COVER: Rules.never: never hit"),
         "{text}"
     );
-    // The `|=>` rule is named as not checked, and nothing else is.
-    assert!(text.contains("not checked in `Rules`: next_ok\n"), "{text}");
+    // The `##1` rule is named as not checked, and nothing else is.
+    assert!(text.contains("not checked in `Rules`: ahead\n"), "{text}");
     assert!(!text.contains("not checked in `Child`"), "{text}");
 }
 
@@ -299,4 +301,261 @@ fn nic400_width_adapter_stops_on_the_rule_its_testbench_breaks() {
         &["--no-asserts"],
     );
     assert!(!text.contains("ARCH-ERROR"), "{text}");
+}
+
+/// Rules that read another clock edge. Every expected edge below was read
+/// off Verilator 5.048 `--assert` running the same testbench on the emitted
+/// SV (without `r_ahead`, which needs `--timing` there).
+const TEMPORAL: &str = r#"
+module Tmp
+  port clk: in Clock<SysDomain>;
+  port rst: in Reset<Sync>;
+  port a: in Bool;
+  port b: in Bool;
+  port c: in Bool;
+  port d: in Bool;
+  port e: in Bool;
+  port f: in Bool;
+  port x: in UInt<4>;
+  port s: in SInt<8>;
+  port wide: in UInt<100>;
+  assert r_rose: rose(a) |-> b;
+  assert r_next: c |=> d;
+  assert r_p2: e |-> (x == past(x, 2));
+  assert r_sgn: f |-> (past(s, 1) < s);
+  assert r_nest: past(past(x, 1), 1) == past(x, 2);
+  assert r_wide: wide == past(wide, 1);
+  assert r_ahead: ##1 c |=> d;
+  cover c_fell: fell(a);
+  cover c_next: c |=> d;
+end module Tmp
+"#;
+
+const TEMPORAL_TB: &str = r#"
+#include "VTmp.h"
+#include <cstdio>
+#include <cstdlib>
+int main() {
+  const char* env = getenv("BAD");
+  int bad = env ? atoi(env) : 0;
+  VTmp d;
+  d.rst = 0; d.a = d.b = d.c = d.d = d.e = d.f = 0; d.x = 0; d.s = 0; d.clk = 0;
+  int n = 0;
+  auto tick = [&]() { d.clk = 1; d.eval(); printf("q=%d\n", ++n); fflush(stdout); d.clk = 0; d.eval(); };
+  auto done = [&]() { printf("PASS\n"); return 0; };
+  // No reset at all: the histories still hold their start value, zero.
+  if (bad == 1) { d.a = 1; }               // rose(a) at the first edge, b low
+  if (bad == 2) { d.e = 1; d.x = 5; }      // x is 5, past(x, 2) is still 0
+  if (bad == 3) { d.f = 1; d.s = 0xFD; }   // 0 < -3 is false
+  d.eval();
+  if (bad >= 1 && bad <= 3) { tick(); tick(); return done(); }
+  d.rst = 1; tick(); tick();
+  // Antecedent on the last edge in reset: nothing is owed afterwards.
+  if (bad == 4) { d.c = 1; tick(); d.rst = 0; d.c = 0; tick(); tick(); return done(); }
+  // x changes during reset: the history has to sample there too.
+  if (bad == 10) { d.x = 7; tick(); tick(); d.rst = 0; d.e = 1; tick(); tick(); return done(); }
+  tick(); d.rst = 0; tick();
+  // A reset edge where the consequent was due drops the check.
+  if (bad == 5) { d.c = 1; tick(); d.c = 0; d.rst = 1; tick(); d.rst = 0; tick(); tick(); return done(); }
+  if (bad == 6) { d.c = 1; tick(); d.c = 0; tick(); }                        // c, then d low
+  if (bad == 7) { d.e = 1; d.x = 5; tick(); }                                // x changed 2 edges ago
+  if (bad == 8) { d.s = 0xFE; tick(); d.f = 1; d.s = 0xFD; tick(); }         // -2 < -3 is false
+  if (bad == 9) { d.b = 1; d.a = 1; tick(); d.a = 0; tick(); d.b = 0; d.a = 1; tick(); }
+  // Clean: a falls once, and c is followed by d once.
+  d.a = 1; d.b = 1; tick(); d.a = 0; tick();
+  d.c = 1; tick(); d.c = 0; d.d = 1; tick(); d.d = 0; tick();
+  return done();
+}
+"#;
+
+fn temporal_run(bad: &str) -> (bool, String) {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("Tmp.arch"), TEMPORAL).unwrap();
+    std::fs::write(dir.path().join("tb.cpp"), TEMPORAL_TB).unwrap();
+    sim(dir.path(), bad, &["Tmp.arch", "--tb", "tb.cpp"])
+}
+
+#[test]
+fn temporal_rules_pass_a_clean_run_and_count_covers() {
+    let (ok, text) = temporal_run("0");
+    assert!(ok, "{text}");
+    assert!(text.contains("PASS"), "{text}");
+    assert_eq!(edges(&text), 9, "{text}");
+    assert!(
+        text.contains("ARCH-COVER: Tmp.c_fell: hit 1 times"),
+        "{text}"
+    );
+    // `cover a |=> b` counts the edges where `b` follows `a`.
+    assert!(
+        text.contains("ARCH-COVER: Tmp.c_next: hit 1 times"),
+        "{text}"
+    );
+    // The two rules left out are named, each with its reason.
+    assert!(
+        text.contains("at the top of the rule; not checked in `Tmp`: r_ahead\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains("or call result); not checked in `Tmp`: r_wide\n"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_history_starts_at_zero_and_is_checked_from_the_first_edge() {
+    for (bad, rule) in [("1", "r_rose"), ("2", "r_p2"), ("3", "r_sgn")] {
+        let (ok, text) = temporal_run(bad);
+        assert!(!ok, "BAD={bad}: {text}");
+        assert!(
+            text.contains(&format!("ARCH-ERROR: ASSERTION FAILED: Tmp.{rule}")),
+            "BAD={bad}: {text}"
+        );
+        assert_eq!(edges(&text), 0, "BAD={bad}: {text}");
+    }
+}
+
+#[test]
+fn reset_drops_a_pending_next_cycle_check() {
+    // The antecedent on the last edge in reset, and a reset edge where the
+    // consequent was due: neither is a failure.
+    for (bad, n) in [("4", 5), ("5", 8)] {
+        let (ok, text) = temporal_run(bad);
+        assert!(ok, "BAD={bad}: {text}");
+        assert_eq!(edges(&text), n, "BAD={bad}: {text}");
+    }
+}
+
+#[test]
+fn temporal_rules_abort_at_the_edge_verilator_does() {
+    for (bad, rule, n) in [
+        ("6", "r_next", 5),
+        ("7", "r_p2", 4),
+        ("8", "r_sgn", 5),
+        ("9", "r_rose", 6),
+    ] {
+        let (ok, text) = temporal_run(bad);
+        assert!(!ok, "BAD={bad}: {text}");
+        assert!(
+            text.contains(&format!("ARCH-ERROR: ASSERTION FAILED: Tmp.{rule}")),
+            "BAD={bad}: {text}"
+        );
+        assert_eq!(edges(&text), n, "BAD={bad}: {text}");
+    }
+}
+
+#[test]
+fn a_history_keeps_sampling_while_reset_is_active() {
+    // `x` becomes 7 during reset. `past(x, 2)` on the first edge out of
+    // reset is 7 only if the history took its samples in reset.
+    let (ok, text) = temporal_run("10");
+    assert!(ok, "{text}");
+    assert_eq!(edges(&text), 6, "{text}");
+}
+
+/// `past` of values wider than a byte and of compound expressions, and a
+/// `|=>` rule declared in a bus. Expected edges are Verilator's, as above.
+const WIDE: &str = r#"
+bus Dat
+  data: out UInt<32>;
+  valid: out Bool;
+  ready: in Bool;
+  assert hold: (valid and not ready) |=> valid;
+end bus Dat
+
+module Wd
+  port clk: in Clock<SysDomain>;
+  port rst: in Reset<Sync>;
+  port en: in Bool;
+  port p32: in UInt<32>;
+  port p64: in UInt<64>;
+  port a16: in UInt<16>;
+  port b16: in UInt<16>;
+  port sel: in Bool;
+  port tx: initiator Dat;
+  let l17: UInt<17> = a16 + b16;
+  function dbl(v: UInt<16>) -> UInt<17>
+    return v + v;
+  end function dbl
+  comb
+    tx.data = p32;
+    tx.valid = en;
+  end comb
+  assert sbus: en |-> (tx.data == past(tx.data, 1));
+  assert s32: en |-> (p32 == past(p32, 1));
+  assert s64: en |-> (p64 == past(p64, 1));
+  assert slet: en |-> (l17 == past(l17, 1));
+  assert sslice: en |-> (p32[31:12] == past(p32[31:12], 1));
+  assert scat: en |-> ({a16, b16} == past({a16, b16}, 1));
+  assert sadd: en |-> ((a16 + b16) == past(a16 + b16, 1));
+  assert stern: en |-> ((sel ? a16 : b16) == past(sel ? a16 : b16, 1));
+  assert sfn: en |-> (dbl(a16) == past(dbl(a16), 1));
+end module Wd
+"#;
+
+const WIDE_TB: &str = r#"
+#include "VWd.h"
+#include <cstdio>
+#include <cstdlib>
+int main() {
+  const char* env = getenv("BAD"); int bad = env ? atoi(env) : 0;
+  VWd d; d.rst = 0; d.en = 0; d.sel = 1; d.clk = 0; d.tx_ready = 1;
+  d.p32 = 0xDEADBEEFu; d.p64 = 0xFEDCBA9876543210ull; d.a16 = 0xF123; d.b16 = 0xE456; d.eval();
+  int n = 0;
+  auto tick = [&]() { d.clk = 1; d.eval(); printf("q=%d\n", ++n); fflush(stdout); d.clk = 0; d.eval(); };
+  tick(); tick(); d.en = 1; tick(); tick();
+  if (bad == 1) { d.p64 ^= (1ull << 40); tick(); }
+  if (bad == 2) { d.p64 ^= (1ull << 63); tick(); }
+  if (bad == 3) { d.sel = 0; tick(); }
+  if (bad == 4) { d.b16 ^= 0x8000; d.a16 ^= 0x8000; tick(); }
+  if (bad == 5) { d.p32 ^= 0x80000000u; tick(); }
+  if (bad == 6) { d.tx_ready = 0; tick(); d.en = 0; tick(); }   // valid dropped while not ready
+  tick(); printf("PASS\n"); return 0;
+}
+"#;
+
+fn wide_run(bad: &str) -> (bool, String) {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("Wd.arch"), WIDE).unwrap();
+    std::fs::write(dir.path().join("tb.cpp"), WIDE_TB).unwrap();
+    sim(dir.path(), bad, &["Wd.arch", "--tb", "tb.cpp"])
+}
+
+#[test]
+fn past_keeps_every_bit_of_wide_and_compound_values() {
+    // Every value here is above 255 and held steady, so a history stored
+    // too narrow would break its rule on a clean run.
+    let (ok, text) = wide_run("0");
+    assert!(ok, "{text}");
+    assert_eq!(edges(&text), 5, "{text}");
+    // A call result has no width the simulator can tell: skipped, by name.
+    assert!(
+        text.contains("or call result); not checked in `Wd`: sfn\n"),
+        "{text}"
+    );
+    for (bad, rule) in [
+        ("1", "s64"),
+        ("2", "s64"),
+        ("3", "stern"),
+        ("4", "slet"),
+        ("5", "sbus"),
+    ] {
+        let (ok, text) = wide_run(bad);
+        assert!(!ok, "BAD={bad}: {text}");
+        assert!(
+            text.contains(&format!("ARCH-ERROR: ASSERTION FAILED: Wd.{rule}")),
+            "BAD={bad}: {text}"
+        );
+        assert_eq!(edges(&text), 4, "BAD={bad}: {text}");
+    }
+}
+
+#[test]
+fn a_next_cycle_rule_in_a_bus_is_checked_per_port() {
+    let (ok, text) = wide_run("6");
+    assert!(!ok, "{text}");
+    assert!(
+        text.contains("ARCH-ERROR: ASSERTION FAILED: Wd.tx_hold"),
+        "{text}"
+    );
+    assert_eq!(edges(&text), 5, "{text}");
 }

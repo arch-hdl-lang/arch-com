@@ -1034,12 +1034,27 @@ fn proof_scripts_keep_undefined_state() {
             for entry in fs::read_dir(path).unwrap() {
                 visit(&entry.unwrap().path(), bad);
             }
-        } else if path.extension().is_some_and(|e| e == "rs" || e == "ys") {
+        } else if path
+            .extension()
+            .is_some_and(|e| e == "rs" || e == "ys" || e == "sh")
+        {
+            let sh = path.extension().is_some_and(|e| e == "sh");
             let text = fs::read_to_string(path).unwrap().replace("\\n", "\n");
             for line in text.lines() {
-                let pass = line.trim().trim_matches(|c| c == '"' || c == ',');
-                if pass == "opt" || (pass.starts_with("opt ") && !pass.contains("-keepdc")) {
-                    bad.push(format!("{}: {line}", path.display()));
+                // Shell scripts chain Yosys passes on one `yosys -qp "...; opt;
+                // ..."` line, so split those on `;`; .rs/.ys put one pass per line.
+                let segments = if sh {
+                    line.split(';').collect::<Vec<_>>()
+                } else {
+                    vec![line]
+                };
+                for seg in segments {
+                    let pass = seg
+                        .trim()
+                        .trim_matches(|c| c == '"' || c == '\'' || c == ',');
+                    if pass == "opt" || (pass.starts_with("opt ") && !pass.contains("-keepdc")) {
+                        bad.push(format!("{}: {}", path.display(), line.trim()));
+                    }
                 }
             }
         }
@@ -2876,6 +2891,16 @@ fn queue_stream_checks_the_pair_before_proving() {
             log(&out)
         );
     }
+    // Several queues on one pool have no single stream to compare with a FIFO.
+    let out = queues(fifo, Path::new("tests/linklist_multi_queue.arch"))
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(
+        log(&out).contains("expected a single-head linklist queue"),
+        "{}",
+        log(&out)
+    );
     let dir = tempfile::tempdir().unwrap();
     let wide = dir.path().join("wide.arch");
     let source = fs::read_to_string(FIFO_QUEUE).unwrap();

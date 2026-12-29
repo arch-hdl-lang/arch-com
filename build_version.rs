@@ -56,7 +56,16 @@ pub fn watch_paths(root: &Path) -> Vec<PathBuf> {
             root,
             &["rev-parse", "--path-format=absolute", "--git-path", name],
         ) {
-            paths.push(PathBuf::from(path));
+            // Cargo treats a missing watched path as changed, so watching one
+            // reruns this script, and recompiles the crate, on every build.
+            // `packed-refs` is absent until the first `git gc` / `pack-refs`
+            // (always, in a fresh CI checkout). Nothing is lost by skipping
+            // it: packing a ref deletes the loose ref file watched below,
+            // which reruns the script, and it then picks `packed-refs` up.
+            let path = PathBuf::from(path);
+            if path.exists() {
+                paths.push(path);
+            }
         }
     }
     if let Some(reference) = git(root, &["symbolic-ref", "-q", "HEAD"]) {

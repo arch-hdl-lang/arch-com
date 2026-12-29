@@ -352,6 +352,116 @@ pub(super) struct Ctx<'a> {
         Option<&'a std::cell::RefCell<std::collections::BTreeSet<crate::fp_block::BlockHelper>>>,
     /// Source-level local function name → emitted C++ name for this module.
     pub(super) function_names: Option<&'a HashMap<String, String>>,
+    /// Histories that `past` / `rose` / `fell` read. Set only while a
+    /// module's rules are emitted; each call registers the value it needs
+    /// here and `gen_module` declares and updates one member per entry.
+    pub(super) past_slots: Option<&'a PastSlots>,
+}
+
+/// One history a module's rules read: the value of `value` at each of the
+/// last `depth` rising clock edges, kept in the member `_past_<index>`.
+pub(super) struct PastSlot {
+    /// C++ expression sampled at every rising edge.
+    pub(super) value: String,
+    /// C++ type of one sample.
+    pub(super) ctype: String,
+    /// How many edges back the rules read.
+    pub(super) depth: u32,
+}
+pub(super) type PastSlots = std::cell::RefCell<Vec<PastSlot>>;
+
+/// C++ type that holds one sample of a `past` argument.
+pub(super) fn past_sample_type(arg: &Expr, ctx: &Ctx) -> String {
+    let u = cpp_uint(infer_expr_width(arg, ctx));
+    if infer_expr_signed(arg, ctx) {
+        u.replacen("uint", "int", 1)
+    } else {
+        u.to_string()
+    }
+}
+
+/// True when `infer_expr_width` gives the real width of `e`, not one of its
+/// defaults. A `past` argument is stored at that width, so a guess would
+/// cut the value short; shapes not listed here are left unchecked.
+pub(super) fn past_width_known(e: &Expr, ctx: &Ctx) -> bool {
+    let known = |x: &Expr| past_width_known(x, ctx);
+    match &e.kind {
+        ExprKind::Ident(n) => ctx.widths.contains_key(n.as_str()),
+        ExprKind::FieldAccess(base, field) => match &base.kind {
+            ExprKind::Ident(b) if ctx.bus_ports.contains(b.as_str()) => ctx
+                .widths
+                .contains_key(format!("{b}_{}", field.name).as_str()),
+            _ => false,
+        },
+        ExprKind::Bool(_)
+        | ExprKind::Literal(
+            LitKind::Sized(_, _) | LitKind::Dec(_) | LitKind::Hex(_) | LitKind::Bin(_),
+        ) => true,
+        ExprKind::Binary(op, l, r) => match op {
+            BinOp::Eq
+            | BinOp::Neq
+            | BinOp::Lt
+            | BinOp::Gt
+            | BinOp::Lte
+            | BinOp::Gte
+            | BinOp::And
+            | BinOp::Or => true,
+            BinOp::BitAnd
+            | BinOp::BitOr
+            | BinOp::BitXor
+            | BinOp::Add
+            | BinOp::Sub
+            | BinOp::AddWrap
+            | BinOp::SubWrap => known(l) && known(r),
+            BinOp::Shl | BinOp::Shr => known(l),
+            _ => false,
+        },
+        ExprKind::Unary(UnaryOp::Not | UnaryOp::RedAnd | UnaryOp::RedOr | UnaryOp::RedXor, _) => {
+            true
+        }
+        ExprKind::Unary(_, inner) | ExprKind::Signed(inner) | ExprKind::Unsigned(inner) => {
+            known(inner)
+        }
+        ExprKind::BitSlice(_, hi, lo) => try_slice_const_width(hi, lo, ctx).is_some(),
+        ExprKind::Concat(parts) => parts.iter().all(known),
+        // The inferred width is the first branch's.
+        ExprKind::Ternary(_, a, b) => {
+            known(a) && known(b) && infer_expr_width(a, ctx) >= infer_expr_width(b, ctx)
+        }
+        ExprKind::Cast(_, ty) => matches!(ty.as_ref(), TypeExpr::UInt(_) | TypeExpr::SInt(_)),
+        ExprKind::MethodCall(_, m, args) => {
+            matches!(m.name.as_str(), "trunc" | "zext" | "sext" | "resize") && !args.is_empty()
+        }
+        ExprKind::FunctionCall(name, args) if name == "past" && !args.is_empty() => known(&args[0]),
+        ExprKind::FunctionCall(name, _) => name == "rose" || name == "fell",
+        _ => false,
+    }
+}
+
+/// `N` of `past(expr, N)`; the type checker requires an integer literal.
+pub(super) fn past_depth(args: &[Expr]) -> u32 {
+    match args.get(1).map(|a| &a.kind) {
+        Some(ExprKind::Literal(LitKind::Dec(n) | LitKind::Sized(_, n))) => *n as u32,
+        _ => 1,
+    }
+}
+
+/// Index of the history of `value`, registered or deepened as needed.
+fn past_slot(slots: &PastSlots, value: String, ctype: String, depth: u32) -> usize {
+    let mut slots = slots.borrow_mut();
+    if let Some(i) = slots
+        .iter()
+        .position(|s| s.value == value && s.ctype == ctype)
+    {
+        slots[i].depth = slots[i].depth.max(depth);
+        return i;
+    }
+    slots.push(PastSlot {
+        value,
+        ctype,
+        depth,
+    });
+    slots.len() - 1
 }
 
 impl<'a> Ctx<'a> {
@@ -407,6 +517,7 @@ impl<'a> Ctx<'a> {
             struct_defs: None,
             block_helpers: None,
             function_names: None,
+            past_slots: None,
         }
     }
 
@@ -497,6 +608,11 @@ impl<'a> Ctx<'a> {
         reg: Option<&'a std::cell::RefCell<CoverageRegistry>>,
     ) -> Self {
         self.coverage = reg;
+        self
+    }
+
+    pub(super) fn with_past_slots(mut self, slots: Option<&'a PastSlots>) -> Self {
+        self.past_slots = slots;
         self
     }
 
@@ -687,6 +803,10 @@ pub(super) fn infer_expr_width(expr: &Expr, ctx: &Ctx) -> u32 {
             }
         }
         ExprKind::LatencyAt(inner, _) | ExprKind::SvaNext(_, inner) => infer_expr_width(inner, ctx),
+        ExprKind::FunctionCall(name, args) if name == "past" && !args.is_empty() => {
+            infer_expr_width(&args[0], ctx)
+        }
+        ExprKind::FunctionCall(name, _) if name == "rose" || name == "fell" => 1,
         ExprKind::Literal(LitKind::Sized(w, _)) => *w,
         ExprKind::Literal(LitKind::ParamSized(name, _)) => ctx
             .params
@@ -902,6 +1022,9 @@ pub(super) fn infer_expr_signed(expr: &Expr, ctx: &Ctx) -> bool {
                 false
             }
         }
+        ExprKind::FunctionCall(name, args) if name == "past" && !args.is_empty() => {
+            infer_expr_signed(&args[0], ctx)
+        }
         ExprKind::Cast(_, ty) => matches!(ty.as_ref(), TypeExpr::SInt(_)),
         ExprKind::Signed(_) => true,
         ExprKind::Unsigned(_) => false,
@@ -1071,6 +1194,7 @@ pub(super) fn lower_vec_method_cpp(
             struct_defs: ctx.struct_defs,
             block_helpers: None,
             function_names: ctx.function_names,
+            past_slots: ctx.past_slots,
         };
         // The sub map must outlive the cpp_expr call. We keep `sub` as a
         // stack-local binding whose lifetime covers the call.
@@ -1817,6 +1941,30 @@ pub(super) fn cpp_expr_inner(expr: &Expr, ctx: &Ctx, is_lhs: bool) -> String {
             format!("(({c}) ? ({t}) : ({e}))")
         }
 
+        // `past` / `rose` / `fell` in a rule that `arch sim` checks: read
+        // the history member that `gen_module` keeps for the argument.
+        ExprKind::FunctionCall(name, args)
+            if ctx.past_slots.is_some()
+                && !args.is_empty()
+                && matches!(name.as_str(), "past" | "rose" | "fell") =>
+        {
+            let slots = ctx.past_slots.unwrap();
+            let arg = cpp_expr(&args[0], ctx);
+            if name == "past" {
+                let depth = past_depth(args).max(1);
+                let ctype = past_sample_type(&args[0], ctx);
+                let i = past_slot(slots, format!("({ctype})({arg})"), ctype, depth);
+                format!("_past_{i}[{}]", depth - 1)
+            } else {
+                let now = format!("static_cast<bool>({arg})");
+                let i = past_slot(slots, now.clone(), "bool".to_string(), 1);
+                if name == "rose" {
+                    format!("({now} && !_past_{i}[0])")
+                } else {
+                    format!("(!{now} && _past_{i}[0])")
+                }
+            }
+        }
         ExprKind::FunctionCall(name, args) if name == "fma" && args.len() == 3 => {
             let fmt = infer_expr_float(&args[0], ctx)
                 .or_else(|| infer_expr_float(&args[1], ctx))

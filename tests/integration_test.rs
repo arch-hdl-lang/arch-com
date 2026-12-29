@@ -7948,23 +7948,35 @@ end linklist MhQ
         sim.contains("_length_r[delete_head_req_head_idx] != 0"),
         "missing per-head delete ready gate"
     );
-    // Busy-cycle head/tail access uses the latched idx
+    // Both controllers work on values sampled at the edge: the latched
+    // head index of each, read before either one updates a register.
     assert!(
-        sim.contains("_head_r[_ctrl_delete_head_head_idx]"),
-        "missing busy-cycle head ref"
+        sim.contains("_ll_ins = _ctrl_insert_tail_head_idx, _ll_del = _ctrl_delete_head_head_idx"),
+        "missing sampled head indices"
     );
     assert!(
-        sim.contains("_tail_r[_ctrl_insert_tail_head_idx]"),
-        "missing busy-cycle tail ref"
+        sim.contains("_head_r[_ll_del] = _ll_next"),
+        "missing busy-cycle head advance"
     );
-    // Per-head length updates
     assert!(
-        sim.contains("_length_r[_ctrl_insert_tail_head_idx]++"),
+        sim.contains("_tail_r[_ll_ins] = _ll_handle"),
+        "missing busy-cycle tail update"
+    );
+    // A link and a finish on one head leave its length unchanged.
+    assert!(
+        sim.contains("if (!_ll_same) _length_r[_ll_ins]++"),
         "missing length inc in insert"
     );
     assert!(
-        sim.contains("_length_r[_ctrl_delete_head_head_idx]--"),
+        sim.contains("if (!_ll_same) _length_r[_ll_del]--"),
         "missing length dec in delete"
+    );
+    // One update carries both changes to the free count.
+    assert!(
+        sim.contains(
+            "_fl_cnt = (uint8_t)(_ll_cnt - (_ll_ins_take ? 1 : 0) + (_ll_del_busy ? 1 : 0))"
+        ),
+        "missing combined free count update"
     );
 }
 
@@ -8654,6 +8666,115 @@ fn synchronizer_output_wire_is_declared_for_strict_frontends() {
             String::from_utf8_lossy(&output.stderr)
         );
     }
+}
+
+/// Asserts `decl` appears exactly once in `sv` and before `first_use`.
+fn assert_declared_once_before_use(sv: &str, decl: &str, first_use: &str) {
+    assert_eq!(
+        sv.matches(decl).count(),
+        1,
+        "expected exactly one `{decl}`:\n{sv}"
+    );
+    let decl_at = sv.find(decl).unwrap();
+    let use_at = sv
+        .find(first_use)
+        .unwrap_or_else(|| panic!("missing `{first_use}`:\n{sv}"));
+    assert!(
+        decl_at < use_at,
+        "`{decl}` must precede `{first_use}` (strict frontends reject use before declaration):\n{sv}"
+    );
+}
+
+#[test]
+fn inst_output_wire_is_declared_before_untyped_let_reader() {
+    // `let result = mid;` is hoisted with the other declarations, above the
+    // `inst` that auto-declares `mid`. The declaration must be hoisted too.
+    // Not gated on a tool being installed, unlike the two iverilog tests above.
+    let source = r#"
+module Sub
+  port a: in UInt<8>;
+  port b: out UInt<8>;
+  let b = a;
+end module Sub
+
+module M
+  port data: in UInt<8>;
+  port result: out UInt<8>;
+  inst s: Sub
+    a <- data;
+    b -> mid;
+  end inst s
+  let result = mid;
+end module M
+"#;
+    let sv = compile_to_sv(source);
+    assert_declared_once_before_use(&sv, "logic [7:0] mid;", "assign result = mid;");
+}
+
+#[test]
+fn synchronizer_output_wire_is_declared_before_untyped_let_reader() {
+    let source = include_str!("../tests/rdc/rdc_h2_single_reset_sync_ok.arch");
+    let sv = compile_to_sv(source);
+    assert_declared_once_before_use(&sv, "logic rst_a;", "assign out_a = rst_a;");
+}
+
+#[test]
+fn inst_output_wire_is_declared_before_comb_block_written_above_the_inst() {
+    let source = r#"
+module Sub
+  port a: in UInt<8>;
+  port b: out UInt<8>;
+  let b = a;
+end module Sub
+
+module M
+  port data: in UInt<8>;
+  port result: out UInt<8>;
+  comb
+    result = mid;
+  end comb
+  inst s: Sub
+    a <- data;
+    b -> mid;
+  end inst s
+end module M
+"#;
+    let sv = compile_to_sv(source);
+    assert_declared_once_before_use(&sv, "logic [7:0] mid;", "result = mid;");
+}
+
+#[test]
+fn hoisted_inst_output_wire_pass_does_not_redeclare_vec_of_bus_wire() {
+    // The inst output-wire pre-pass runs before the `wire w: Vec<B, N>;`
+    // declaration is emitted, so it must already know the flattened names
+    // that declaration owns and leave them alone.
+    let source = r#"
+bus B
+  v: out Bool;
+  d: out UInt<8>;
+end bus B
+
+module Producer
+  port chans: initiator Vec<B, 2>;
+  comb
+    chans[0].v = true;  chans[0].d = 8'h11;
+    chans[1].v = false; chans[1].d = 8'h22;
+  end comb
+end module Producer
+
+module M
+  port o_d1: out UInt<8>;
+  inst p: Producer
+    chans -> w;
+  end inst p
+  wire w: Vec<B, 2>;
+  let o_d1 = w[1].d;
+end module M
+"#;
+    let sv = compile_to_sv(source);
+    let m = &sv[sv.find("module M").unwrap()..];
+    assert_eq!(m.matches(" w_v;").count(), 1, "duplicate `w_v` decl:\n{m}");
+    assert_eq!(m.matches(" w_d;").count(), 1, "duplicate `w_d` decl:\n{m}");
 }
 
 #[test]

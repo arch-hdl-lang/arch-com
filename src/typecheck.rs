@@ -12285,6 +12285,19 @@ pub fn linklist_queue_pair(l: &crate::ast::LinklistDecl) -> bool {
             .all(|n| l.ops.iter().any(|op| op.name.name == *n && op.latency == 2))
 }
 
+/// Several queues on one node pool: exactly `insert_tail` and `delete_head`
+/// on a singly linked list with `NUM_HEADS` above 1. As for the single-head
+/// pair, both backends let the two ops overlap in every phase.
+pub fn linklist_multi_queue(l: &crate::ast::LinklistDecl) -> bool {
+    linklist_num_heads(l) > 1
+        && matches!(l.kind, crate::ast::LinklistKind::Singly)
+        && l.track_tail
+        && l.ops.len() == 2
+        && ["insert_tail", "delete_head"]
+            .iter()
+            .all(|n| l.ops.iter().any(|op| op.name.name == *n && op.latency == 2))
+}
+
 /// A single-head linklist that declares `alloc` next to an insert or delete
 /// op. `alloc` takes slots that are never linked, so such a list counts its
 /// linked nodes separately from the free list: `empty`, `length`, the delete
