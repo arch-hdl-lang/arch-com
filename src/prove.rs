@@ -1,5 +1,6 @@
 //! Specialize FIFO, pipeline and arbiter proofs against this compiler's fresh RTL.
 mod arbiter;
+mod defs;
 pub mod equiv;
 mod linklist;
 mod pipeline;
@@ -35,6 +36,9 @@ pub struct Args {
     /// Specialize FIFO DATA_WIDTH, e.g. 33 for the DMA read path including RLAST.
     #[arg(long)]
     width: Option<u32>,
+    /// Lean definitions kept beside the design that say what the proof is about. For a pipeline: Word, source, data0.. per stage and datapath.
+    #[arg(long, conflicts_with_all = ["ram", "ram_top", "width", "power_up"])]
+    defs: Option<PathBuf>,
     /// YosysLean Lake project (requires lake and yosys on PATH).
     #[arg(long, default_value = "proofs/lean_yosys")]
     lean_project: PathBuf,
@@ -298,6 +302,9 @@ pub fn run(args: Args) -> Result<()> {
     } else {
         None
     };
+    if args.defs.is_some() && !matches!(item, Item::Pipeline(_)) {
+        bail!("--defs is supported for pipelines only")
+    }
     let mut codegen = Codegen::new(&symbols, &ast, overloads).with_suppress_auto_sva(true);
     let (stem, proof_name, sv, lean, dual, summary) = match item {
         Item::Module(m) if pool => {
@@ -385,7 +392,8 @@ pub fn run(args: Args) -> Result<()> {
             if args.width.is_some() {
                 bail!("--width applies only to FIFOs")
             }
-            let (lean, contract) = pipeline::prepare(p, memory.as_ref().map(|(_, m)| m))?;
+            let (lean, contract) =
+                pipeline::prepare(p, memory.as_ref().map(|(_, m)| m), args.defs.as_deref())?;
             let items: Vec<_> = ast
                 .items
                 .iter()
@@ -512,13 +520,23 @@ write_smt2 -wires ram.smt2
         )?);
     }
     fs::write(&proof, lean).into_diagnostic()?;
-    check_lean(
+    let report = check_lean(
         project,
         &proof,
         stem == "fifo" || stem == "linklist" || pool,
         stem == "pipeline",
         &plan,
-    )?;
+    )
+    .wrap_err_with(|| match &args.defs {
+        Some(defs) => format!(
+            "the design or the definitions in {} may be at fault",
+            defs.display()
+        ),
+        None => "the proof did not go through".to_owned(),
+    })?;
+    if args.defs.is_some() {
+        defs::check_axioms(&report, "Pipe.exactly_once")?;
+    }
     let scope = if let Some(d) = design {
         format!(
             ", verified ARCH module {} wiring and external read results",
@@ -561,7 +579,7 @@ fn check_lean(
     fifo: bool,
     pipeline: bool,
     plan: &trace::Plan,
-) -> Result<()> {
+) -> Result<String> {
     let mut build = vec!["build", "YosysLean"];
     if fifo {
         build.push("YosysLean.Fifo");
@@ -576,7 +594,7 @@ fn check_lean(
         trace::report(project, proof, &stdout, plan);
         bail!("lake failed ({status}), Lean proof incomplete");
     }
-    Ok(())
+    Ok(stdout)
 }
 
 // Run Lean on one file and return its verdict and report. The caller decides

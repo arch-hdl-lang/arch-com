@@ -1553,8 +1553,9 @@ For ARCH source edits rerun `arch prove` to emit fresh RTL.
 ```sh
 cargo build --bin arch
 target/debug/arch prove examples/simple_pipeline.arch
-target/debug/arch prove examples/cpu_pipeline.arch
-target/debug/arch prove tests/cvdp/pipelined_adder_32bit.arch
+target/debug/arch prove examples/cpu_pipeline.arch --defs examples/cpu_pipeline.defs.lean
+target/debug/arch prove tests/cvdp/pipelined_adder_32bit.arch \
+  --defs tests/cvdp/pipelined_adder_32bit.defs.lean
 target/debug/arch prove tests/pipeline_stalled.arch --out-dir pipe-proof
 ```
 
@@ -1586,13 +1587,48 @@ the payload guarantee.
 | Pipeline | Payload contract |
 | --- | --- |
 | Registered copies, including `SimplePipe` and `StalledPipe` | Every bit from the UInt input through the output, plus any direct final valid assignment |
-| [CpuPipe](../proofs/lean_yosys/Prove/CpuPayload.lean.in) | PC, destination and write intent through writeback. Separate local checks cover decode operand capture, forwarding, addition, writeback data and suppression of invalid writes |
-| [pipelined_adder_32bit](../proofs/lean_yosys/Prove/AdderPayload.lean.in) | For each `start`, the full 33-bit unsigned sum including carry, reconstructed at each stage from partial bytes and remaining operands. `done` agrees with final validity |
+| Any pipeline without wait stages, with `--defs FILE` | Whatever `FILE` defines as the word in each stage. See below |
 
-The CPU and adder contracts are selected by pipeline and stage names. The
-CPU check follows the example's hazard and ALU equations. It does not
-establish ISA correctness or model an external register file. For other
-pipelines the CLI infers a chain of one direct register copy per stage,
+#### Describing a computing pipeline with `--defs`
+
+A pipeline whose stages compute has no payload the CLI can infer, and
+without `--defs` it is refused. `--defs FILE` passes Lean definitions kept
+beside the design that say which word each stage holds. The compiler knows
+no design by name. For an `n`-stage pipeline the file defines, over the
+imported `State` and its `n_<signal>` accessors:
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `Word` | a type | The word a transaction carries |
+| `source` | `State → Packet Word` | The word offered to the first stage and whether it is valid |
+| `data0` .. `data{n-1}` | `State → Word` | The word stage `i` holds, expressed in the final word's terms |
+| `datapath` | `State → State → Prop` | Extra facts about one clock step, proved with the stage links (`True` if none) |
+| `stall{i}` (optional) | `State → Bool` | Stage `i`'s own stall condition, when the source expression is outside what the CLI translates |
+
+Helper definitions are allowed. The same four theorems are then proved
+about that word. Lean checks each definition against the RTL, so a file
+that misdescribes a stage fails, as the test does with a sum that is off
+by one. **The file is part of the claim.** The `PROVED` line names it,
+and a definition that says little (a one-bit `Word`, a `datapath` of
+`True`) proves correspondingly little.
+
+The file may hold only `def` and `abbrev` declarations, each starting its
+own line. Proof text, `sorry`, axioms, attributes, notation, macros,
+options, strings and block comments are rejected before Lean runs. The
+definitions are emitted inside their own namespace, so a helper cannot
+replace a name the generic proof uses. After Lean succeeds, the axioms it
+reports are checked against a fixed list.
+
+Two files ship as examples:
+
+| File | Word |
+| --- | --- |
+| [cpu_pipeline.defs.lean](../examples/cpu_pipeline.defs.lean) | PC, destination and write intent through writeback. `datapath` adds decode operand capture, forwarding, addition, writeback data and suppression of invalid writes. `stall1` is the load-use hazard |
+| [pipelined_adder_32bit.defs.lean](../tests/cvdp/pipelined_adder_32bit.defs.lean) | For each `start`, the full 33-bit unsigned sum including carry, reconstructed at each stage from partial bytes and remaining operands. `datapath` says `done` agrees with final validity |
+
+The CPU file follows the example's hazard and ALU equations. It does not
+establish ISA correctness or model an external register file. Without
+`--defs` the CLI infers a chain of one direct register copy per stage,
 with a direct final output. Widths can be literal or a constant parameter
 with a literal default (2–1024 bits). The first stage can assign `valid_r`
 explicitly, otherwise every advancing cycle accepts a word. Stall, flush

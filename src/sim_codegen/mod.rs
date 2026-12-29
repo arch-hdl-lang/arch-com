@@ -81,17 +81,18 @@ fn rule_label(a: &AssertDecl) -> String {
     }
 }
 
-/// Walk a rule. Returns false when it holds a form that cannot be checked
-/// as one boolean at a clock edge — one that looks at another cycle
-/// (`past`, `rose`, `fell`, `|=>`, `##N`), or one with no value of its own
-/// here (`todo!`, a pipelined call, a statement-bodied `match`). Every plain
-/// name the rule reads is added to `names`. The match has no catch-all arm,
+/// Walk a rule, or one side of a top-level `|=>`. Returns false when it
+/// holds a form `arch sim` cannot evaluate at a clock edge — one that looks
+/// ahead (`##N`, a `|=>` that is not the top of the rule), or one with no
+/// value of its own here (`todo!`, a pipelined call, a statement-bodied
+/// `match`). Every plain name the rule reads is added to `names`, and the
+/// argument of every `past(...)` to `pasts`. The match has no catch-all arm,
 /// so a new expression form has to be classified here before it compiles.
-fn rule_scan(expr: &Expr, names: &mut Vec<String>) -> bool {
-    let mut all = |es: &[&Expr]| {
+fn rule_scan<'e>(expr: &'e Expr, names: &mut Vec<String>, pasts: &mut Vec<&'e Expr>) -> bool {
+    let mut all = |es: &[&'e Expr]| {
         let mut ok = true;
         for e in es {
-            ok &= rule_scan(e, names);
+            ok &= rule_scan(e, names, pasts);
         }
         ok
     };
@@ -119,7 +120,7 @@ fn rule_scan(expr: &Expr, names: &mut Vec<String>) -> bool {
         | ExprKind::PartSelect(a, b, c, _)
         | ExprKind::Ternary(a, b, c) => all(&[&**a, &**b, &**c]),
         ExprKind::MethodCall(recv, _, args) => {
-            let mut es: Vec<&Expr> = vec![&**recv];
+            let mut es: Vec<&'e Expr> = vec![&**recv];
             es.extend(args.iter());
             all(&es)
         }
@@ -128,7 +129,7 @@ fn rule_scan(expr: &Expr, names: &mut Vec<String>) -> bool {
             all(&fields.iter().map(|f| &f.value).collect::<Vec<_>>())
         }
         ExprKind::ExprMatch(scrut, arms) => {
-            let mut es: Vec<&Expr> = vec![&**scrut];
+            let mut es: Vec<&'e Expr> = vec![&**scrut];
             for arm in arms {
                 // Enum-variant, name and wildcard patterns read no signal.
                 match &arm.pattern {
@@ -140,7 +141,7 @@ fn rule_scan(expr: &Expr, names: &mut Vec<String>) -> bool {
             all(&es)
         }
         ExprKind::Inside(e, members) => {
-            let mut es: Vec<&Expr> = vec![&**e];
+            let mut es: Vec<&'e Expr> = vec![&**e];
             for m in members {
                 match m {
                     InsideMember::Single(x) => es.push(x),
@@ -150,8 +151,13 @@ fn rule_scan(expr: &Expr, names: &mut Vec<String>) -> bool {
             all(&es)
         }
         ExprKind::FunctionCall(name, args) => {
+            // `past(e, N)`: only `e` is a value; it needs a history member.
+            if name == "past" && !args.is_empty() {
+                let ok = all(&[&args[0]]);
+                pasts.push(&args[0]);
+                return ok;
+            }
             all(&args.iter().collect::<Vec<_>>())
-                && !matches!(name.as_str(), "past" | "rose" | "fell")
         }
         ExprKind::SvaNext(_, e) | ExprKind::LatencyAt(e, _) => {
             all(&[&**e]);
@@ -2175,19 +2181,71 @@ impl<'a> SimCodegen<'a> {
             ));
         }
         h.push_str("  }\n\n");
-        // Rules `arch sim` checks at run time: same-cycle `assert` /
-        // `assume` / `cover` (with `|->`) in a module that has a clock port.
-        // Forms that look at another cycle are left to the SV and formal
-        // backends, and `assert<bound_err>` is specification-only.
+        // Rules `arch sim` checks at run time: `assert` / `assume` / `cover`
+        // in a module that has a clock port, including `past`, `rose`,
+        // `fell` and a top-level `|=>`. Forms that look ahead are left to
+        // the SV and formal backends, and `assert<bound_err>` is
+        // specification-only.
         let rule_clk: Option<String> = m
             .ports
             .iter()
             .find(|p| matches!(&p.ty, TypeExpr::Clock(_)))
             .map(|p| p.name.name.clone());
-        let mut checked_rules: Vec<&AssertDecl> = Vec::new();
-        if self.check_rules && rule_clk.is_some() {
-            let mut other_cycle: Vec<String> = Vec::new();
+        // Text of the rule checks for `eval_posedge`, and the members they
+        // need. Built here, while the class body is still open.
+        let mut rule_code = String::new();
+        let mut rule_members = String::new();
+        if let (true, Some(clk)) = (self.check_rules, rule_clk.as_deref()) {
+            let past_slots = PastSlots::default();
+            let ctx_rule = Ctx::new(
+                &reg_names,
+                &port_names,
+                &let_names,
+                &inst_names,
+                &wide_names,
+                &widths,
+                &enum_map,
+                &bus_port_names,
+            )
+            .with_signed_names(&signed_names)
+            .with_function_names(function_names)
+            .with_float_names(&float_names)
+            .with_decl_types(&decl_types, &struct_defs)
+            .with_reset_levels(&reset_levels)
+            .with_vec_names(&vec_reg_names)
+            .with_vec_2d_names(&vec_2d_names)
+            .with_vec_sizes(&vec_sizes)
+            .with_block_helpers(Some(&block_helpers))
+            .with_let_values(&let_values)
+            .with_params(&m.params)
+            .with_past_slots(Some(&past_slots));
+            // A `past` argument is kept as one scalar of at most 64 bits.
+            let storable = |e: &Expr| {
+                let mut names = Vec::new();
+                let mut inner = Vec::new();
+                rule_scan(e, &mut names, &mut inner);
+                names.iter().all(|n| {
+                    !wide_names.contains(n)
+                        && !vec_reg_names.contains(n)
+                        && !vec_2d_names.contains(n)
+                        && !vec_sizes.contains_key(n)
+                        && !float_names.contains_key(n)
+                        && (bus_port_names.contains(n)
+                            || !matches!(
+                                decl_types.get(n),
+                                Some(TypeExpr::Vec(_, _)) | Some(TypeExpr::Named(_))
+                            ))
+                        && (widths.contains_key(n) || bus_port_names.contains(n))
+                }) && past_width_known(e, &ctx_rule)
+                    && infer_expr_width(e, &ctx_rule) <= 64
+            };
+            let mut look_ahead: Vec<String> = Vec::new();
             let mut unmodelled: Vec<String> = Vec::new();
+            let mut unstorable: Vec<String> = Vec::new();
+            let mut live_code = String::new();
+            let mut reset_code = String::new();
+            let mut cover_seen = std::collections::BTreeSet::new();
+            let mut n_next = 0usize;
             for item in &m.body {
                 let ModuleBodyItem::Assert(a) = item else {
                     continue;
@@ -2195,11 +2253,21 @@ impl<'a> SimCodegen<'a> {
                 if a.engine == crate::ast::AssertEngine::BoundErr {
                     continue;
                 }
+                // `a |=> b` at the top of a rule: `a` at one edge, `b` at
+                // the next. Anywhere else `|=>` is left unchecked.
+                let sides: Vec<&Expr> = match &a.expr.kind {
+                    ExprKind::Binary(BinOp::ImpliesNext, l, r) => vec![&**l, &**r],
+                    _ => vec![&a.expr],
+                };
                 // A rule may name a signal that exists only in the emitted
                 // SV (a credit channel's `__chwire_*` counters, say). The
                 // model has no such member, so the rule is left unchecked.
                 let mut names = Vec::new();
-                let same_cycle = rule_scan(&a.expr, &mut names);
+                let mut pasts = Vec::new();
+                let mut evaluable = true;
+                for e in &sides {
+                    evaluable &= rule_scan(e, &mut names, &mut pasts);
+                }
                 let modelled = names.iter().all(|n| {
                     reg_names.contains(n)
                         || port_names.contains(n)
@@ -2210,20 +2278,67 @@ impl<'a> SimCodegen<'a> {
                         || let_values.contains_key(n)
                         || m.params.iter().any(|p| p.name.name == *n)
                 });
-                if !same_cycle {
-                    other_cycle.push(rule_label(a));
+                let label = rule_label(a);
+                if !evaluable {
+                    look_ahead.push(label);
+                    continue;
                 } else if !modelled {
-                    unmodelled.push(rule_label(a));
+                    unmodelled.push(label);
+                    continue;
+                } else if !pasts.iter().all(|e| storable(e)) {
+                    unstorable.push(label);
+                    continue;
+                }
+                let name = format!("{}.{label}", m.name.name);
+                if a.kind == AssertKind::Cover && cover_seen.insert(label.clone()) {
+                    rule_members.push_str(&format!(
+                        "  unsigned long long* _cover_{label} = _arch_cover_slot(\"{name}\");\n"
+                    ));
+                }
+                let what = match a.kind {
+                    AssertKind::Assert => "ASSERTION",
+                    AssertKind::Assume => "ASSUMPTION",
+                    AssertKind::Cover => "",
+                };
+                if sides.len() == 2 {
+                    // The antecedent held at the previous live edge, so the
+                    // consequent has to hold now. A reset edge in between
+                    // drops the pending check, as `disable iff` does.
+                    let ante = cpp_condition(sides[0], &ctx_rule);
+                    let cons = cpp_condition(sides[1], &ctx_rule);
+                    let pend = format!("_rule_next_{n_next}");
+                    n_next += 1;
+                    rule_members.push_str(&format!("  bool {pend} = false;\n"));
+                    if a.kind == AssertKind::Cover {
+                        live_code.push_str(&format!(
+                            "      if ({pend} && static_cast<bool>({cons})) ++*_cover_{label};\n"
+                        ));
+                    } else {
+                        live_code.push_str(&format!(
+                            "      if ({pend} && !({cons})) _arch_rule_abort(\"{what}\", \"{name}\");\n"
+                        ));
+                    }
+                    live_code.push_str(&format!("      {pend} = static_cast<bool>({ante});\n"));
+                    reset_code.push_str(&format!("      {pend} = false;\n"));
                 } else {
-                    checked_rules.push(a);
+                    let cond = cpp_condition(&a.expr, &ctx_rule);
+                    if a.kind == AssertKind::Cover {
+                        live_code.push_str(&format!(
+                            "      if (static_cast<bool>({cond})) ++*_cover_{label};\n"
+                        ));
+                    } else {
+                        live_code.push_str(&format!(
+                            "      if (!({cond})) _arch_rule_abort(\"{what}\", \"{name}\");\n"
+                        ));
+                    }
                 }
             }
-            if !other_cycle.is_empty() {
+            if !look_ahead.is_empty() {
                 eprintln!(
-                    "note: arch sim checks same-cycle rules only (not `past`, `rose`, `fell`, \
-                     `|=>`, `##N`); not checked in `{}`: {}",
+                    "note: arch sim does not check rules that use `##N`, or `|=>` anywhere \
+                     but at the top of the rule; not checked in `{}`: {}",
                     m.name.name,
-                    other_cycle.join(", ")
+                    look_ahead.join(", ")
                 );
             }
             if !unmodelled.is_empty() {
@@ -2234,21 +2349,55 @@ impl<'a> SimCodegen<'a> {
                     unmodelled.join(", ")
                 );
             }
+            if !unstorable.is_empty() {
+                eprintln!(
+                    "note: arch sim checks `past` only of a value of at most 64 bits whose \
+                     width it can tell (not a Vec, struct, enum, float or call result); \
+                     not checked in `{}`: {}",
+                    m.name.name,
+                    unstorable.join(", ")
+                );
+            }
+            // Rules run on the settled values from before the edge, and only
+            // while reset is inactive — the clock, reset and sampling point
+            // of the `assert property` the SV backend emits. The histories
+            // behind `past` / `rose` / `fell` take a sample at every rising
+            // edge, in reset or not, as `$past` does; they start at zero.
+            // Every new sample is read before any history moves, so one
+            // history may feed another.
+            let slots = past_slots.borrow();
+            let mut hist = String::new();
+            for (i, sl) in slots.iter().enumerate() {
+                rule_members.push_str(&format!("  {} _past_{i}[{}] = {{}};\n", sl.ctype, sl.depth));
+                hist.push_str(&format!("    {} _now_{i} = {};\n", sl.ctype, sl.value));
+            }
+            for (i, sl) in slots.iter().enumerate() {
+                for d in (1..sl.depth).rev() {
+                    hist.push_str(&format!("    _past_{i}[{d}] = _past_{i}[{}];\n", d - 1));
+                }
+                hist.push_str(&format!("    _past_{i}[0] = _now_{i};\n"));
+            }
+            if !live_code.is_empty() || !hist.is_empty() {
+                rule_code.push_str(&format!("  if (_rising_{clk}) {{\n"));
+                if !live_code.is_empty() {
+                    match crate::codegen::Codegen::rst_active_from_ports(&m.ports) {
+                        Some(rst) => {
+                            rule_code.push_str(&format!("    if (!({rst})) {{\n{live_code}    }}"));
+                            if !reset_code.is_empty() {
+                                rule_code.push_str(&format!(" else {{\n{reset_code}    }}"));
+                            }
+                            rule_code.push('\n');
+                        }
+                        None => rule_code.push_str(&format!("    {{\n{live_code}    }}\n")),
+                    }
+                }
+                rule_code.push_str(&hist);
+                rule_code.push_str("  }\n");
+            }
         }
         // All members public for pybind11/testbench signal inspection
         h.push_str("public:\n");
-        {
-            let mut seen = std::collections::BTreeSet::new();
-            for a in &checked_rules {
-                let label = rule_label(a);
-                if a.kind == AssertKind::Cover && seen.insert(label.clone()) {
-                    h.push_str(&format!(
-                        "  unsigned long long* _cover_{label} = _arch_cover_slot(\"{}.{label}\");\n",
-                        m.name.name
-                    ));
-                }
-            }
-        }
+        h.push_str(&rule_members);
         for c in &all_clks {
             h.push_str(&format!("  uint8_t _clk_prev_{c};\n"));
         }
@@ -2822,59 +2971,10 @@ impl<'a> SimCodegen<'a> {
             cpp.push_str(&format!("  _clk_prev_{c} = {c};\n"));
         }
 
-        // Rules: check `assert` / `assume` and count `cover` at the rising
-        // edge of the module's clock, on the settled values from before the
-        // edge and only while reset is inactive — the clock, reset and
-        // sampling point of the `assert property` the SV backend emits.
-        // This runs before any register commits and before any child's
-        // posedge, so every name still holds its pre-edge value.
-        if let Some(clk) = rule_clk.as_deref() {
-            let ctx_rule = Ctx::new(
-                &reg_names,
-                &port_names,
-                &let_names,
-                &inst_names,
-                &wide_names,
-                &widths,
-                &enum_map,
-                &bus_port_names,
-            )
-            .with_signed_names(&signed_names)
-            .with_function_names(function_names)
-            .with_float_names(&float_names)
-            .with_decl_types(&decl_types, &struct_defs)
-            .with_reset_levels(&reset_levels)
-            .with_vec_names(&vec_reg_names)
-            .with_vec_2d_names(&vec_2d_names)
-            .with_vec_sizes(&vec_sizes)
-            .with_block_helpers(Some(&block_helpers))
-            .with_let_values(&let_values)
-            .with_params(&m.params);
-            let live = match crate::codegen::Codegen::rst_active_from_ports(&m.ports) {
-                Some(rst) => format!("_rising_{clk} && !({rst})"),
-                None => format!("_rising_{clk}"),
-            };
-            let mut body = String::new();
-            for a in &checked_rules {
-                let cond = cpp_condition(&a.expr, &ctx_rule);
-                let label = rule_label(a);
-                let name = format!("{}.{label}", m.name.name);
-                match a.kind {
-                    AssertKind::Cover => body.push_str(&format!(
-                        "    if (static_cast<bool>({cond})) ++*_cover_{label};\n"
-                    )),
-                    AssertKind::Assert => body.push_str(&format!(
-                        "    if (!({cond})) _arch_rule_abort(\"ASSERTION\", \"{name}\");\n"
-                    )),
-                    AssertKind::Assume => body.push_str(&format!(
-                        "    if (!({cond})) _arch_rule_abort(\"ASSUMPTION\", \"{name}\");\n"
-                    )),
-                }
-            }
-            if !body.is_empty() {
-                cpp.push_str(&format!("  if ({live}) {{\n{body}  }}\n"));
-            }
-        }
+        // Rules: check `assert` / `assume` and count `cover` here, before
+        // any register commits and before any child's posedge, so every name
+        // still holds its pre-edge value.
+        cpp.push_str(&rule_code);
 
         let reg_blocks: Vec<&RegBlock> = m
             .body
@@ -3681,6 +3781,7 @@ impl<'a> SimCodegen<'a> {
                                     struct_defs: ctx_comb.struct_defs,
                                     block_helpers: ctx_comb.block_helpers,
                                     function_names: ctx_comb.function_names,
+                                    past_slots: None,
                                 };
                                 hits.push(cpp_expr(&margs[0], &sub_ctx));
                             }

@@ -14,7 +14,8 @@ elab "unfold_pipe" : tactic => do
   let env ← getEnv
   let names : List Ident := env.constants.map₂.toList.filterMap fun (n, info) =>
     let parent := n.getPrefix
-    let machine := parent.getPrefix == `Pipe && parent.getString!.startsWith "Gate"
+    let machine := parent.getPrefix == `Pipe &&
+      (parent.getString!.startsWith "Gate" || parent.getString! == "Defs")
     if (parent == `Pipe || machine) && !n.getString!.startsWith "_" && info.isDefinition
       then some (mkIdent n) else none
   let ids := names.toArray

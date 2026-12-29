@@ -1690,10 +1690,12 @@ arch sim F.arch --tb F_tb.cpp --outdir build/        // build dir: --outdir > $A
 arch sim F.arch --tb F_tb.cpp --check-uninit  // warn on uninitialized reset-none regs
 arch sim F.arch --tb F_tb.cpp --inputs-start-uninit  // warn on reads of TB-undriven inputs (TB calls dut.set_<port>() to mark init)
 arch sim F.arch --tb F_tb.cpp --check-uninit-ram  // warn on reads of RAM cells never written (per-cell valid bitmap; init: cells pre-marked; ROMs exempt)
-// Rule checks (on by default): same-cycle `assert` / `assume` in a module are checked at each rising clock edge
+// Rule checks (on by default): `assert` / `assume` in a module are checked at each rising clock edge
 //   while reset is inactive; a false rule → `ARCH-ERROR: ASSERTION FAILED: Module.rule` (or ASSUMPTION FAILED) + abort().
 //   `cover` hits are counted and summarised at exit (`ARCH-COVER: Module.rule: hit N times` / `never hit`).
-//   NOT checked (note printed): rules using past/rose/fell/|=>/##N. NOT checked: rules inside fsm/pipeline/etc.
+//   past/rose/fell and a top-level `a |=> b` are checked too; histories start at 0 (as Verilator's $past).
+//   NOT checked (note printed): rules using ##N or a nested |=>; past of a >64-bit value or a Vec/struct/enum/float/call result.
+//   NOT checked: rules inside fsm/pipeline/etc.
 arch sim F.arch --tb F_tb.cpp --no-asserts    // turn rule checks off
 // Runtime bounds checks (always on, no flag): Vec<T,N> indexing, bit-select val[i], part-select val[start+:W]/[-:W]
 //   arch sim: out-of-range → ARCH-ERROR to stderr + abort()

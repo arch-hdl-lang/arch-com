@@ -1034,11 +1034,14 @@ fn pipeline_rtl_proofs_and_mutations() {
         ),
         ("tests/pipeline_stalled.arch", "StalledPipe"),
     ] {
-        let out = arch()
-            .args([source, "--out-dir"])
-            .arg(tmp.path().join(name))
-            .output()
-            .unwrap();
+        // A pipeline that computes ships its payload definitions beside it.
+        let defs = source.replace(".arch", ".defs.lean");
+        let mut run = arch();
+        run.args([source, "--out-dir"]).arg(tmp.path().join(name));
+        if std::path::Path::new(&defs).exists() {
+            run.args(["--defs", &defs]);
+        }
+        let out = run.output().unwrap();
         let ok = out.status.success();
         let log = report(out);
         assert!(
@@ -1093,6 +1096,110 @@ fn pipeline_rtl_proofs_and_mutations() {
         "out_valid",
         "commit_valid_r",
     );
+}
+
+const ADDER: &str = "tests/cvdp/pipelined_adder_32bit.arch";
+const ADDER_DEFS: &str = "tests/cvdp/pipelined_adder_32bit.defs.lean";
+
+// These fail before Yosys or Lean run.
+#[test]
+fn defs_file_is_checked_before_proving() {
+    let tmp = tempfile::tempdir().unwrap();
+    let good = std::fs::read_to_string(ADDER_DEFS).unwrap();
+    let file = tmp.path().join("defs.lean");
+    for (text, reason) in [
+        (
+            format!("{good}axiom cheat : False\n"),
+            "may hold only def and abbrev, found `axiom cheat : False`",
+        ),
+        (
+            good.replace(
+                "def datapath (s _t : State) :=",
+                "def datapath (s _t : State) := sorry --",
+            ),
+            "found `sorry`",
+        ),
+        (
+            format!("{good}theorem clear : True := trivial\n"),
+            "may hold only def and abbrev",
+        ),
+        (
+            format!("{good}set_option maxRecDepth 2\n"),
+            "may hold only def and abbrev",
+        ),
+        (good.replace("def data2 ", "def other "), "missing data2"),
+        (String::new(), "found nothing"),
+    ] {
+        std::fs::write(&file, text).unwrap();
+        let out = arch().arg(ADDER).arg("--defs").arg(&file).output().unwrap();
+        let ok = out.status.success();
+        let log = report(out);
+        assert!(!ok && log.contains(reason), "{reason}: {log}");
+    }
+    // No design is recognised by name: a computing pipeline needs the file.
+    for source in [ADDER, "examples/cpu_pipeline.arch"] {
+        let out = arch().arg(source).output().unwrap();
+        let ok = out.status.success();
+        let log = report(out);
+        assert!(!ok && log.contains("--defs describing the"), "{log}");
+    }
+    // Only a pipeline without wait stages takes the file.
+    for source in [
+        "tests/linklist_queue.arch",
+        "tests/pipeline_wait_stage.arch",
+    ] {
+        let out = arch()
+            .args([source, "--defs", ADDER_DEFS])
+            .output()
+            .unwrap();
+        let ok = out.status.success();
+        let log = report(out);
+        assert!(!ok && log.contains("--defs"), "{log}");
+    }
+}
+
+#[test]
+#[ignore = "requires Yosys and the Lean toolchain pinned in proofs/lean_yosys"]
+fn defs_that_misdescribe_the_pipeline_are_rejected() {
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("defs.lean");
+    let cpu = "examples/cpu_pipeline.arch";
+    let cpu_defs = "examples/cpu_pipeline.defs.lean";
+    let stall = "def stall1 (s : State) := hazard s";
+    for (source, defs, from, to) in [
+        // The offered sum is off by one.
+        (
+            ADDER,
+            ADDER_DEFS,
+            "(n_A s).setWidth 33 + (n_B s).setWidth 33⟩",
+            "(n_A s).setWidth 33 + (n_B s).setWidth 33 + 1⟩",
+        ),
+        // The source is claimed never valid.
+        (ADDER, ADDER_DEFS, "⟨n_start s,", "⟨false,"),
+        // The last stage drops the carry.
+        (
+            ADDER,
+            ADDER_DEFS,
+            "def data3 (s : State) := BitVec.ofBool (n_Co s) ++ n_S s",
+            "def data3 (s : State) := BitVec.ofBool false ++ n_S s",
+        ),
+        // A stage's stall condition is claimed never, then always, to hold.
+        (cpu, cpu_defs, stall, "def stall1 (s : State) := false"),
+        (cpu, cpu_defs, stall, "def stall1 (s : State) := true"),
+    ] {
+        let good = std::fs::read_to_string(defs).unwrap();
+        assert!(good.contains(from), "stale mutation: {from}");
+        std::fs::write(&file, good.replace(from, to)).unwrap();
+        let out = arch()
+            .arg(source)
+            .arg("--defs")
+            .arg(&file)
+            .output()
+            .unwrap();
+        let ok = out.status.success();
+        let log = report(out);
+        assert!(!ok && !log.contains("PROVED"), "accepted {to}: {log}");
+    }
 }
 
 #[test]
