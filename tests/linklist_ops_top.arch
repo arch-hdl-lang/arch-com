@@ -1,0 +1,59 @@
+// LinkOps (tests/linklist_ops.arch) inside a parent that passes every port
+// through. A `req_ready` of the list depends on the other ops' `req_valid` in
+// the same cycle, so the parent's evaluation has to settle through the list.
+module LinkOpsTop
+  port clk: in Clock<SysDomain>;
+  port rst: in Reset<Sync>;
+  port alloc_req_valid: in Bool;
+  port alloc_req_ready: out Bool;
+  port alloc_resp_valid: out Bool;
+  port alloc_resp_handle: out UInt<3>;
+  port free_req_valid: in Bool;
+  port free_req_ready: out Bool;
+  port free_req_handle: in UInt<3>;
+  port insert_head_req_valid: in Bool;
+  port insert_head_req_ready: out Bool;
+  port insert_head_req_data: in UInt<8>;
+  port insert_head_resp_valid: out Bool;
+  port insert_head_resp_handle: out UInt<3>;
+  port insert_tail_req_valid: in Bool;
+  port insert_tail_req_ready: out Bool;
+  port insert_tail_req_data: in UInt<8>;
+  port insert_tail_resp_valid: out Bool;
+  port insert_tail_resp_handle: out UInt<3>;
+  port delete_head_req_valid: in Bool;
+  port delete_head_req_ready: out Bool;
+  port delete_head_resp_valid: out Bool;
+  port delete_head_resp_data: out UInt<8>;
+  port empty: out Bool;
+  port full: out Bool;
+  port length: out UInt<4>;
+  inst u: LinkOps
+    clk <- clk;
+    rst <- rst;
+    alloc_req_valid <- alloc_req_valid;
+    alloc_req_ready -> alloc_req_ready;
+    alloc_resp_valid -> alloc_resp_valid;
+    alloc_resp_handle -> alloc_resp_handle;
+    free_req_valid <- free_req_valid;
+    free_req_ready -> free_req_ready;
+    free_req_handle <- free_req_handle;
+    insert_head_req_valid <- insert_head_req_valid;
+    insert_head_req_ready -> insert_head_req_ready;
+    insert_head_req_data <- insert_head_req_data;
+    insert_head_resp_valid -> insert_head_resp_valid;
+    insert_head_resp_handle -> insert_head_resp_handle;
+    insert_tail_req_valid <- insert_tail_req_valid;
+    insert_tail_req_ready -> insert_tail_req_ready;
+    insert_tail_req_data <- insert_tail_req_data;
+    insert_tail_resp_valid -> insert_tail_resp_valid;
+    insert_tail_resp_handle -> insert_tail_resp_handle;
+    delete_head_req_valid <- delete_head_req_valid;
+    delete_head_req_ready -> delete_head_req_ready;
+    delete_head_resp_valid -> delete_head_resp_valid;
+    delete_head_resp_data -> delete_head_resp_data;
+    empty -> empty;
+    full -> full;
+    length -> length;
+  end inst u
+end module LinkOpsTop

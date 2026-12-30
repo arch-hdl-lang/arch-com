@@ -357,9 +357,8 @@ pub fn run(args: Args) -> Result<()> {
             let summary = if shape.pool {
                 format!(
                     "(depth {}, width {}) via Lean, for requests that meet Linklist.Env \
-                     (alloc, free, an accepted insert and a finishing delete in different \
-                     cycles; no insert in flight with a delete while one word is stored; \
-                     free only of a held handle): reset, slot ownership, status flags that count list nodes \
+                     (free only of a held handle): reset, one op at a time, slot ownership, \
+                     status flags that count list nodes \
                      apart from held handles, alloc of an unheld slot, two-cycle responses, \
                      conservation and ordered payloads from accepted inserts to delete responses",
                     shape.depth, shape.width

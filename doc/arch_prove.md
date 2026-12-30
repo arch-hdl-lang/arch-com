@@ -2220,10 +2220,10 @@ reset. Each is rejected with a counterexample, at depth 4 and at depth 6.
 **Scope.** This is one proof run per depth, with the same proof text, and
 not one theorem for all depths: the solver still reads the memories of the
 depth at hand. There is no fairness theorem: nothing is proved about a delete
-eventually being requested. Linklists with any other op set keep their
-sequential controllers and are not covered. Their controllers share the free
-count and head registers in the same way, so overlapping ops on them are
-unverified.
+eventually being requested. Linklists with any other op set are not covered, apart
+from the shapes in the sections below. They run one state-changing op at a
+time (spec §12.3a), which is tested against a reference model in both
+simulators and proved only for the `alloc` and `free` shape.
 
 ### Queues that share the pool with `alloc` and `free`
 
@@ -2246,44 +2246,38 @@ request appends the slot at the front of the free list, and a `free` request
 removes the handle it names. The theorems below are stated against that
 list.
 
-**What the surroundings must do.** Unlike the two-op queue, this proof holds
-only for runs whose requests meet `Linklist.Env` in every cycle. `arch prove`
-prints the condition in its `PROVED` line. In each cycle:
+**One op at a time.** This op set is not one of the queue or stack shapes whose ops
+overlap, so its `req_ready` outputs let one state-changing op run at a time
+(spec §12.3a): an op is accepted only while no insert or delete is in
+flight, and in a tie `alloc` is accepted before `free`, `free` before an
+insert, and an insert before a delete. `Linklist.quiet` proves from the RTL
+alone, for every state and every value of the request pins, the Bool
+`Linklist.Quiet`:
 
-- At most one of these happens: an `alloc` is accepted, a `free` is
-  requested, an insert is accepted, a delete finishes (the cycle after it is
-  accepted). Each of the four writes the free count and a free-list pointer,
-  and the emitted controllers do not combine their writes.
-- While exactly one word is stored (`length == 1`), an insert and a delete
-  are not accepted in the same cycle, and a delete is not accepted in the
-  cycle after an insert is accepted. In the first case the delete removes the
-  node the insert links behind, and in the second the insert is the first
-  node and the head register is still being written.
-- A `free` names a handle that is held: one that is in `Linklist.allocated`.
-  The RTL acts on `free_req_valid` alone, whatever the handle and whether or
-  not `free_req_ready` is high; for a held handle it is always high.
+- At most one of these happens in a cycle: an `alloc` is accepted, a `free`
+  is accepted, an insert is accepted, a delete finishes (the cycle after it
+  is accepted). Each of the four writes the free count and a free-list
+  pointer.
+- While exactly one word is stored, an insert and a delete are not accepted
+  in the same cycle, and a delete is not accepted in the cycle after an
+  insert is accepted.
 
-`Linklist.Env` is the conjunction of the first two items, a Bool over the
-request pins named `Linklist.Quiet`, and the third.
+Until the controllers took turns this was a condition on the caller, and the
+RTL lost words, returned a slot twice or miscounted on runs that broke it
+(#1291). The regression removes one term of the ready logic at a time from
+the emitted text (six mutations, one for each way two of the ops can meet),
+and each makes an obligation fail with a counterexample.
 
-The condition is stricter than ready/valid: `delete_head_req_ready` is high
-in both cycles the second item excludes. Each clause of `Linklist.Quiet` is
-necessary for this proof: with any one removed, the step obligation fails
-with a counterexample. For the third item the solver sees the held handles
-only as a count, so the regression checks the weaker form of it: with a
-`free` allowed while no handle is held, the step obligation fails with a
+**What the surroundings must do.** One thing is left, `Linklist.Env`, and
+`arch prove` prints it in its `PROVED` line: an accepted `free` names a
+handle that is held, one that is in `Linklist.allocated`. The solver sees the
+held handles only as a count, so the regression checks the weaker form: with
+a `free` allowed while no handle is held, the step obligation fails with a
 counterexample. That the freed handle is one of the held ones is a premise
 of the list induction, which prints no counterexample. The earlier form of
 this proof, which gave the solver the held set as a bit mask, did fail with
 a counterexample at depths 3 and 4 when a `free` could name a handle that was
 not held.
-
-Everything else may overlap: an `alloc` or `free` with the acceptance of a
-delete or the second cycle of an insert, and an insert with a delete when the
-list holds no word or more than one. Runs that break the condition are
-outside the theorem, and the emitted RTL is wrong on some of them: it loses
-words, returns a slot twice, or miscounts. That is a limit of the RTL,
-measured with a reference model in both simulators, not of the proof.
 
 **What is proved,** for every run from reset that meets the condition:
 
@@ -2293,10 +2287,11 @@ measured with a reference model in both simulators, not of the proof.
 - **Status.** `Linklist.status` states that `length` is the number of stored
   words and `empty` is `length == 0`, whatever is held; that `full` is high
   exactly when the stored words and the held handles together fill the pool;
-  that `alloc` is ready exactly when they do not, and an insert exactly when
-  they do not and no insert is busy; that a delete is ready exactly when no
-  delete is busy and a word is stored; and that `free` is ready exactly when
-  a slot is in use.
+  and when each op is ready. All four need no insert or delete in flight.
+  `alloc` is then ready exactly when the pool is not full; `free` when no
+  `alloc` is accepted and a slot is in use; an insert when neither is
+  accepted and the pool is not full; a delete when none of the three is
+  accepted and a word is stored.
 - **Held handles.** `Linklist.held_handles` states that the count used in
   `status` is the length of `Linklist.allocated`, that every held handle is
   below `DEPTH`, and that the free entries, the linked nodes, a slot awaiting
@@ -2317,12 +2312,10 @@ of the free list to the held list.
 **The defect this proof was written for.** Before the list's nodes were
 counted apart from the pool, `empty`, `length`, the delete ready and the test
 for the first node all read the free count, which also counts held handles.
-With requests fully spaced, which meets the condition above, `alloc`, then
+With requests fully spaced, `alloc`, then
 `insert_tail(x)`, then `delete_head` returned a word other than `x` and put
 the held slot back on the free list. Each of those four reads, put back alone
-in the emitted text, makes an obligation fail with a counterexample: the
-three status reads fail `Linklist.flags`, and the first-node test and the
-delete guard fail the step obligation. Further mutations
+in the emitted text, makes an obligation fail with a counterexample. Further mutations
 cover the pool side: `full` computed from the list alone, an `alloc` that
 answers with the head, a `free` that returns the head, an inverted word and
 a wrong successor.
