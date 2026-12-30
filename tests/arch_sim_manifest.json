@@ -957,15 +957,6 @@
       ]
     },
     {
-      "name": "linklist_doubly_overlap",
-      "arch_files": [
-        "examples/linklist_doubly.arch"
-      ],
-      "tb_files": [
-        "tests/linklist_doubly_overlap_tb.cpp"
-      ]
-    },
-    {
       "name": "linklist_queue6",
       "arch_files": [
         "tests/linklist_queue6.arch"

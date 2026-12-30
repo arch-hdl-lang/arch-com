@@ -3902,12 +3902,14 @@ Three shapes are exempt because their two ops may overlap in every phase, and th
 
 **12.3b Handles: `insert_after` and `delete`**
 
-`insert_after(h)` links a new node behind node `h`, and `delete(h)` unlinks node `h` and returns its slot to the pool. On a multi-head list both take `req_head_idx`, the chain that `h` is on. `h` must be a node of that chain. A handle held through `alloc`, a freed handle or a node of another chain is an error of the caller: `insert_after` with one, and `delete` with one on a doubly linked list, leave the list in an undefined state.
+`insert_after(h)` links a new node behind node `h`, and `delete(h)` unlinks node `h` and returns its slot to the pool. On a multi-head list both take `req_head_idx`, the chain that `h` is on. `h` must be a node of that chain. A handle held through `alloc`, a freed handle or a node of another chain is an error of the caller, reported like an index out of bounds (below).
 
 - **`delete` on `kind doubly`** unlinks through the node's `prev` link. The response comes two cycles after the accept.
 - **`delete` on `kind singly`** has no link back, so the controller walks from the head to the node before `h`, one node per cycle. `latency: 2` is the shortest case, the head or the second node; a node further down takes one more cycle for each node between the head and the node before it, up to `DEPTH` cycles. The answer is the `resp_valid` pulse. While the walk runs the op is in flight and no other state-changing op is accepted.
 - **A singly linked `delete` whose handle is not on the chain** reaches the tail without finding it. The list is left unchanged and `resp_valid` still pulses. It is reported like an index out of bounds: `arch sim` aborts with `ARCH-ERROR: <List>.delete_req_handle: handle N is not on the chain`, and the emitted SV carries the assertion `_auto_bound_delete`.
+- **`insert_after`, or a doubly linked `delete`, whose handle is not on the chain.** The hardware keeps no record of which slot is on which chain, so it acts on the handle as given and the list is left in an undefined state. The request is caught in simulation and formal runs instead: `arch sim` aborts with `ARCH-ERROR: <List>.<op>_req_handle: handle N is not on the chain`, and the emitted SV carries the assertions `_auto_bound_insert_after` and `_auto_bound_delete`. Both check a record of the chain each slot is on. The record exists for checking only: in the SV it sits inside `synopsys translate_off/on` and adds no synthesized logic.
 - `insert_after` on the last node makes the new node the tail.
+- `insert_after_req_ready` is low while the chain has no node, so a request on an empty chain waits.
 
 **The tail register.** `track tail: true` asks for a tail register. The compiler also keeps one, whatever the declaration says, when an op cannot be built without knowing the last node: `insert_tail`, `delete`, and `insert_after` on a list with `prev` links.
 
@@ -4027,7 +4029,7 @@ Three shapes are exempt because their two ops may overlap in every phase, and th
 
 - `length` is the number of list nodes and `empty` is `length == 0`. An insert counts from the cycle its request is accepted, a delete from the cycle its response is valid. Handles held through `alloc` are not counted.
 - `full` means the pool has no free slot, whether the slots are list nodes or allocated handles. `alloc_req_ready` and the insert `req_ready` follow the pool.
-- `delete_head_req_ready` (and `delete_req_ready`) is high only when the list has a node.
+- `delete_head_req_ready` (and `delete_req_ready`) is high only when the list has a node. `insert_after_req_ready` needs both a free slot and a node.
 
 A list with no `alloc` op, and a list with only `alloc`/`free`, have one population, so there `length`, `empty` and `full` all describe it.
 

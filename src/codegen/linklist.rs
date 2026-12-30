@@ -339,8 +339,19 @@ impl<'a> Codegen<'a> {
                 // rather than "pool has any entries". Insert ops still
                 // gate on the shared free list (full pool = stall).
                 let cond = match on.as_str() {
-                    "alloc" | "insert_head" | "insert_tail" | "insert_after" => {
+                    "alloc" | "insert_head" | "insert_tail" => {
                         format!("{guard}!(_fl_cnt == '0)")
+                    }
+                    // A slot to take, and a node to insert after.
+                    "insert_after" => {
+                        let some = if multi_head {
+                            format!("(_length_r[{on}_req_head_idx] != '0)")
+                        } else if list_len {
+                            "(_len_r != '0)".to_string()
+                        } else {
+                            "!(_fl_cnt == CNT_W'(DEPTH))".to_string()
+                        };
+                        format!("{guard}!(_fl_cnt == '0) && {some}")
                     }
                     "free" => {
                         format!("{guard}!(_fl_cnt == CNT_W'(DEPTH))")
@@ -663,6 +674,88 @@ impl<'a> Codegen<'a> {
             self.line(&format!(
                 "  else $fatal(1, \"BOUNDS VIOLATION: {n}._auto_bound_delete\");"
             ));
+            self.sva_region_end();
+            self.line("");
+        }
+
+        // `insert_after` and a doubly linked `delete` act on the handle they
+        // are given without a way to tell whether it is a node of the chain.
+        // Which slot is on which chain is recorded here for checking only,
+        // outside synthesis: a request with a handle that is not on its chain
+        // fails an assertion, and `arch sim` aborts on it.
+        let checked: Vec<&str> = all_ops
+            .iter()
+            .map(|op| op.name.name.as_str())
+            .filter(|on| *on == "insert_after" || (*on == "delete" && is_doubly))
+            .collect();
+        if serial && !checked.is_empty() {
+            let rst_active = Codegen::rst_active_from_ports(&l.ports);
+            let disable = rst_active
+                .map(|r| format!(" disable iff ({r})"))
+                .unwrap_or_default();
+            self.sva_region_begin();
+            self.line("logic _ll_chk_on [0:DEPTH-1];");
+            if multi_head {
+                self.line("logic [HEAD_IDX_W-1:0] _ll_chk_head [0:DEPTH-1];");
+            }
+            self.line(&format!("always_ff @({ff_sens}) begin"));
+            self.indent += 1;
+            self.line(&format!("if ({rst_cond}) begin"));
+            self.indent += 1;
+            self.line("for (int i = 0; i < DEPTH; i++) _ll_chk_on[i] <= 1'b0;");
+            self.indent -= 1;
+            self.line("end else begin");
+            self.indent += 1;
+            for op in all_ops {
+                let on = op.name.name.as_str();
+                let slot = "_fl_mem[_fl_rdp[HANDLE_W-1:0]]";
+                match on {
+                    "insert_head" | "insert_tail" | "insert_after" => {
+                        if multi_head {
+                            self.line(&format!("if (_ll_go_{on}) begin"));
+                            self.indent += 1;
+                            self.line(&format!("_ll_chk_on[{slot}] <= 1'b1;"));
+                            self.line(&format!("_ll_chk_head[{slot}] <= {on}_req_head_idx;"));
+                            self.indent -= 1;
+                            self.line("end");
+                        } else {
+                            self.line(&format!("if (_ll_go_{on}) _ll_chk_on[{slot}] <= 1'b1;"));
+                        }
+                    }
+                    "delete_head" => {
+                        let head = if multi_head {
+                            format!("_head_r[{on}_req_head_idx]")
+                        } else {
+                            "_head_r".to_string()
+                        };
+                        self.line(&format!("if (_ll_go_{on}) _ll_chk_on[{head}] <= 1'b0;"));
+                    }
+                    // A slot returned with `free` is no node either.
+                    "delete" | "free" => {
+                        self.line(&format!(
+                            "if (_ll_go_{on}) _ll_chk_on[{on}_req_handle] <= 1'b0;"
+                        ));
+                    }
+                    _ => {}
+                }
+            }
+            self.indent -= 1;
+            self.line("end");
+            self.indent -= 1;
+            self.line("end");
+            for on in &checked {
+                let same = if multi_head {
+                    format!(" && _ll_chk_head[{on}_req_handle] == {on}_req_head_idx")
+                } else {
+                    String::new()
+                };
+                self.line(&format!(
+                    "_auto_bound_{on}: assert property (@(posedge {clk_name}){disable} _ll_go_{on} |-> _ll_chk_on[{on}_req_handle]{same})"
+                ));
+                self.line(&format!(
+                    "  else $fatal(1, \"BOUNDS VIOLATION: {n}._auto_bound_{on}\");"
+                ));
+            }
             self.sva_region_end();
             self.line("");
         }

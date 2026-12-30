@@ -242,13 +242,14 @@ Not checked: rules using `##N` or a `|=>` below the top of the rule, and `past` 
 
 ### Runtime bounds checking (always on)
 
-Out-of-range access is a hard-abort in arch sim, no flag needed. Five cases:
+Out-of-range access is a hard-abort in arch sim, no flag needed. Six cases:
 
 - `Vec<T, N>` indexing: `vec[i]` with `i >= N` → `ARCH-ERROR: <vec>: index N out of bounds [0..N)` + `abort()`.
 - Bit-select on scalar: `val[i]` on `UInt<W>`/`SInt<W>` with `i >= W` → same pattern.
 - Variable part-select: `val[start +: W]` with `start + W > W_base`, or `val[start -: W]` with `start < W-1` or `start >= W_base` → same.
 - `linklist` head index: a request with `req_head_idx >= NUM_HEADS` (possible when `NUM_HEADS` is not a power of two) → `ARCH-ERROR: <List>.<op>_req_head_idx: index N out of bounds [0..NUM_HEADS)` + `abort()`; SV mirror `_auto_bound_head.<op>`.
 - `linklist` handle of a singly linked `delete`: a handle that is not on the chain (the walk from the head reaches the tail) → `ARCH-ERROR: <List>.delete_req_handle: handle N is not on the chain` + `abort()`; SV mirror `_auto_bound_delete`.
+- `linklist` handle of an `insert_after` or a doubly linked `delete`: a handle that is not a node of the chain named by the request (held through `alloc`, freed, or on another chain) → the same `ARCH-ERROR: <List>.<op>_req_handle: handle N is not on the chain` + `abort()`; SV mirrors `_auto_bound_insert_after` and `_auto_bound_delete`. The check uses a record of which slot is on which chain that exists for checking only (inside `translate_off/on` in the SV); synthesized hardware does not refuse the request.
 
 Compile-time constant indices are verified by the type checker, so only runtime indices carry the check. The abort is unconditional (not flag-gated) because out-of-bounds is an error, not a lint.
 

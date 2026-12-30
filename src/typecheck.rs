@@ -12333,6 +12333,19 @@ pub fn linklist_keeps_tail(l: &crate::ast::LinklistDecl) -> bool {
             ))
 }
 
+/// Whether a list has an op that acts on a handle it cannot verify in
+/// hardware: `insert_after`, and `delete` where the node is unlinked through
+/// its `prev` link. The backends record which slot is on which chain, for
+/// checking only, and report a handle that is not on its chain.
+pub fn linklist_checks_handles(l: &crate::ast::LinklistDecl) -> bool {
+    let has = |n: &str| l.ops.iter().any(|op| op.name.name == n);
+    let doubly = matches!(
+        l.kind,
+        crate::ast::LinklistKind::Doubly | crate::ast::LinklistKind::CircularDoubly
+    );
+    has("insert_after") || (has("delete") && doubly)
+}
+
 /// A stack of exactly `insert_head` and `delete_head` on one singly linked
 /// chain. Each op counts in the cycle its request is accepted, and a delete
 /// accepted in the same cycle as an insert goes first. Both backends let the
