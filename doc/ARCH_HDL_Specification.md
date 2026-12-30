@@ -3890,6 +3890,8 @@ Every operation on a linklist has a latency declaration --- the number of clock 
 - A request is acted on only when it is accepted. A state-changing op declared without a `req_ready` port has no way to see that it was not, so declare the port.
 - `next`, `prev`, `read_data` and `write_data` are not held back; they read or write the slot they name in any cycle.
 
+A parent cannot close a loop through this path. The compiler already treats every output of a linklist as depending on every input in the same cycle, so parent `comb` logic or a `let` that leads from a list output (such as a `req_ready`) to an input of the same list (such as a `req_valid`) is rejected as a combinational feedback cycle. Register the output first.
+
 Three shapes are exempt because their two ops may overlap in every phase, and their `req_ready` does not depend on the other op. All are `kind singly` with exactly two ops, both with latency 2:
 
 - a queue, `insert_tail` and `delete_head` with `track tail: true`, single-head;

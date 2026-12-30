@@ -24,8 +24,7 @@ impl<'a> Codegen<'a> {
         let multi_head = num_heads > 1;
         // A queue of exactly `insert_tail` and `delete_head` on one singly
         // linked chain lets the two ops overlap in every phase. `arch prove`
-        // checks this shape, so it gets the overlap handling below. Other
-        // op sets keep their sequential controllers unchanged.
+        // checks this shape, so it gets the overlap handling below.
         let queue_pair = crate::typecheck::linklist_queue_pair(l);
         let multi_queue = crate::typecheck::linklist_multi_queue(l);
         let stack_pair = crate::typecheck::linklist_stack_pair(l);
