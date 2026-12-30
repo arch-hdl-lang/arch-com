@@ -282,36 +282,13 @@ fn linklist_pool_proofs_and_mutations() {
     let tmp = tempfile::tempdir().unwrap();
     let four = include_str!("linklist_alloc_queue.arch");
     let mut cases = vec![("tests/linklist_alloc_queue.arch".to_string(), 4, 8)];
-    for (depth, width) in [
-        (2, 1),
-        (3, 8),
-        (6, 8),
-        (8, 32),
-        (LINKLIST_POOL_MAX_DEPTH, 8),
-    ] {
-        let file = tmp.path().join(format!("pool{depth}.arch"));
-        std::fs::write(&file, linklist_pool(four, depth, width)).unwrap();
-        cases.push((file.to_str().unwrap().to_string(), depth, width));
+    // One-bit handles and payload, counts that fill their register (3 and
+    // 7), and a depth that is not a power of two.
+    for (depth, width) in [(2, 1), (3, 8), (6, 8), (7, 8), (8, 32)] {
+        cases.push(generated_linklist_pool(tmp.path(), four, depth, width));
     }
     for (source, depth, width) in &cases {
-        let out = arch()
-            .args([source.as_str(), "--out-dir"])
-            .arg(tmp.path().join(format!("Pool{depth}")))
-            .output()
-            .unwrap();
-        let ok = out.status.success();
-        let log = report(out);
-        assert!(
-            ok && log.contains(&format!("PROVED AllocQueue (depth {depth}, width {width})"))
-                && log.contains("for requests that meet Linklist.Env")
-                && log.contains("Linklist.ordered_payloads")
-                && log.contains("Linklist.conservation")
-                && log.contains("Linklist.status")
-                && log.contains("Linklist.responses")
-                && log.contains("Linklist.allocation")
-                && !log.contains("sorryAx"),
-            "{log}"
-        );
+        prove_linklist_pool(tmp.path(), source, *depth, *width);
     }
     let dir = tmp.path().join("Pool4");
     let pool = "(_fl_cnt == CNT_W'(DEPTH))";
@@ -370,7 +347,7 @@ fn linklist_pool_proofs_and_mutations() {
         "_head_r <= _next_mem[_ctrl_delete_head_slot];",
         "_head_r <= _next_mem[_head_r + 1'b1];",
     );
-    // The condition on the requests has no clause the RTL does not need.
+    // The condition on the request pins has no clause the RTL does not need.
     for clause in [
         "!(allocBeat s && freeBeat s) &&",
         "!(allocBeat s && putBeat s) &&",
@@ -378,23 +355,78 @@ fn linklist_pool_proofs_and_mutations() {
         "!(freeBeat s && putBeat s) &&",
         "!(freeBeat s && deleting s) &&",
         "!(putBeat s && deleting s) &&",
-        "!(putBeat s && takeBeat s && depth s == 1) &&",
-        "!(takeBeat s && inserting s && depth s == 1) &&",
+        "!(putBeat s && accept s && depth s == 1) &&",
+        "&&\n  !(accept s && inserting s && depth s == 1)",
     ] {
-        reject_weaker_env(&dir, clause, "");
+        reject_weaker_env(&dir, "def Quiet ", "def Safe ", clause, "");
     }
-    reject_weaker_env(&dir, "&& held a (freed s)", "");
-    // With three slots a two-bit handle can name a slot that does not exist.
-    reject_weaker_env(&tmp.path().join("Pool3"), "inPool (freed s) &&", "");
+    // A free with no handle held. The step statement sees the held handles
+    // only as a count; that the freed handle is one of them is used by the
+    // list induction, which has no counterexample to print.
+    reject_weaker_env(
+        &dir,
+        "theorem transfer ",
+        "theorem flags ",
+        "(some : freeBeat s = true → n ≠ 0)",
+        "(some : True)",
+    );
 }
 
-// Remove one clause of the condition on the requests and check the proof
-// again on the unchanged RTL. Every clause must be needed.
-fn reject_weaker_env(dir: &std::path::Path, clause: &str, weaker: &str) {
+// The largest accepted depth and a wide payload at a depth that is not a
+// power of two. Kept apart from the mutation test because the last one takes
+// minutes and several GB.
+#[test]
+#[ignore = "requires Yosys and the Lean toolchain pinned in proofs/lean_yosys"]
+fn linklist_pool_large_depths() {
+    let tmp = tempfile::tempdir().unwrap();
+    let four = include_str!("linklist_alloc_queue.arch");
+    for (depth, width) in [(37, 64), (LINKLIST_POOL_MAX_DEPTH, 8)] {
+        let (source, depth, width) = generated_linklist_pool(tmp.path(), four, depth, width);
+        prove_linklist_pool(tmp.path(), &source, depth, width);
+    }
+}
+
+fn generated_linklist_pool(
+    tmp: &std::path::Path,
+    four: &str,
+    depth: u32,
+    width: u32,
+) -> (String, u32, u32) {
+    let file = tmp.join(format!("pool{depth}.arch"));
+    std::fs::write(&file, linklist_pool(four, depth, width)).unwrap();
+    (file.to_str().unwrap().to_string(), depth, width)
+}
+
+fn prove_linklist_pool(tmp: &std::path::Path, source: &str, depth: u32, width: u32) {
+    let out = arch()
+        .args([source, "--out-dir"])
+        .arg(tmp.join(format!("Pool{depth}")))
+        .output()
+        .unwrap();
+    let ok = out.status.success();
+    let log = report(out);
+    assert!(
+        ok && log.contains(&format!("PROVED AllocQueue (depth {depth}, width {width})"))
+            && log.contains("for requests that meet Linklist.Env")
+            && log.contains("Linklist.ordered_payloads")
+            && log.contains("Linklist.conservation")
+            && log.contains("Linklist.status")
+            && log.contains("Linklist.held_handles")
+            && log.contains("Linklist.responses")
+            && log.contains("Linklist.allocation")
+            && !log.contains("sorryAx"),
+        "{log}"
+    );
+}
+
+// Weaken one part of what the proof asks of the requests, between two marks
+// in the proof text, and check the proof again on the unchanged RTL. Every
+// part must be needed: the solver must find a counterexample.
+fn reject_weaker_env(dir: &std::path::Path, from: &str, to: &str, clause: &str, weaker: &str) {
     let file = dir.join("Linklist.lean");
     let proof = std::fs::read_to_string(&file).unwrap();
-    let start = proof.find("def Env ").unwrap();
-    let end = start + proof[start..].find("def distinct").unwrap();
+    let start = proof.find(from).unwrap();
+    let end = start + proof[start..].find(to).unwrap();
     assert_eq!(proof[start..end].matches(clause).count(), 1, "{clause}");
     let changed = format!(
         "{}{}{}",
@@ -862,7 +894,7 @@ fn prove_linklist_queue(
 
 const LINKLIST_MAX_DEPTH: u32 = 128;
 
-const LINKLIST_POOL_MAX_DEPTH: u32 = 12;
+const LINKLIST_POOL_MAX_DEPTH: u32 = 128;
 
 // The depth-four pool fixture with another depth and payload width.
 fn linklist_pool(four: &str, depth: u32, width: u32) -> String {
@@ -1244,11 +1276,14 @@ fn pipeline_rtl_proofs_and_mutations() {
         ),
         ("tests/pipeline_stalled.arch", "StalledPipe"),
     ] {
-        let out = arch()
-            .args([source, "--out-dir"])
-            .arg(tmp.path().join(name))
-            .output()
-            .unwrap();
+        // A pipeline that computes ships its payload definitions beside it.
+        let defs = source.replace(".arch", ".defs.lean");
+        let mut run = arch();
+        run.args([source, "--out-dir"]).arg(tmp.path().join(name));
+        if std::path::Path::new(&defs).exists() {
+            run.args(["--defs", &defs]);
+        }
+        let out = run.output().unwrap();
         let ok = out.status.success();
         let log = report(out);
         assert!(
@@ -1303,6 +1338,110 @@ fn pipeline_rtl_proofs_and_mutations() {
         "out_valid",
         "commit_valid_r",
     );
+}
+
+const ADDER: &str = "tests/cvdp/pipelined_adder_32bit.arch";
+const ADDER_DEFS: &str = "tests/cvdp/pipelined_adder_32bit.defs.lean";
+
+// These fail before Yosys or Lean run.
+#[test]
+fn defs_file_is_checked_before_proving() {
+    let tmp = tempfile::tempdir().unwrap();
+    let good = std::fs::read_to_string(ADDER_DEFS).unwrap();
+    let file = tmp.path().join("defs.lean");
+    for (text, reason) in [
+        (
+            format!("{good}axiom cheat : False\n"),
+            "may hold only def and abbrev, found `axiom cheat : False`",
+        ),
+        (
+            good.replace(
+                "def datapath (s _t : State) :=",
+                "def datapath (s _t : State) := sorry --",
+            ),
+            "found `sorry`",
+        ),
+        (
+            format!("{good}theorem clear : True := trivial\n"),
+            "may hold only def and abbrev",
+        ),
+        (
+            format!("{good}set_option maxRecDepth 2\n"),
+            "may hold only def and abbrev",
+        ),
+        (good.replace("def data2 ", "def other "), "missing data2"),
+        (String::new(), "found nothing"),
+    ] {
+        std::fs::write(&file, text).unwrap();
+        let out = arch().arg(ADDER).arg("--defs").arg(&file).output().unwrap();
+        let ok = out.status.success();
+        let log = report(out);
+        assert!(!ok && log.contains(reason), "{reason}: {log}");
+    }
+    // No design is recognised by name: a computing pipeline needs the file.
+    for source in [ADDER, "examples/cpu_pipeline.arch"] {
+        let out = arch().arg(source).output().unwrap();
+        let ok = out.status.success();
+        let log = report(out);
+        assert!(!ok && log.contains("--defs describing the"), "{log}");
+    }
+    // Only a pipeline without wait stages takes the file.
+    for source in [
+        "tests/linklist_queue.arch",
+        "tests/pipeline_wait_stage.arch",
+    ] {
+        let out = arch()
+            .args([source, "--defs", ADDER_DEFS])
+            .output()
+            .unwrap();
+        let ok = out.status.success();
+        let log = report(out);
+        assert!(!ok && log.contains("--defs"), "{log}");
+    }
+}
+
+#[test]
+#[ignore = "requires Yosys and the Lean toolchain pinned in proofs/lean_yosys"]
+fn defs_that_misdescribe_the_pipeline_are_rejected() {
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("defs.lean");
+    let cpu = "examples/cpu_pipeline.arch";
+    let cpu_defs = "examples/cpu_pipeline.defs.lean";
+    let stall = "def stall1 (s : State) := hazard s";
+    for (source, defs, from, to) in [
+        // The offered sum is off by one.
+        (
+            ADDER,
+            ADDER_DEFS,
+            "(n_A s).setWidth 33 + (n_B s).setWidth 33⟩",
+            "(n_A s).setWidth 33 + (n_B s).setWidth 33 + 1⟩",
+        ),
+        // The source is claimed never valid.
+        (ADDER, ADDER_DEFS, "⟨n_start s,", "⟨false,"),
+        // The last stage drops the carry.
+        (
+            ADDER,
+            ADDER_DEFS,
+            "def data3 (s : State) := BitVec.ofBool (n_Co s) ++ n_S s",
+            "def data3 (s : State) := BitVec.ofBool false ++ n_S s",
+        ),
+        // A stage's stall condition is claimed never, then always, to hold.
+        (cpu, cpu_defs, stall, "def stall1 (s : State) := false"),
+        (cpu, cpu_defs, stall, "def stall1 (s : State) := true"),
+    ] {
+        let good = std::fs::read_to_string(defs).unwrap();
+        assert!(good.contains(from), "stale mutation: {from}");
+        std::fs::write(&file, good.replace(from, to)).unwrap();
+        let out = arch()
+            .arg(source)
+            .arg("--defs")
+            .arg(&file)
+            .output()
+            .unwrap();
+        let ok = out.status.success();
+        let log = report(out);
+        assert!(!ok && !log.contains("PROVED"), "accepted {to}: {log}");
+    }
 }
 
 #[test]

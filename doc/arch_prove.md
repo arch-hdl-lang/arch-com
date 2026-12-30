@@ -1553,8 +1553,9 @@ For ARCH source edits rerun `arch prove` to emit fresh RTL.
 ```sh
 cargo build --bin arch
 target/debug/arch prove examples/simple_pipeline.arch
-target/debug/arch prove examples/cpu_pipeline.arch
-target/debug/arch prove tests/cvdp/pipelined_adder_32bit.arch
+target/debug/arch prove examples/cpu_pipeline.arch --defs examples/cpu_pipeline.defs.lean
+target/debug/arch prove tests/cvdp/pipelined_adder_32bit.arch \
+  --defs tests/cvdp/pipelined_adder_32bit.defs.lean
 target/debug/arch prove tests/pipeline_stalled.arch --out-dir pipe-proof
 ```
 
@@ -1586,13 +1587,48 @@ the payload guarantee.
 | Pipeline | Payload contract |
 | --- | --- |
 | Registered copies, including `SimplePipe` and `StalledPipe` | Every bit from the UInt input through the output, plus any direct final valid assignment |
-| [CpuPipe](../proofs/lean_yosys/Prove/CpuPayload.lean.in) | PC, destination and write intent through writeback. Separate local checks cover decode operand capture, forwarding, addition, writeback data and suppression of invalid writes |
-| [pipelined_adder_32bit](../proofs/lean_yosys/Prove/AdderPayload.lean.in) | For each `start`, the full 33-bit unsigned sum including carry, reconstructed at each stage from partial bytes and remaining operands. `done` agrees with final validity |
+| Any pipeline without wait stages, with `--defs FILE` | Whatever `FILE` defines as the word in each stage. See below |
 
-The CPU and adder contracts are selected by pipeline and stage names. The
-CPU check follows the example's hazard and ALU equations. It does not
-establish ISA correctness or model an external register file. For other
-pipelines the CLI infers a chain of one direct register copy per stage,
+#### Describing a computing pipeline with `--defs`
+
+A pipeline whose stages compute has no payload the CLI can infer, and
+without `--defs` it is refused. `--defs FILE` passes Lean definitions kept
+beside the design that say which word each stage holds. The compiler knows
+no design by name. For an `n`-stage pipeline the file defines, over the
+imported `State` and its `n_<signal>` accessors:
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `Word` | a type | The word a transaction carries |
+| `source` | `State → Packet Word` | The word offered to the first stage and whether it is valid |
+| `data0` .. `data{n-1}` | `State → Word` | The word stage `i` holds, expressed in the final word's terms |
+| `datapath` | `State → State → Prop` | Extra facts about one clock step, proved with the stage links (`True` if none) |
+| `stall{i}` (optional) | `State → Bool` | Stage `i`'s own stall condition, when the source expression is outside what the CLI translates |
+
+Helper definitions are allowed. The same four theorems are then proved
+about that word. Lean checks each definition against the RTL, so a file
+that misdescribes a stage fails, as the test does with a sum that is off
+by one. **The file is part of the claim.** The `PROVED` line names it,
+and a definition that says little (a one-bit `Word`, a `datapath` of
+`True`) proves correspondingly little.
+
+The file may hold only `def` and `abbrev` declarations, each starting its
+own line. Proof text, `sorry`, axioms, attributes, notation, macros,
+options, strings and block comments are rejected before Lean runs. The
+definitions are emitted inside their own namespace, so a helper cannot
+replace a name the generic proof uses. After Lean succeeds, the axioms it
+reports are checked against a fixed list.
+
+Two files ship as examples:
+
+| File | Word |
+| --- | --- |
+| [cpu_pipeline.defs.lean](../examples/cpu_pipeline.defs.lean) | PC, destination and write intent through writeback. `datapath` adds decode operand capture, forwarding, addition, writeback data and suppression of invalid writes. `stall1` is the load-use hazard |
+| [pipelined_adder_32bit.defs.lean](../tests/cvdp/pipelined_adder_32bit.defs.lean) | For each `start`, the full 33-bit unsigned sum including carry, reconstructed at each stage from partial bytes and remaining operands. `datapath` says `done` agrees with final validity |
+
+The CPU file follows the example's hazard and ALU equations. It does not
+establish ISA correctness or model an external register file. Without
+`--defs` the CLI infers a chain of one direct register copy per stage,
 with a direct final output. Widths can be literal or a constant parameter
 with a literal default (2–1024 bits). The first stage can assign `valid_r`
 explicitly, otherwise every advancing cycle accepts a word. Stall, flush
@@ -2200,15 +2236,15 @@ A `linklist` with exactly `op alloc`, `op free`, `op insert_tail` and
 `op delete_head`, in that order, is the same queue with a second user of its
 pool: `alloc` takes a slot by handle without linking it and `free` returns
 one. The other conditions are those of the queue above, with one-cycle
-`alloc` and `free` and a literal `DEPTH` from 2 to 12. `read_data`,
+`alloc` and `free` and a literal `DEPTH` from 2 to 128. `read_data`,
 `write_data` and the other ops are still refused: `write_data` can change a
 stored word, which the payload theorem does not model.
 
 **The held handles.** Which handles are held is not RTL state. The proof
-follows it in `Linklist.allocated`, one bit per slot: set when an `alloc`
-request is accepted, for the slot at the front of the free list, and cleared
-when a `free` request names it. The theorems below are stated against that
-set.
+follows it in `Linklist.allocated`, a list of handles: an accepted `alloc`
+request appends the slot at the front of the free list, and a `free` request
+removes the handle it names. The theorems below are stated against that
+list.
 
 **What the surroundings must do.** Unlike the two-op queue, this proof holds
 only for runs whose requests meet `Linklist.Env` in every cycle. `arch prove`
@@ -2223,15 +2259,24 @@ prints the condition in its `PROVED` line. In each cycle:
   cycle after an insert is accepted. In the first case the delete removes the
   node the insert links behind, and in the second the insert is the first
   node and the head register is still being written.
-- A `free` names a handle below `DEPTH` that is held. The RTL acts on
-  `free_req_valid` alone, whatever the handle and whether or not
-  `free_req_ready` is high; for a held handle it is always high.
+- A `free` names a handle that is held: one that is in `Linklist.allocated`.
+  The RTL acts on `free_req_valid` alone, whatever the handle and whether or
+  not `free_req_ready` is high; for a held handle it is always high.
+
+`Linklist.Env` is the conjunction of the first two items, a Bool over the
+request pins named `Linklist.Quiet`, and the third.
 
 The condition is stricter than ready/valid: `delete_head_req_ready` is high
-in both cycles the second item excludes. Each clause is necessary for this
-proof. With any one removed, at depth 3 and at depth 4, an obligation fails
-with a counterexample (the bound on the freed handle only at depth 3, where
-a two-bit handle can name a slot that does not exist).
+in both cycles the second item excludes. Each clause of `Linklist.Quiet` is
+necessary for this proof: with any one removed, the step obligation fails
+with a counterexample. For the third item the solver sees the held handles
+only as a count, so the regression checks the weaker form of it: with a
+`free` allowed while no handle is held, the step obligation fails with a
+counterexample. That the freed handle is one of the held ones is a premise
+of the list induction, which prints no counterexample. The earlier form of
+this proof, which gave the solver the held set as a bit mask, did fail with
+a counterexample at depths 3 and 4 when a `free` could name a handle that was
+not held.
 
 Everything else may overlap: an `alloc` or `free` with the acceptance of a
 delete or the second cycle of an insert, and an insert with a delete when the
@@ -2252,11 +2297,22 @@ measured with a reference model in both simulators, not of the proof.
   they do not and no insert is busy; that a delete is ready exactly when no
   delete is busy and a word is stored; and that `free` is ready exactly when
   a slot is in use.
+- **Held handles.** `Linklist.held_handles` states that the count used in
+  `status` is the length of `Linklist.allocated`, that every held handle is
+  below `DEPTH`, and that the free entries, the linked nodes, a slot awaiting
+  its link and the held handles form one list in which no handle occurs
+  twice. So a held handle is never a list node and is never held twice.
 - **Allocation.** `Linklist.allocation` states that an accepted `alloc` is
   answered in the next cycle with a handle below `DEPTH` that was not held,
-  and that it is held from then on. The invariant states that held handles,
-  free entries, linked nodes and a slot awaiting its link are pairwise
-  distinct, so a held handle is never a list node.
+  and that it is held from then on.
+
+**How it is proved.** In two parts, as for the queue above. The solver proves
+`Linklist.transfer`, what one step does to each register, to one arbitrary
+slot and to one arbitrary free-list entry, with the held handles given only
+as a count. The list invariant `Linklist.Inv` and its induction are written
+in Lean and are the same text at every depth; a `free` moves one handle from
+the held list to the back of the free list, and an `alloc` moves the front
+of the free list to the held list.
 
 **The defect this proof was written for.** Before the list's nodes were
 counted apart from the pool, `empty`, `length`, the delete ready and the test
@@ -2266,31 +2322,42 @@ With requests fully spaced, which meets the condition above, `alloc`, then
 the held slot back on the free list. Each of those four reads, put back alone
 in the emitted text, makes an obligation fail with a counterexample: the
 three status reads fail `Linklist.flags`, and the first-node test and the
-delete guard fail the step obligation with a handle held. Further mutations
+delete guard fail the step obligation. Further mutations
 cover the pool side: `full` computed from the list alone, an `alloc` that
 answers with the head, a `free` that returns the head, an inverted word and
 a wrong successor.
 
-**Depth.** This proof still has the earlier form of the queue proof: it names
-the i-th node for every i and states that all pairs of slot owners differ, so
-its cost grows with the square of the depth, and each held handle adds a case
-per slot. It has not been moved to the list induction of the two-op queue, so
-its limit is far lower. Measured one proof at a time, wall time and peak memory
-for the whole `arch prove` run, with other proofs running on the machine:
+**Depth.** Measured one proof at a time, wall time, CPU time and peak memory
+for the whole `arch prove` run. The machine was running other jobs (load
+average 60 to 75), so the wall times are high:
 
-| `DEPTH` | payload bits | wall time | peak memory |
-|---|---|---|---|
-| 2 | 1 | 10 s | 1.5 GB |
-| 3 | 8 | 10 s | 1.5 GB |
-| 4 | 8 | 10 s | 1.5 GB |
-| 6 | 8 | 21 s | 1.8 GB |
-| 8 | 32 | 65 s | 2.2 GB |
-| 12 | 8 | 316 s (117 s CPU) | 2.8 GB |
-| 16 | 64 | 1306 s (333 s CPU) | 4.0 GB |
+| `DEPTH` | payload bits | wall time | CPU time | peak memory |
+|---|---|---|---|---|
+| 2 | 1 | 6 s | 5 s | 1.5 GB |
+| 3 | 8 | 8 s | 6 s | 1.5 GB |
+| 4 | 8 | 8 s | 6 s | 1.5 GB |
+| 6 | 8 | 11 s | 7 s | 1.5 GB |
+| 7 | 8 | 13 s | 7 s | 1.5 GB |
+| 8 | 32 | 14 s | 7 s | 1.5 GB |
+| 16 | 8 | 18 s | 11 s | 1.6 GB |
+| 32 | 8 | 27 s | 20 s | 1.8 GB |
+| 37 | 64 | 24 s | 26 s | 2.1 GB |
+| 64 | 8 | 51 s | 45 s | 2.6 GB |
+| 100 | 8 | 257 s | 140 s | 3.8 GB |
+| 127 | 64 | 335 s | 243 s | 5.2 GB |
+| 128 | 8 | 328 s | 230 s | 4.7 GB |
+| 128 | 64 | 466 s | 254 s | 4.9 GB |
 
-Depth 16 proved, but used more than half of the 600 s solver budget in CPU
-time on a loaded machine, so depths above 12 are refused before any tool
-runs. Depths 13 to 15 were not measured.
+The step obligation has a 600 s solver budget. The largest run above took
+466 s of wall time for the whole proof under that load, so on a machine
+loaded more heavily the budget can run out at depths near 128. Depths above
+128 were not measured and are refused before any tool runs.
+
+An earlier form of this proof named the i-th node for every i, stated that
+all pairs of slot owners differ, and gave the solver the held handles as a
+bit mask. Its cost grew with the square of the depth: 316 s of wall time at
+depth 12 and 1306 s at depth 16, where it used more than half of the solver
+budget, so its limit was 12.
 
 **Not covered.** Overlapping requests outside the condition, the six-op
 example `examples/linklist_basic.arch`, doubly linked lists and

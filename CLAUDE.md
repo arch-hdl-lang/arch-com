@@ -234,9 +234,11 @@ A sibling flag `--check-uninit-ram` does the same for RAM cells — per-cell val
 
 ### Rule checking (`assert` / `assume` / `cover`, on by default)
 
-`arch sim` checks every same-cycle `assert` and `assume` in a `module` at each rising clock edge while reset is inactive, on the values from before the edge (the sampling point of the emitted `assert property`). A false rule prints `ARCH-ERROR: ASSERTION FAILED: Module.rule` (`ASSUMPTION FAILED` for `assume`) and aborts. `cover` hits are counted and printed at exit as `ARCH-COVER: Module.rule: hit N times` / `never hit`. Turn it off with `--no-asserts`.
+`arch sim` checks every `assert` and `assume` in a `module` at each rising clock edge while reset is inactive, on the values from before the edge (the sampling point of the emitted `assert property`). A false rule prints `ARCH-ERROR: ASSERTION FAILED: Module.rule` (`ASSUMPTION FAILED` for `assume`) and aborts. `cover` hits are counted and printed at exit as `ARCH-COVER: Module.rule: hit N times` / `never hit`. Turn it off with `--no-asserts`.
 
-Not checked: rules using `past` / `rose` / `fell` / `|=>` / `##N` (a note names them when the model is built), rules inside `fsm` / `pipeline` / other non-`module` constructs, the compiler's auto-emitted assertions, and thread-bearing modules under `--thread-sim parallel`. Use Verilator `--assert` on the emitted SV for those.
+`past`, `rose`, `fell` and a top-level `a |=> b` are checked too. Their histories sample at every rising edge (in reset as well) and start at zero, as Verilator's `$past` does; an edge in reset drops a pending `|=>` check.
+
+Not checked: rules using `##N` or a `|=>` below the top of the rule, and `past` of a >64-bit value or a Vec / struct / enum / float / call result (a note names them when the model is built), rules inside `fsm` / `pipeline` / other non-`module` constructs, the compiler's auto-emitted assertions, and thread-bearing modules under `--thread-sim parallel`. Use Verilator `--assert` on the emitted SV for those.
 
 ### Runtime bounds checking (always on)
 

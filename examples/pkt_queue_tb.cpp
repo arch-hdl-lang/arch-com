@@ -61,8 +61,6 @@ static uint32_t pop() {
 }
 
 int main() {
-    memset(&dut, 0, sizeof(dut));
-
     // ── Reset ───────────────────────────────────────────────────────────────
     reset();
     CHECK(dut.empty  == 1, "empty after reset");
