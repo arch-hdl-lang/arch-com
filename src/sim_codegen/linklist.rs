@@ -311,7 +311,9 @@ impl<'a> SimCodegen<'a> {
 
         // ── Implementation ────────────────────────────────────────────────────
         let mut cpp = String::new();
-        cpp.push_str(&format!("#include \"{class}.h\"\n\n"));
+        cpp.push_str(&format!(
+            "#include \"{class}.h\"\n#include <cstdio>\n#include <cstdlib>\n\n"
+        ));
         // eval(): edge detection lives inside eval_posedge() so that when
         // a parent module calls _inst_q.eval_posedge() directly, the
         // sub-instance still gates correctly on its own clock edge.
@@ -364,6 +366,11 @@ impl<'a> SimCodegen<'a> {
                     "free" => format!("(_fl_cnt != {depth})"),
                     "insert_tail" | "insert_head" | "insert_after" => {
                         format!("(!_ctrl_{on}_busy && _fl_cnt != 0)")
+                    }
+                    // An index that names no head must not read past the
+                    // array; a request with one aborts at the clock edge.
+                    "delete_head" | "delete" if multi_head && !num_heads.is_power_of_two() => {
+                        format!("(!_ctrl_{on}_busy && {on}_req_head_idx < {num_heads} && _length_r[{on}_req_head_idx] != 0)")
                     }
                     "delete_head" | "delete" if multi_head => {
                         format!("(!_ctrl_{on}_busy && _length_r[{on}_req_head_idx] != 0)")
@@ -433,6 +440,20 @@ impl<'a> SimCodegen<'a> {
             }
         }
         cpp.push_str("  } else {\n");
+        // A NUM_HEADS that is not a power of two leaves `req_head_idx` values
+        // that name no head. A request with one is out of bounds, as a `Vec`
+        // index would be; the SV backend emits the matching assertion.
+        if multi_head && !num_heads.is_power_of_two() {
+            for op in &l.ops {
+                let on = &op.name.name;
+                if !op.ports.iter().any(|p| p.name.name == "req_head_idx") {
+                    continue;
+                }
+                cpp.push_str(&format!(
+                    "    if ({on}_req_valid && {on}_req_head_idx >= {num_heads}) {{\n      fprintf(stderr, \"ARCH-ERROR: {name}.{on}_req_head_idx: index %u out of bounds [0..{num_heads})\\n\", (unsigned){on}_req_head_idx);\n      fflush(nullptr);\n      abort();\n    }}\n"
+                ));
+            }
+        }
         for op in &l.ops {
             let on = &op.name.name;
             if op.ports.iter().any(|p| p.name.name == "resp_valid") {

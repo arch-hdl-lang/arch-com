@@ -242,11 +242,12 @@ Not checked: rules using `##N` or a `|=>` below the top of the rule, and `past` 
 
 ### Runtime bounds checking (always on)
 
-Out-of-range access is a hard-abort in arch sim, no flag needed. Three cases:
+Out-of-range access is a hard-abort in arch sim, no flag needed. Four cases:
 
 - `Vec<T, N>` indexing: `vec[i]` with `i >= N` → `ARCH-ERROR: <vec>: index N out of bounds [0..N)` + `abort()`.
 - Bit-select on scalar: `val[i]` on `UInt<W>`/`SInt<W>` with `i >= W` → same pattern.
 - Variable part-select: `val[start +: W]` with `start + W > W_base`, or `val[start -: W]` with `start < W-1` or `start >= W_base` → same.
+- `linklist` head index: a request with `req_head_idx >= NUM_HEADS` (possible when `NUM_HEADS` is not a power of two) → `ARCH-ERROR: <List>.<op>_req_head_idx: index N out of bounds [0..NUM_HEADS)` + `abort()`; SV mirror `_auto_bound_head.<op>`.
 
 Compile-time constant indices are verified by the type checker, so only runtime indices carry the check. The abort is unconditional (not flag-gated) because out-of-bounds is an error, not a lint.
 
