@@ -3881,6 +3881,23 @@ Every operation on a linklist has a latency declaration --- the number of clock 
   **length**            0 cycles              0 cycles              Combinational from length counter register
   --------------------------------------------------------------------------------------------------------------
 
+**12.3a Overlapping Operations**
+
+`alloc`, `free`, `insert_head`, `insert_tail`, `insert_after`, `delete_head` and `delete` change the free list or a chain. A linklist runs **one of them at a time**:
+
+- An op is accepted (`req_valid && req_ready`) only while no such op is in flight. An op with latency 2 is in flight for the cycle after it is accepted.
+- When several are requested in the same cycle, the op **declared first** in the linklist is accepted and the others see `req_ready` low. `req_ready` of an op therefore depends, in the same cycle, on `req_valid` of the ops declared before it. Declare first the op that must not wait; an op whose request is held high can keep the ops declared after it waiting.
+- A request is acted on only when it is accepted. A state-changing op declared without a `req_ready` port has no way to see that it was not, so declare the port.
+- `next`, `prev`, `read_data` and `write_data` are not held back; they read or write the slot they name in any cycle.
+
+A parent cannot close a loop through this path. The compiler already treats every output of a linklist as depending on every input in the same cycle, so parent `comb` logic or a `let` that leads from a list output (such as a `req_ready`) to an input of the same list (such as a `req_valid`) is rejected as a combinational feedback cycle. Register the output first.
+
+Three shapes are exempt because their two ops may overlap in every phase, and their `req_ready` does not depend on the other op. All are `kind singly` with exactly two ops, both with latency 2:
+
+- a queue, `insert_tail` and `delete_head` with `track tail: true`, single-head;
+- the same queue with `NUM_HEADS` above 1;
+- a stack, `insert_head` and `delete_head`, single-head, whose order for overlapping ops is given in §12.4.
+
 **12.4 Declaration --- Singly-Linked Queue**
 
 +-----------------------------------------------------------------------------+

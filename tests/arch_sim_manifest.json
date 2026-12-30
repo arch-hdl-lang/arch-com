@@ -821,6 +821,61 @@
       ]
     },
     {
+      "name": "linklist_ops",
+      "arch_files": [
+        "tests/linklist_ops.arch"
+      ],
+      "tb_files": [
+        "tests/linklist_ops_tb.cpp"
+      ]
+    },
+    {
+      "name": "linklist_ops_heads",
+      "arch_files": [
+        "tests/linklist_ops_heads.arch"
+      ],
+      "tb_files": [
+        "tests/linklist_ops_heads_tb.cpp"
+      ]
+    },
+    {
+      "name": "linklist_ops_heads3",
+      "arch_files": [
+        "tests/linklist_ops_heads3.arch"
+      ],
+      "tb_files": [
+        "tests/linklist_ops_heads3_tb.cpp"
+      ]
+    },
+    {
+      "name": "linklist_ops_top",
+      "arch_files": [
+        "tests/linklist_ops.arch",
+        "tests/linklist_ops_top.arch"
+      ],
+      "tb_files": [
+        "tests/linklist_ops_top_tb.cpp"
+      ]
+    },
+    {
+      "name": "linklist_ops_all",
+      "arch_files": [
+        "tests/linklist_ops_all.arch"
+      ],
+      "tb_files": [
+        "tests/linklist_ops_all_tb.cpp"
+      ]
+    },
+    {
+      "name": "linklist_doubly_overlap",
+      "arch_files": [
+        "examples/linklist_doubly.arch"
+      ],
+      "tb_files": [
+        "tests/linklist_doubly_overlap_tb.cpp"
+      ]
+    },
+    {
       "name": "linklist_queue6",
       "arch_files": [
         "tests/linklist_queue6.arch"

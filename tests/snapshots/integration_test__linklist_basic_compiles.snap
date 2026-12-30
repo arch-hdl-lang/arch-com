@@ -65,11 +65,23 @@ module TaskQueue #(
   assign length = _len_r;
   
   // req_ready: combinational
-  assign alloc_req_ready = !(_fl_cnt == '0);
+  // One state-changing op at a time; the op declared first wins a tie.
+  logic _ll_idle;
+  assign _ll_idle = !(_ctrl_delete_head_busy);
+  logic _ll_rdy_alloc, _ll_go_alloc;
+  assign _ll_rdy_alloc = _ll_idle && !(_fl_cnt == '0);
+  assign _ll_go_alloc = alloc_req_valid && _ll_rdy_alloc;
+  assign alloc_req_ready = _ll_rdy_alloc;
   assign alloc_resp_valid = _ctrl_alloc_resp_v;
   assign alloc_resp_handle = _ctrl_alloc_resp_handle;
-  assign free_req_ready = !(_fl_cnt == CNT_W'(DEPTH));
-  assign delete_head_req_ready = !_ctrl_delete_head_busy && (_len_r != '0);
+  logic _ll_rdy_free, _ll_go_free;
+  assign _ll_rdy_free = _ll_idle && !(_ll_go_alloc) && !(_fl_cnt == CNT_W'(DEPTH));
+  assign _ll_go_free = free_req_valid && _ll_rdy_free;
+  assign free_req_ready = _ll_rdy_free;
+  logic _ll_rdy_delete_head, _ll_go_delete_head;
+  assign _ll_rdy_delete_head = _ll_idle && !(_ll_go_alloc || _ll_go_free) && (_len_r != '0);
+  assign _ll_go_delete_head = delete_head_req_valid && _ll_rdy_delete_head;
+  assign delete_head_req_ready = _ll_rdy_delete_head;
   assign delete_head_resp_valid = _ctrl_delete_head_resp_v;
   assign delete_head_resp_data = _ctrl_delete_head_resp_data;
   
@@ -95,7 +107,7 @@ module TaskQueue #(
       _ctrl_delete_head_resp_v <= 1'b0;
       
       // ── alloc ─────────────────────────────────────────
-      if (alloc_req_valid && !(_fl_cnt == '0)) begin
+      if (_ll_go_alloc) begin
         _fl_rdp <= _fl_rdp_nxt;
         _fl_cnt <= _fl_cnt - 1'b1;
         _ctrl_alloc_resp_v <= 1'b1;
@@ -103,14 +115,14 @@ module TaskQueue #(
       end
       
       // ── free ─────────────────────────────────────────
-      if (free_req_valid) begin
+      if (_ll_go_free) begin
         _fl_mem[_fl_wrp[HANDLE_W-1:0]] <= free_req_handle;
         _fl_wrp <= _fl_wrp_nxt;
         _fl_cnt <= _fl_cnt + 1'b1;
       end
       
       // ── delete_head ─────────────────────────────────────────
-      if (!_ctrl_delete_head_busy && delete_head_req_valid && (_len_r != '0)) begin
+      if (_ll_go_delete_head) begin
         _ctrl_delete_head_resp_data <= _data_mem[_head_r];
         _ctrl_delete_head_slot      <= _head_r;
         _ctrl_delete_head_busy <= 1'b1;

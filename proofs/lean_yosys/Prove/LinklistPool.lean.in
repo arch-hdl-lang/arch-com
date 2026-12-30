@@ -53,10 +53,11 @@ def heldWord (s : State) : Word := word (n__ctrl_delete_head_resp_data s)
 def reqData (s : State) : Word := word (n_insert_tail_req_data s)
 def respData (s : State) : Word := word (n_delete_head_resp_data s)
 def allocBeat (s : State) := n_alloc_req_valid s && n_alloc_req_ready s
--- The RTL acts on a free request whether or not it is ready.
-def freeBeat (s : State) := n_free_req_valid s
+def freeBeat (s : State) := n_free_req_valid s && n_free_req_ready s
 def putBeat (s : State) := n_insert_tail_req_valid s && n_insert_tail_req_ready s
 def accept (s : State) : Bool := n_delete_head_req_valid s && n_delete_head_req_ready s
+-- No insert or delete is in flight.
+def idle (s : State) : Bool := !inserting s && !deleting s
 -- A slot leaves the front of the free list, or one joins its back.
 def take (s : State) : Bool := putBeat s || allocBeat s
 def give (s : State) : Bool := deleting s || freeBeat s
@@ -65,10 +66,10 @@ def first (s : State) : Bool := linked s - bit (deleting s) == 0
 -- Slots in use: stored items and `n` held handles.
 def used (s : State) (n : Index) : Wide := (depth s).setWidth @WIDE@ + n.setWidth @WIDE@
 
-/-- What the proof asks of the request pins in one cycle, apart from which
-    handle is freed. The emitted controllers each write the free list, so two
-    of them must not move it at one clock edge. While one word is stored, an
-    insert and a delete must not be in flight together. -/
+/-- One op at a time. The emitted controllers each write the free list, so
+    two of them must not move it at one clock edge, and an insert and a
+    delete must not be in flight together. The ready outputs see to it:
+    `quiet` below proves this of every state, whatever the request pins. -/
 def Quiet (s : State) : Bool :=
   @ENV@
 
@@ -94,6 +95,12 @@ theorem level {s : State} {n : Index} (bound : Safe s n) :
   bv_decide
 
 theorem pool0 : inPool (0 : Handle) = true := by decide
+
+/-- The controllers accept one op at a time, in every state. -/
+theorem quiet (s : State) : Quiet s = true := by
+  cases s
+  unfold_rtl
+  bv_decide
 
 variable {s t : State} {n : Index}
 theorem clear (step : s_t s t) (on : reset s = true) (j k : Index) :
@@ -147,15 +154,20 @@ theorem transfer (step : s_t s t) (off : reset s = false) (bound : Safe s n)
   bv_decide (config := {timeout := 600})
 
 -- `length` and `empty` follow the list; `full` and the taking ops follow the pool.
+-- An op is ready while none is in flight and no op declared before it is accepted.
 theorem flags (bound : Safe s n) :
     (depth s).ule @DEPTH@ = true ∧
     n_length s = depth s ∧
     (n_empty s = true ↔ depth s = 0) ∧
     (n_full s = true ↔ used s n = @DEPTH@) ∧
-    (n_alloc_req_ready s = true ↔ used s n ≠ @DEPTH@) ∧
-    (n_insert_tail_req_ready s = true ↔ (inserting s = false ∧ used s n ≠ @DEPTH@)) ∧
-    (n_delete_head_req_ready s = true ↔ (deleting s = false ∧ depth s ≠ 0)) ∧
-    (n_free_req_ready s = true ↔ used s n ≠ 0) := by
+    (n_alloc_req_ready s = true ↔ (idle s = true ∧ used s n ≠ @DEPTH@)) ∧
+    (n_free_req_ready s = true ↔
+      (idle s = true ∧ allocBeat s = false ∧ (cnt s).setWidth @WIDE@ ≠ @DEPTH@)) ∧
+    (n_insert_tail_req_ready s = true ↔
+      (idle s = true ∧ allocBeat s = false ∧ freeBeat s = false ∧ used s n ≠ @DEPTH@)) ∧
+    (n_delete_head_req_ready s = true ↔
+      (idle s = true ∧ allocBeat s = false ∧ freeBeat s = false ∧ putBeat s = false ∧
+       depth s ≠ 0)) := by
   cases s
   unfold_rtl
   bv_decide (config := {timeout := 600})
@@ -263,11 +275,10 @@ def Inv (s : State) (a : List Handle) : Prop :=
   (nodes s ≠ [] → (nodes s).getLast? = some (tl s)) ∧
   (deleting s = true → held s = hd s ∧ heldWord s = data s (hd s))
 
-/-- What the proof asks of the surroundings in one cycle: `Quiet`, and a
-    freed handle is one that `alloc` returned and that has not been freed
-    since. -/
+/-- What the proof asks of the surroundings in one cycle: a freed handle is
+    one that `alloc` returned and that has not been freed since. -/
 def Env (s : State) (a : List Handle) : Prop :=
-  Quiet s = true ∧ (freeBeat s = true → freed s ∈ a)
+  freeBeat s = true → freed s ∈ a
 
 /-- The held handles after one cycle. -/
 def hold (s : State) (a : List Handle) : List Handle :=
@@ -288,7 +299,7 @@ theorem holds_ne (le : a.length ≤ @DEPTH@) {h : Handle} (m : h ∈ a) : holds 
 /-- The facts of one step from a state that meets the invariant. -/
 theorem facts (step : s_t s t) (off : reset s = false) (inv : Inv s a) (env : Env s a)
     (h : Handle) (j : Index) (pool : inPool h = true) : Law s t (holds a) h j :=
-  law step off inv.1 env.1 (fun f => holds_ne inv.2.1 (env.2 f)) h j pool
+  law step off inv.1 (quiet s) (fun f => holds_ne inv.2.1 (env f)) h j pool
 
 -- The count register may be exactly wide enough for the depth, so adding
 -- one needs room below the depth.
@@ -462,7 +473,7 @@ theorem slots_step (step : s_t s t) (off : reset s = false) (inv : Inv s a) (env
   have pe : pend t = if putBeat s then [freeSlot s 0] else [] := by
     simp only [pend, c0.insEq, c0.frEq]
     cases putBeat s <;> simp
-  obtain ⟨al, fb, pt⟩ := apart env.1
+  obtain ⟨al, fb, pt⟩ := apart (quiet s)
   apply List.perm_iff_count.mpr
   intro x
   have k1 := congrArg (List.count x) fs
@@ -471,7 +482,7 @@ theorem slots_step (step : s_t s t) (off : reset s = false) (inv : Inv s a) (env
       List.count x (if freeBeat s then a.erase (freed s) else a) := by
     cases f : freeBeat s
     · simp
-    · have p := (List.perm_cons_erase (env.2 f)).count_eq x
+    · have p := (List.perm_cons_erase (env f)).count_eq x
       rw [← List.singleton_append, List.count_append] at p
       simpa using p
   simp only [slots, hold, pe, ns, List.count_append] at k1 k2 ⊢
@@ -490,18 +501,18 @@ theorem inv_step (step : s_t s t) (off : reset s = false) (inv : Inv s a) (env :
   have c0 := c 0 0 pool0
   have own0 := slots_nodup inv
   obtain ⟨ctl, le, own, pool, last, hd'⟩ := inv
-  obtain ⟨al, fb, pt⟩ := apart env.1
+  obtain ⟨al, fb, pt⟩ := apart (quiet s)
   have own' : (slots t ++ hold s a).Nodup := p1.symm.nodup own
   have pool' : ∀ h, h ∈ slots t ++ hold s a → inPool h = true := fun h m => pool h (p1.subset m)
   -- The number of held handles follows the count the solver was given.
   have size : (hold s a).length = a.length + (allocBeat s).toNat - (freeBeat s).toNat := by
     simp only [hold, List.length_append]
     cases ab : allocBeat s <;> cases f : freeBeat s <;> simp
-    · rw [List.length_erase_of_mem (env.2 f)]
+    · rw [List.length_erase_of_mem (env f)]
     · exact absurd (al ab).1 (by simp [f])
   have lt : a.length < @POW@ := by omega
   have pos : freeBeat s = true → a.length ≠ 0 := fun f e => by
-    have := List.length_pos_of_mem (env.2 f)
+    have := List.length_pos_of_mem (env f)
     omega
   have room : allocBeat s = true → a.length ≠ @DEPTH@ := fun ab e => by
     have r := c0.roomN ab
@@ -695,12 +706,18 @@ theorem status (r : Run x) (k : Nat) :
     n_length (atCycle x k) = depth (atCycle x k) ∧
     (n_empty (atCycle x k) = true ↔ depth (atCycle x k) = 0) ∧
     (n_full (atCycle x k) = true ↔ inUse x k = @DEPTH@) ∧
-    (n_alloc_req_ready (atCycle x k) = true ↔ inUse x k ≠ @DEPTH@) ∧
+    (n_alloc_req_ready (atCycle x k) = true ↔
+      (idle (atCycle x k) = true ∧ inUse x k ≠ @DEPTH@)) ∧
+    (n_free_req_ready (atCycle x k) = true ↔
+      (idle (atCycle x k) = true ∧ allocBeat (atCycle x k) = false ∧
+       (cnt (atCycle x k)).setWidth @WIDE@ ≠ @DEPTH@)) ∧
     (n_insert_tail_req_ready (atCycle x k) = true ↔
-      (inserting (atCycle x k) = false ∧ inUse x k ≠ @DEPTH@)) ∧
+      (idle (atCycle x k) = true ∧ allocBeat (atCycle x k) = false ∧
+       freeBeat (atCycle x k) = false ∧ inUse x k ≠ @DEPTH@)) ∧
     (n_delete_head_req_ready (atCycle x k) = true ↔
-      (deleting (atCycle x k) = false ∧ depth (atCycle x k) ≠ 0)) ∧
-    (n_free_req_ready (atCycle x k) = true ↔ inUse x k ≠ 0) :=
+      (idle (atCycle x k) = true ∧ allocBeat (atCycle x k) = false ∧
+       freeBeat (atCycle x k) = false ∧ putBeat (atCycle x k) = false ∧
+       depth (atCycle x k) ≠ 0)) :=
   flags (bound r k).1
 
 /-- The count in `status` is the number of held handles, and they are

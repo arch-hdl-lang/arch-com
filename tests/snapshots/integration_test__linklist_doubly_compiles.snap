@@ -64,7 +64,13 @@ module SchedList #(
   assign full   = (_fl_cnt == '0);
   
   // req_ready: combinational
-  assign alloc_req_ready = !(_fl_cnt == '0);
+  // One state-changing op at a time; the op declared first wins a tie.
+  logic _ll_idle;
+  assign _ll_idle = 1'b1;
+  logic _ll_rdy_alloc, _ll_go_alloc;
+  assign _ll_rdy_alloc = _ll_idle && !(_fl_cnt == '0);
+  assign _ll_go_alloc = alloc_req_valid && _ll_rdy_alloc;
+  assign alloc_req_ready = _ll_rdy_alloc;
   assign alloc_resp_valid = _ctrl_alloc_resp_v;
   assign alloc_resp_handle = _ctrl_alloc_resp_handle;
   assign next_resp_valid = _ctrl_next_resp_v;
@@ -91,7 +97,7 @@ module SchedList #(
       _ctrl_prev_resp_v <= 1'b0;
       
       // ── alloc ─────────────────────────────────────────
-      if (alloc_req_valid && !(_fl_cnt == '0)) begin
+      if (_ll_go_alloc) begin
         _fl_rdp <= _fl_rdp_nxt;
         _fl_cnt <= _fl_cnt - 1'b1;
         _ctrl_alloc_resp_v <= 1'b1;

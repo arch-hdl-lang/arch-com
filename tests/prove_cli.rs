@@ -303,16 +303,12 @@ fn linklist_pool_proofs_and_mutations() {
         "assign length = _len_r;",
         "assign length = CNT_W'(DEPTH) - _fl_cnt;",
     );
-    reject_mutation(
-        &dir,
-        "assign delete_head_req_ready = !_ctrl_delete_head_busy && (_len_r != '0);",
-        &format!("assign delete_head_req_ready = !_ctrl_delete_head_busy && !{pool};"),
-    );
     // A delete accepted on an empty list returns a held slot to the free list.
+    let earlier = "!(_ll_go_alloc || _ll_go_free || _ll_go_insert_tail)";
     reject_mutation(
         &dir,
-        "if (!_ctrl_delete_head_busy && delete_head_req_valid && (_len_r != '0)) begin",
-        &format!("if (!_ctrl_delete_head_busy && delete_head_req_valid && !{pool}) begin"),
+        &format!("assign _ll_rdy_delete_head = _ll_idle && {earlier} && (_len_r != '0);"),
+        &format!("assign _ll_rdy_delete_head = _ll_idle && {earlier} && !{pool};"),
     );
     // With a handle held, the first insert is not taken for the first node,
     // so the head register is not written and the delete returns another slot.
@@ -347,18 +343,42 @@ fn linklist_pool_proofs_and_mutations() {
         "_head_r <= _next_mem[_ctrl_delete_head_slot];",
         "_head_r <= _next_mem[_head_r + 1'b1];",
     );
-    // The condition on the request pins has no clause the RTL does not need.
-    for clause in [
-        "!(allocBeat s && freeBeat s) &&",
-        "!(allocBeat s && putBeat s) &&",
-        "!(allocBeat s && deleting s) &&",
-        "!(freeBeat s && putBeat s) &&",
-        "!(freeBeat s && deleting s) &&",
-        "!(putBeat s && deleting s) &&",
-        "!(putBeat s && accept s && depth s == 1) &&",
-        "&&\n  !(accept s && inserting s && depth s == 1)",
+    // One op at a time is the RTL's doing, proved as `Linklist.quiet`. Take
+    // one term out of the ready logic and two controllers write the free
+    // list, or an insert and a delete meet on a one-word list.
+    for (term, without) in [
+        // alloc and free in one cycle
+        (
+            "assign _ll_rdy_free = _ll_idle && !(_ll_go_alloc) &&",
+            "assign _ll_rdy_free = _ll_idle &&",
+        ),
+        // alloc and an accepted insert in one cycle
+        (
+            "assign _ll_rdy_insert_tail = _ll_idle && !(_ll_go_alloc || _ll_go_free) &&",
+            "assign _ll_rdy_insert_tail = _ll_idle && !(_ll_go_free) &&",
+        ),
+        // free and an accepted insert in one cycle
+        (
+            "assign _ll_rdy_insert_tail = _ll_idle && !(_ll_go_alloc || _ll_go_free) &&",
+            "assign _ll_rdy_insert_tail = _ll_idle && !(_ll_go_alloc) &&",
+        ),
+        // an insert and a delete accepted together
+        (
+            "assign _ll_rdy_delete_head = _ll_idle && !(_ll_go_alloc || _ll_go_free || _ll_go_insert_tail) &&",
+            "assign _ll_rdy_delete_head = _ll_idle && !(_ll_go_alloc || _ll_go_free) &&",
+        ),
+        // an op accepted while a delete finishes
+        (
+            "assign _ll_idle = !(_ctrl_insert_tail_busy || _ctrl_delete_head_busy);",
+            "assign _ll_idle = !(_ctrl_insert_tail_busy);",
+        ),
+        // an op accepted while an insert links its node
+        (
+            "assign _ll_idle = !(_ctrl_insert_tail_busy || _ctrl_delete_head_busy);",
+            "assign _ll_idle = !(_ctrl_delete_head_busy);",
+        ),
     ] {
-        reject_weaker_env(&dir, "def Quiet ", "def Safe ", clause, "");
+        reject_mutation(&dir, term, without);
     }
     // A free with no handle held. The step statement sees the held handles
     // only as a count; that the freed handle is one of them is used by the

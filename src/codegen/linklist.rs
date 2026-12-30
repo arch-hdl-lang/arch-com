@@ -24,8 +24,7 @@ impl<'a> Codegen<'a> {
         let multi_head = num_heads > 1;
         // A queue of exactly `insert_tail` and `delete_head` on one singly
         // linked chain lets the two ops overlap in every phase. `arch prove`
-        // checks this shape, so it gets the overlap handling below. Other
-        // op sets keep their sequential controllers unchanged.
+        // checks this shape, so it gets the overlap handling below.
         let queue_pair = crate::typecheck::linklist_queue_pair(l);
         let multi_queue = crate::typecheck::linklist_multi_queue(l);
         let stack_pair = crate::typecheck::linklist_stack_pair(l);
@@ -35,6 +34,11 @@ impl<'a> Codegen<'a> {
         // linked nodes in `_len_r`; `empty`, `length`, the delete ready and
         // the first-node test read that, and `full` stays the pool's.
         let list_len = crate::typecheck::linklist_counts_nodes(l);
+        // Every other op set runs one state-changing op at a time: an op is
+        // accepted only while none is in flight, and the op declared first
+        // wins a tie. Its controllers were written for one op alone, and two
+        // of them in one cycle assign the same free-list registers.
+        let serial = !queue_pair && !multi_queue && !stack_pair;
         let num_heads_expr = l
             .params
             .iter()
@@ -69,6 +73,20 @@ impl<'a> Codegen<'a> {
             matches!(
                 name,
                 "insert_head" | "insert_tail" | "insert_after" | "delete_head" | "delete"
+            )
+        };
+
+        // Ops that move the free list or the chain.
+        let changes_state = |name: &str| {
+            matches!(
+                name,
+                "alloc"
+                    | "free"
+                    | "insert_head"
+                    | "insert_tail"
+                    | "insert_after"
+                    | "delete_head"
+                    | "delete"
             )
         };
 
@@ -279,11 +297,29 @@ impl<'a> Codegen<'a> {
         // req_ready assigns (combinational: not busy and not full/empty as applicable)
         self.line("");
         self.line("// req_ready: combinational");
+        if serial {
+            let busy: Vec<String> = all_ops
+                .iter()
+                .filter(|op| changes_state(&op.name.name) && op.latency > 1)
+                .map(|op| format!("_ctrl_{}_busy", op.name.name))
+                .collect();
+            self.line("// One state-changing op at a time; the op declared first wins a tie.");
+            self.line("logic _ll_idle;");
+            if busy.is_empty() {
+                self.line("assign _ll_idle = 1'b1;");
+            } else {
+                self.line(&format!("assign _ll_idle = !({});", busy.join(" || ")));
+            }
+        }
+        let mut earlier: Vec<String> = Vec::new();
         for op in all_ops {
             let on = &op.name.name;
             let is_head_addr = head_addressed_op(on);
-            if op.ports.iter().any(|p| p.name.name == "req_ready") {
-                let guard = if op.latency > 1 {
+            let has_ready = op.ports.iter().any(|p| p.name.name == "req_ready");
+            if has_ready || (serial && changes_state(on)) {
+                let guard = if serial {
+                    String::new()
+                } else if op.latency > 1 {
                     format!("!_ctrl_{on}_busy && ")
                 } else {
                     String::new()
@@ -309,7 +345,30 @@ impl<'a> Codegen<'a> {
                     }
                     _ => format!("{guard}1'b1"),
                 };
-                self.line(&format!("assign {on}_req_ready = {cond};"));
+                if serial && changes_state(on) {
+                    // `_ll_rdy_<op>`: the op may be accepted in this cycle.
+                    // `_ll_go_<op>`: it is.
+                    let wins = if earlier.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" && !({})", earlier.join(" || "))
+                    };
+                    self.line(&format!("logic _ll_rdy_{on}, _ll_go_{on};"));
+                    self.line(&format!("assign _ll_rdy_{on} = _ll_idle{wins} && {cond};"));
+                    if op.ports.iter().any(|p| p.name.name == "req_valid") {
+                        self.line(&format!(
+                            "assign _ll_go_{on} = {on}_req_valid && _ll_rdy_{on};"
+                        ));
+                    } else {
+                        self.line(&format!("assign _ll_go_{on} = _ll_rdy_{on};"));
+                    }
+                    earlier.push(format!("_ll_go_{on}"));
+                    if has_ready {
+                        self.line(&format!("assign {on}_req_ready = _ll_rdy_{on};"));
+                    }
+                } else {
+                    self.line(&format!("assign {on}_req_ready = {cond};"));
+                }
             }
             // wire resp_valid output from register
             if op.ports.iter().any(|p| p.name.name == "resp_valid") {
@@ -389,14 +448,7 @@ impl<'a> Codegen<'a> {
                 let on = &op.name.name;
                 match on.as_str() {
                     "insert_head" | "insert_tail" | "insert_after" => {
-                        let idle = if op.latency > 1 || on != "insert_head" {
-                            format!("!_ctrl_{on}_busy && ")
-                        } else {
-                            String::new()
-                        };
-                        terms.push_str(&format!(
-                            " + CNT_W'({idle}{on}_req_valid && !(_fl_cnt == '0))"
-                        ));
+                        terms.push_str(&format!(" + CNT_W'(_ll_go_{on})"));
                     }
                     "delete_head" | "delete" => {
                         terms.push_str(&format!(" - CNT_W'(_ctrl_{on}_busy)"));
@@ -472,6 +524,7 @@ impl<'a> Codegen<'a> {
                 multi_queue,
                 stack_pair,
                 list_len,
+                serial,
             );
         }
         if list_len {
@@ -581,6 +634,7 @@ impl<'a> Codegen<'a> {
         multi_queue: bool,
         stack_pair: bool,
         list_len: bool,
+        serial: bool,
     ) {
         // Both queue shapes write the free count once, after the controllers.
         let one_count = queue_pair || multi_queue || stack_pair;
@@ -650,7 +704,9 @@ impl<'a> Codegen<'a> {
         match on.as_str() {
             "alloc" => {
                 // Latency-1: dequeue one slot from free list
-                let guard = if has_req_valid {
+                let guard = if serial {
+                    format!("_ll_go_{on}")
+                } else if has_req_valid {
                     format!("{on}_req_valid && !(_fl_cnt == '0)")
                 } else {
                     "1'b1".into()
@@ -670,7 +726,9 @@ impl<'a> Codegen<'a> {
             }
             "free" => {
                 // Latency-1: enqueue slot back onto free list
-                let guard = if has_req_valid {
+                let guard = if serial {
+                    format!("_ll_go_{on}")
+                } else if has_req_valid {
                     format!("{on}_req_valid")
                 } else {
                     "1'b1".into()
@@ -690,7 +748,11 @@ impl<'a> Codegen<'a> {
             "insert_head" => {
                 // Latency-2: alloc slot, write data, update head
                 if op.latency >= 2 {
-                    let guard = format!("!_ctrl_{on}_busy && {on}_req_valid && !(_fl_cnt == '0)");
+                    let guard = if serial {
+                        format!("_ll_go_{on}")
+                    } else {
+                        format!("!_ctrl_{on}_busy && {on}_req_valid && !(_fl_cnt == '0)")
+                    };
                     self.line(&format!("if ({guard}) begin"));
                     self.indent += 1;
                     let slot = format!("_fl_mem[_fl_rdp[HANDLE_W-1:0]]");
@@ -761,7 +823,11 @@ impl<'a> Codegen<'a> {
                 } else {
                     // Latency-1 shortcut (caller's responsibility to allow 2-cycle settling)
                     let slot = "_fl_mem[_fl_rdp[HANDLE_W-1:0]]";
-                    self.line(&format!("if ({on}_req_valid && !(_fl_cnt == '0)) begin"));
+                    if serial {
+                        self.line(&format!("if (_ll_go_{on}) begin"));
+                    } else {
+                        self.line(&format!("if ({on}_req_valid && !(_fl_cnt == '0)) begin"));
+                    }
                     self.indent += 1;
                     if has_req_data {
                         self.line(&format!("_data_mem[{slot}] <= {on}_req_data;"));
@@ -779,7 +845,11 @@ impl<'a> Codegen<'a> {
             }
             "insert_tail" => {
                 // Latency-2: alloc, write data, patch tail's next, update tail
-                let guard = format!("!_ctrl_{on}_busy && {on}_req_valid && !(_fl_cnt == '0)");
+                let guard = if serial {
+                    format!("_ll_go_{on}")
+                } else {
+                    format!("!_ctrl_{on}_busy && {on}_req_valid && !(_fl_cnt == '0)")
+                };
                 self.line(&format!("if ({guard}) begin"));
                 self.indent += 1;
                 let slot = "_fl_mem[_fl_rdp[HANDLE_W-1:0]]";
@@ -852,7 +922,11 @@ impl<'a> Codegen<'a> {
                 } else {
                     "!(_fl_cnt == CNT_W'(DEPTH))".to_string()
                 };
-                let guard = format!("!_ctrl_{on}_busy && {on}_req_valid && {pool_gate}");
+                let guard = if serial {
+                    format!("_ll_go_{on}")
+                } else {
+                    format!("!_ctrl_{on}_busy && {on}_req_valid && {pool_gate}")
+                };
                 self.line(&format!("if ({guard}) begin"));
                 self.indent += 1;
                 let head_r_accept = if queue_pair || stack_pair {
@@ -977,7 +1051,11 @@ impl<'a> Codegen<'a> {
             }
             "insert_after" => {
                 // Latency-2: alloc, write data+next link; cycle 2 patches after.next (and prev ptrs)
-                let guard = format!("!_ctrl_{on}_busy && {on}_req_valid && !(_fl_cnt == '0)");
+                let guard = if serial {
+                    format!("_ll_go_{on}")
+                } else {
+                    format!("!_ctrl_{on}_busy && {on}_req_valid && !(_fl_cnt == '0)")
+                };
                 self.line(&format!("if ({guard}) begin"));
                 self.indent += 1;
                 let slot = "_fl_mem[_fl_rdp[HANDLE_W-1:0]]";
@@ -1026,7 +1104,11 @@ impl<'a> Codegen<'a> {
             }
             "delete" => {
                 // Latency-2 (doubly): unlink by patching prev.next and next.prev
-                let guard = format!("!_ctrl_{on}_busy && {on}_req_valid");
+                let guard = if serial {
+                    format!("_ll_go_{on}")
+                } else {
+                    format!("!_ctrl_{on}_busy && {on}_req_valid")
+                };
                 self.line(&format!("if ({guard}) begin"));
                 self.indent += 1;
                 if has_req_handle {

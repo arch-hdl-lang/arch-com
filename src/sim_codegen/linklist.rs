@@ -332,7 +332,83 @@ impl<'a> SimCodegen<'a> {
             ));
         }
 
+        // Mirror of the SV backend: outside the queue shapes, one
+        // state-changing op is accepted at a time, and only while none is in
+        // flight; the op declared first wins a tie. `_ll_rdy_<op>` and
+        // `_ll_go_<op>` are computed from the state before the controllers
+        // run, as the SV computes them from the state sampled at the edge.
+        let serial = !crate::typecheck::linklist_queue_pair(l)
+            && !crate::typecheck::linklist_multi_queue(l)
+            && !crate::typecheck::linklist_stack_pair(l);
+        let changes_state = |name: &str| {
+            matches!(
+                name,
+                "alloc"
+                    | "free"
+                    | "insert_head"
+                    | "insert_tail"
+                    | "insert_after"
+                    | "delete_head"
+                    | "delete"
+            )
+        };
+        let mut ll_accept = String::new();
+        if serial {
+            let busy: Vec<String> = l
+                .ops
+                .iter()
+                .filter(|op| changes_state(&op.name.name) && op.latency > 1)
+                .map(|op| format!("_ctrl_{}_busy", op.name.name))
+                .collect();
+            if busy.is_empty() {
+                ll_accept.push_str("  bool _ll_idle = true;\n");
+            } else {
+                ll_accept.push_str(&format!("  bool _ll_idle = !({});\n", busy.join(" || ")));
+            }
+            let mut earlier: Vec<String> = Vec::new();
+            for op in &l.ops {
+                let on = &op.name.name;
+                if !changes_state(on) {
+                    continue;
+                }
+                let cond = match on.as_str() {
+                    "free" => format!("_fl_cnt != {depth}"),
+                    // An index that names no head must not read past the
+                    // array; a request with one aborts at the clock edge.
+                    "delete_head" | "delete" if multi_head && !num_heads.is_power_of_two() => {
+                        format!(
+                            "{on}_req_head_idx < {num_heads} && _length_r[{on}_req_head_idx] != 0"
+                        )
+                    }
+                    "delete_head" | "delete" if multi_head => {
+                        format!("_length_r[{on}_req_head_idx] != 0")
+                    }
+                    "delete_head" | "delete" if list_len => "_len_r != 0".to_string(),
+                    "delete_head" | "delete" => format!("_fl_cnt != {depth}"),
+                    _ => "_fl_cnt != 0".to_string(),
+                };
+                let wins = if earlier.is_empty() {
+                    String::new()
+                } else {
+                    format!(" && !({})", earlier.join(" || "))
+                };
+                ll_accept.push_str(&format!(
+                    "  bool _ll_rdy_{on} = _ll_idle{wins} && {cond};\n"
+                ));
+                if op.ports.iter().any(|p| p.name.name == "req_valid") {
+                    ll_accept.push_str(&format!(
+                        "  bool _ll_go_{on} = {on}_req_valid && _ll_rdy_{on};\n"
+                    ));
+                } else {
+                    ll_accept.push_str(&format!("  bool _ll_go_{on} = _ll_rdy_{on};\n"));
+                }
+                ll_accept.push_str(&format!("  (void)_ll_go_{on};\n"));
+                earlier.push(format!("_ll_go_{on}"));
+            }
+        }
+
         cpp.push_str(&format!("void {class}::eval_comb() {{\n"));
+        cpp.push_str(&ll_accept);
         // Only emit status assigns for status ports the linklist actually
         // declares. Previously the emitter always wrote `empty = ...;
         // full = ...; length = ...;` and relied on the linklist to have
@@ -362,6 +438,7 @@ impl<'a> SimCodegen<'a> {
             // req_ready — only if the op declares it
             if op.ports.iter().any(|p| p.name.name == "req_ready") {
                 let rdy: String = match on.as_str() {
+                    _ if serial && changes_state(on) => format!("_ll_rdy_{on}"),
                     "alloc" => "(_fl_cnt != 0)".into(),
                     "free" => format!("(_fl_cnt != {depth})"),
                     "insert_tail" | "insert_head" | "insert_after" => {
@@ -453,6 +530,23 @@ impl<'a> SimCodegen<'a> {
                     "    if ({on}_req_valid && {on}_req_head_idx >= {num_heads}) {{\n      fprintf(stderr, \"ARCH-ERROR: {name}.{on}_req_head_idx: index %u out of bounds [0..{num_heads})\\n\", (unsigned){on}_req_head_idx);\n      fflush(nullptr);\n      abort();\n    }}\n"
                 ));
             }
+        }
+        cpp.push_str(
+            &ll_accept
+                .replace("\n  ", "\n    ")
+                .replace("  bool _ll_idle", "    bool _ll_idle"),
+        );
+        // The word a delete returns is read before the edge; a `write_data`
+        // declared ahead of the delete must not reach it in the same cycle.
+        if serial && l.ops.iter().any(|op| op.name.name == "delete_head") {
+            let head = if multi_head {
+                "_head_r[delete_head_req_head_idx]"
+            } else {
+                "_head_r"
+            };
+            cpp.push_str(&format!(
+                "    auto _ll_head_word = _data_mem[_ll_go_delete_head ? {head} : 0];\n"
+            ));
         }
         for op in &l.ops {
             let on = &op.name.name;
@@ -583,21 +677,30 @@ impl<'a> SimCodegen<'a> {
                  \n    _fl_cnt = (uint8_t)(_ll_cnt - (_ll_ins_take ? 1 : 0) + (_ll_del_busy ? 1 : 0));\n"
             ));
         }
-        for op in &l.ops {
+        // `next`, `prev` and `read_data` answer from the state before the
+        // edge, as the SV does, so they run before any op that writes.
+        let reads_only = |name: &str| matches!(name, "next" | "prev" | "read_data");
+        let in_order = [true, false]
+            .into_iter()
+            .flat_map(|first| l.ops.iter().map(move |op| (first, op)));
+        for (first, op) in in_order {
             if queue_pair || multi_queue || stack_pair {
                 break;
             }
             let on = &op.name.name;
+            if reads_only(on) != first {
+                continue;
+            }
             cpp.push_str(&format!("    // ── {on}\n"));
             match on.as_str() {
                 "alloc" => cpp.push_str(&format!(
-                    "    if ({on}_req_valid && _fl_cnt != 0) {{\n\
+                    "    if (_ll_go_{on}) {{\n\
                      \n      uint8_t _slot = _fl_mem[_fl_rdp & {handle_mask:#x}];\n\
                      \n      _fl_rdp = (uint8_t)((_fl_rdp & {handle_mask:#x}) == {last} ? 0 : _fl_rdp + 1);\n\
                      \n      _fl_cnt--; _ctrl_{on}_resp_v = 1; _ctrl_{on}_resp_handle = _slot;\n    }}\n"
                 )),
                 "free" => cpp.push_str(&format!(
-                    "    if ({on}_req_valid) {{\n\
+                    "    if (_ll_go_{on}) {{\n\
                      \n      _fl_mem[_fl_wrp & {handle_mask:#x}] = {on}_req_handle;\n\
                      \n      _fl_wrp = (uint8_t)((_fl_wrp & {handle_mask:#x}) == {last} ? 0 : _fl_wrp + 1); _fl_cnt++;\n    }}\n"
                 )),
@@ -619,7 +722,7 @@ impl<'a> SimCodegen<'a> {
                         format!("_prev_mem[_ctrl_{on}_resp_handle] = {tail_busy};\n      ")
                     } else { String::new() };
                     cpp.push_str(&format!(
-                        "    if (!_ctrl_{on}_busy && {on}_req_valid && _fl_cnt != 0) {{\n\
+                        "    if (_ll_go_{on}) {{\n\
                          \n      uint8_t _slot = _fl_mem[_fl_rdp & {handle_mask:#x}];\n\
                          \n      _ctrl_{on}_resp_handle = _slot; _data_mem[_slot] = {on}_req_data;\n\
                          \n      _ctrl_{on}_was_empty = {empty_accept};{latch_idx}\n\
@@ -650,7 +753,7 @@ impl<'a> SimCodegen<'a> {
                         format!("_prev_mem[{head_busy}] = _ctrl_{on}_resp_handle;\n      ")
                     } else { String::new() };
                     cpp.push_str(&format!(
-                        "    if (!_ctrl_{on}_busy && {on}_req_valid && _fl_cnt != 0) {{\n\
+                        "    if (_ll_go_{on}) {{\n\
                          \n      uint8_t _slot = _fl_mem[_fl_rdp & {handle_mask:#x}];\n\
                          \n      _ctrl_{on}_resp_handle = _slot; _data_mem[_slot] = {on}_req_data;\n\
                          \n      _ctrl_{on}_was_empty = {empty_accept};{latch_idx}\n\
@@ -673,18 +776,19 @@ impl<'a> SimCodegen<'a> {
                     let doubly_insert_after = if has_doubly {
                         format!(
                             "_prev_mem[_ctrl_{on}_resp_handle] = _after;\n\
-                             \n      _prev_mem[_next_mem[_ctrl_{on}_resp_handle]] = _ctrl_{on}_resp_handle;\n      "
+                             \n      _prev_mem[_succ] = _ctrl_{on}_resp_handle;\n      "
                         )
                     } else { String::new() };
                     cpp.push_str(&format!(
-                        "    if (!_ctrl_{on}_busy && {on}_req_valid && _fl_cnt != 0) {{\n\
+                        "    if (_ll_go_{on}) {{\n\
                          \n      uint8_t _slot = _fl_mem[_fl_rdp & {handle_mask:#x}];\n\
                          \n      _ctrl_{on}_resp_handle = _slot; _data_mem[_slot] = {on}_req_data;\n\
                          \n      _ctrl_{on}_after_handle = {on}_req_handle;{latch_idx}\n\
                          \n      _next_mem[_slot] = _next_mem[{on}_req_handle];\n\
                          \n      _fl_rdp = (uint8_t)((_fl_rdp & {handle_mask:#x}) == {last} ? 0 : _fl_rdp + 1); _fl_cnt--;{len_inc} _ctrl_{on}_busy = 1;\n\
                          \n    }} else if (_ctrl_{on}_busy) {{\n\
-                         \n      uint8_t _after = _ctrl_{on}_after_handle;\n\
+                         \n      uint8_t _after = _ctrl_{on}_after_handle, _succ = _next_mem[_ctrl_{on}_resp_handle];\n\
+                         \n      (void)_succ;\n\
                          \n      _next_mem[_after] = _ctrl_{on}_resp_handle;\n\
                          \n      {doubly_insert_after}\
                          \n      {inc_len}_ctrl_{on}_resp_v = 1; _ctrl_{on}_busy = 0;\n    }}\n"
@@ -693,13 +797,6 @@ impl<'a> SimCodegen<'a> {
                 "delete_head" => {
                     let head_acc = head_r_at(&format!("{on}_req_head_idx"));
                     let head_busy = head_r_at(&format!("_ctrl_{on}_head_idx"));
-                    let guard = if multi_head {
-                        format!("_length_r[{on}_req_head_idx] != 0")
-                    } else if list_len {
-                        "_len0 != 0".to_string()
-                    } else {
-                        format!("_fl_cnt != {depth}")
-                    };
                     let latch_idx = if multi_head {
                         format!("_ctrl_{on}_head_idx = {on}_req_head_idx; ")
                     } else { String::new() };
@@ -712,8 +809,8 @@ impl<'a> SimCodegen<'a> {
                         format!("; _ctrl_{on}_busy = 1")
                     };
                     cpp.push_str(&format!(
-                        "    if (!_ctrl_{on}_busy && {on}_req_valid && {guard}) {{\n\
-                         \n      _ctrl_{on}_resp_data = _data_mem[{head_acc}]; _ctrl_{on}_slot = {head_acc}{accept_suffix};\n\
+                        "    if (_ll_go_{on}) {{\n\
+                         \n      _ctrl_{on}_resp_data = _ll_head_word; _ctrl_{on}_slot = {head_acc}{accept_suffix};\n\
                          \n    }} else if (_ctrl_{on}_busy) {{\n\
                          \n      _fl_mem[_fl_wrp & {handle_mask:#x}] = _ctrl_{on}_slot;\n\
                          \n      _fl_wrp = (uint8_t)((_fl_wrp & {handle_mask:#x}) == {last} ? 0 : _fl_wrp + 1); _fl_cnt++;{len_dec}\n\
@@ -729,7 +826,7 @@ impl<'a> SimCodegen<'a> {
                         format!("_length_r[_ctrl_{on}_head_idx]--; ")
                     } else { String::new() };
                     cpp.push_str(&format!(
-                        "    if (!_ctrl_{on}_busy && {on}_req_valid) {{\n\
+                        "    if (_ll_go_{on}) {{\n\
                          \n      _ctrl_{on}_slot = {on}_req_handle;{latch_idx} _ctrl_{on}_busy = 1;\n\
                          \n    }} else if (_ctrl_{on}_busy) {{\n\
                          \n      _fl_mem[_fl_wrp & {handle_mask:#x}] = _ctrl_{on}_slot;\n\
