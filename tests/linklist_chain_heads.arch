@@ -1,0 +1,88 @@
+// Two singly linked chains on one pool, with `delete` by handle.
+linklist LinkChainHeads
+  param DEPTH: const = 8;
+  param NUM_HEADS: const = 2;
+  param DATA: type = UInt<8>;
+
+  port clk: in Clock<SysDomain>;
+  port rst: in Reset<Sync>;
+
+  kind singly;
+  track tail: true;
+
+  op alloc
+    latency: 1;
+    port req_valid:   in Bool;
+    port req_ready:   out Bool;
+    port resp_valid:  out Bool;
+    port resp_handle: out UInt<3>;
+  end op alloc
+
+  op free
+    latency: 1;
+    port req_valid:   in Bool;
+    port req_ready:   out Bool;
+    port req_handle:  in UInt<3>;
+  end op free
+
+  op insert_head
+    latency: 2;
+    port req_valid:   in Bool;
+    port req_ready:   out Bool;
+    port req_head_idx: in UInt<1>;
+    port req_data:    in DATA;
+    port resp_valid:  out Bool;
+    port resp_handle: out UInt<3>;
+  end op insert_head
+
+  op insert_tail
+    latency: 2;
+    port req_valid:   in Bool;
+    port req_ready:   out Bool;
+    port req_head_idx: in UInt<1>;
+    port req_data:    in DATA;
+    port resp_valid:  out Bool;
+    port resp_handle: out UInt<3>;
+  end op insert_tail
+
+  op insert_after
+    latency: 2;
+    port req_valid:   in Bool;
+    port req_ready:   out Bool;
+    port req_head_idx: in UInt<1>;
+    port req_handle:  in UInt<3>;
+    port req_data:    in DATA;
+    port resp_valid:  out Bool;
+    port resp_handle: out UInt<3>;
+  end op insert_after
+
+  op delete_head
+    latency: 2;
+    port req_valid:   in Bool;
+    port req_ready:   out Bool;
+    port req_head_idx: in UInt<1>;
+    port resp_valid:  out Bool;
+    port resp_data:   out DATA;
+  end op delete_head
+
+  op delete
+    latency: 2;
+    port req_valid:   in Bool;
+    port req_ready:   out Bool;
+    port req_head_idx: in UInt<1>;
+    port req_handle:  in UInt<3>;
+    port resp_valid:  out Bool;
+  end op delete
+
+  op next
+    latency: 1;
+    port req_valid:   in Bool;
+    port req_handle:  in UInt<3>;
+    port resp_valid:  out Bool;
+    port resp_handle: out UInt<3>;
+  end op next
+
+  port empty:  out Bool;
+  port full:   out Bool;
+  port length: out UInt<4>;
+end linklist LinkChainHeads

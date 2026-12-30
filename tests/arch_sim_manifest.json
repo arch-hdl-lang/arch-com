@@ -867,6 +867,96 @@
       ]
     },
     {
+      "name": "linklist_chain",
+      "arch_files": [
+        "tests/linklist_chain.arch"
+      ],
+      "tb_files": [
+        "tests/linklist_chain_tb.cpp"
+      ]
+    },
+    {
+      "name": "linklist_chain_fast",
+      "arch_files": [
+        "tests/linklist_chain_fast.arch"
+      ],
+      "tb_files": [
+        "tests/linklist_chain_fast_tb.cpp"
+      ]
+    },
+    {
+      "name": "linklist_chain_doubly",
+      "arch_files": [
+        "tests/linklist_chain_doubly.arch"
+      ],
+      "tb_files": [
+        "tests/linklist_chain_doubly_tb.cpp"
+      ]
+    },
+    {
+      "name": "linklist_chain_heads",
+      "arch_files": [
+        "tests/linklist_chain_heads.arch"
+      ],
+      "tb_files": [
+        "tests/linklist_chain_heads_tb.cpp"
+      ]
+    },
+    {
+      "name": "linklist_chain_doubly_heads",
+      "arch_files": [
+        "tests/linklist_chain_doubly_heads.arch"
+      ],
+      "tb_files": [
+        "tests/linklist_chain_doubly_heads_tb.cpp"
+      ]
+    },
+    {
+      "name": "linklist_chain_hit",
+      "arch_files": [
+        "tests/linklist_chain.arch"
+      ],
+      "tb_files": [
+        "tests/linklist_chain_hit_tb.cpp"
+      ]
+    },
+    {
+      "name": "linklist_mix_fast",
+      "arch_files": [
+        "tests/linklist_mix_fast.arch"
+      ],
+      "tb_files": [
+        "tests/linklist_mix_tb.cpp"
+      ]
+    },
+    {
+      "name": "linklist_mix_slow_head",
+      "arch_files": [
+        "tests/linklist_mix_slow_head.arch"
+      ],
+      "tb_files": [
+        "tests/linklist_mix_slow_head_tb.cpp"
+      ]
+    },
+    {
+      "name": "linklist_mix_heads",
+      "arch_files": [
+        "tests/linklist_mix_heads.arch"
+      ],
+      "tb_files": [
+        "tests/linklist_mix_heads_tb.cpp"
+      ]
+    },
+    {
+      "name": "linklist_mix_queue",
+      "arch_files": [
+        "tests/linklist_mix_queue.arch"
+      ],
+      "tb_files": [
+        "tests/linklist_mix_queue_tb.cpp"
+      ]
+    },
+    {
       "name": "linklist_doubly_overlap",
       "arch_files": [
         "examples/linklist_doubly.arch"

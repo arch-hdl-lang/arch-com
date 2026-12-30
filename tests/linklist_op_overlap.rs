@@ -10,6 +10,8 @@
 // the emitted SV.
 use std::process::Command;
 
+mod common;
+
 fn arch_sim(design: &[&str], tb: &str) -> String {
     let dir = tempfile::tempdir().expect("tempdir");
     let out = Command::new(env!("CARGO_BIN_EXE_arch"))
@@ -31,8 +33,10 @@ fn arch_sim(design: &[&str], tb: &str) -> String {
 
 /// The lines the testbench prints: one per response, then the totals.
 fn trace(stdout: &str) -> Vec<&str> {
-    const KEEP: [&str; 7] = [
+    const KEEP: [&str; 9] = [
         "sig ",
+        "free ",
+        "delete ",
         "alloc ",
         "insert_",
         "delete_head ",
@@ -162,7 +166,7 @@ fn overlapping_ops_on_an_instance_match_the_model_and_the_sv() {
     );
 }
 
-/// `delete`, `read_data`, `write_data` and `next` next to the other ops, with
+/// `read_data`, `write_data` and `next` next to the other ops, with
 /// the read and write ops declared first. No model: the backends must agree.
 #[test]
 fn overlapping_ops_with_reads_and_writes_match_the_sv() {
@@ -200,4 +204,287 @@ fn the_op_declared_first_holds_the_later_ops_back() {
     // wire of exactly one op in front of each assignment.
     assert_eq!(sv.matches("_fl_cnt <= _fl_cnt - 1'b1;").count(), 3, "{sv}");
     assert_eq!(sv.matches("_fl_cnt <= _fl_cnt + 1'b1;").count(), 2, "{sv}");
+}
+
+// ── The chain ops: insert_after, delete by handle, the one-cycle forms ──────
+//
+// Before these were fixed, `insert_after` on the tail left the tail register
+// on the old node, `delete` freed its slot without unlinking it, `insert_tail`
+// without `track tail` linked every node behind the head, and a one-cycle
+// insert or delete_head did not build. The chain testbench keeps each chain
+// as a list of handles and checks the links through `next` and `prev`.
+
+/// Singly linked, every op two cycles; `delete` walks from the head.
+#[test]
+fn chain_ops_on_a_singly_linked_list_match_the_model_and_the_sv() {
+    check(
+        &["tests/linklist_chain.arch"],
+        "tests/linklist_chain_tb.cpp",
+        "LinkChain",
+        20_000,
+    );
+}
+
+/// One-cycle insert_head, insert_tail and delete_head, and no `track tail`.
+#[test]
+fn one_cycle_chain_ops_match_the_model_and_the_sv() {
+    check(
+        &["tests/linklist_chain_fast.arch"],
+        "tests/linklist_chain_fast_tb.cpp",
+        "LinkChainFast",
+        20_000,
+    );
+}
+
+/// Doubly linked: `delete` unlinks through `prev`, and `prev` is checked.
+#[test]
+fn chain_ops_on_a_doubly_linked_list_match_the_model_and_the_sv() {
+    check(
+        &["tests/linklist_chain_doubly.arch"],
+        "tests/linklist_chain_doubly_tb.cpp",
+        "LinkChainDoubly",
+        20_000,
+    );
+}
+
+#[test]
+fn chain_ops_on_two_heads_match_the_model_and_the_sv() {
+    check(
+        &["tests/linklist_chain_heads.arch"],
+        "tests/linklist_chain_heads_tb.cpp",
+        "LinkChainHeads",
+        20_000,
+    );
+}
+
+/// Three doubly linked chains with the one-cycle ops.
+#[test]
+fn one_cycle_chain_ops_on_three_doubly_linked_heads_match_the_model_and_the_sv() {
+    check(
+        &["tests/linklist_chain_doubly_heads.arch"],
+        "tests/linklist_chain_doubly_heads_tb.cpp",
+        "LinkChainDoublyHeads",
+        20_000,
+    );
+}
+
+/// A singly linked `delete` of a node on the chain finishes in both backends.
+#[test]
+fn delete_of_a_node_on_the_chain_finishes() {
+    check(
+        &["tests/linklist_chain.arch"],
+        "tests/linklist_chain_hit_tb.cpp",
+        "LinkChain",
+        0,
+    );
+}
+
+/// A singly linked `delete` of a handle that is not on the chain is reported
+/// like an index out of bounds: `arch sim` aborts, the SV assertion fails.
+#[test]
+fn delete_of_a_handle_that_is_not_on_the_chain_is_an_error() {
+    let tb = "tests/linklist_chain_miss/tb.cpp";
+    let dir = tempfile::tempdir().expect("tempdir");
+    let out = Command::new(env!("CARGO_BIN_EXE_arch"))
+        .args(["sim", "tests/linklist_chain.arch", "--tb", tb, "--outdir"])
+        .arg(dir.path())
+        .output()
+        .expect("run arch sim");
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(!out.status.success(), "arch sim did not fail:\n{text}");
+    assert!(
+        text.contains("ARCH-ERROR: LinkChain.delete_req_handle: handle")
+            && text.contains("is not on the chain"),
+        "{text}"
+    );
+    assert!(!text.contains("PASS"), "{text}");
+
+    common::expect_verilator_fatal(
+        "tests/linklist_chain.arch",
+        tb,
+        "LinkChain",
+        "BOUNDS VIOLATION: LinkChain._auto_bound_delete",
+    );
+}
+
+/// In hardware, with the assertion off, the same request is answered once
+/// and removes nothing.
+#[test]
+fn delete_of_a_handle_that_is_not_on_the_chain_leaves_the_list_unchanged() {
+    if Command::new("verilator").arg("--version").output().is_err() {
+        eprintln!("skipping: verilator not found");
+        return;
+    }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let sv = dir.path().join("dut.sv");
+    let built = Command::new(env!("CARGO_BIN_EXE_arch"))
+        .args(["build", "tests/linklist_chain.arch", "-o"])
+        .arg(&sv)
+        .output()
+        .expect("run arch build");
+    assert!(built.status.success());
+    let tb = std::fs::canonicalize("tests/linklist_chain_miss/tb.cpp").expect("testbench path");
+    let compiled = Command::new("verilator")
+        .current_dir(dir.path())
+        .args(["--cc", "--exe", "--build", "--no-assert", "-Wno-fatal"])
+        .args(["--top-module", "LinkChain", "-Mdir", "obj", "dut.sv"])
+        .arg(&tb)
+        .output()
+        .expect("run verilator");
+    assert!(
+        compiled.status.success(),
+        "{}",
+        String::from_utf8_lossy(&compiled.stderr)
+    );
+    let run = Command::new(dir.path().join("obj/VLinkChain"))
+        .output()
+        .expect("run model");
+    let text = String::from_utf8_lossy(&run.stdout);
+    assert!(
+        text.contains("delete resp_valid pulses 1\nlength 3\nPASS"),
+        "{text}"
+    );
+}
+
+// ── insert_head, insert_tail and delete_head at either latency ─────────────
+
+/// Only one-cycle ops and no `alloc`: nothing is ever in flight.
+#[test]
+fn one_cycle_ops_alone_match_the_model_and_the_sv() {
+    check(
+        &["tests/linklist_mix_fast.arch"],
+        "tests/linklist_mix_tb.cpp",
+        "LinkMixFast",
+        10_000,
+    );
+}
+
+#[test]
+fn a_one_cycle_insert_tail_next_to_two_cycle_ops_matches_the_model_and_the_sv() {
+    check(
+        &["tests/linklist_mix_slow_head.arch"],
+        "tests/linklist_mix_slow_head_tb.cpp",
+        "LinkMixSlowHead",
+        10_000,
+    );
+}
+
+#[test]
+fn mixed_latencies_on_two_heads_match_the_model_and_the_sv() {
+    check(
+        &["tests/linklist_mix_heads.arch"],
+        "tests/linklist_mix_heads_tb.cpp",
+        "LinkMixHeads",
+        10_000,
+    );
+}
+
+/// A two-head queue with one-cycle ops is not one of the overlapping shapes.
+#[test]
+fn a_one_cycle_two_head_queue_matches_the_model_and_the_sv() {
+    check(
+        &["tests/linklist_mix_queue.arch"],
+        "tests/linklist_mix_queue_tb.cpp",
+        "LinkMixQueue",
+        10_000,
+    );
+}
+
+fn check_errors(source: &str) -> String {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("l.arch");
+    std::fs::write(&path, source).expect("write source");
+    let out = Command::new(env!("CARGO_BIN_EXE_arch"))
+        .arg("check")
+        .arg(&path)
+        .output()
+        .expect("run arch check");
+    // The report wraps long messages; put each back on one line.
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    )
+    .replace('│', " ");
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    format!("{}{text}", if out.status.success() { "OK " } else { "" })
+}
+
+fn list_with(op: &str, latency: u32, ready: bool) -> String {
+    let ready = if ready {
+        "    port req_ready: out Bool;\n"
+    } else {
+        ""
+    };
+    let ports = match op {
+        "alloc" => "    port resp_valid: out Bool;\n    port resp_handle: out UInt<2>;\n",
+        "free" => "    port req_handle: in UInt<2>;\n",
+        "delete_head" => "    port resp_valid: out Bool;\n    port resp_data: out DATA;\n",
+        "delete" => "    port req_handle: in UInt<2>;\n    port resp_valid: out Bool;\n",
+        "insert_after" => {
+            "    port req_handle: in UInt<2>;\n    port req_data: in DATA;\n    port resp_valid: out Bool;\n    port resp_handle: out UInt<2>;\n"
+        }
+        _ => "    port req_data: in DATA;\n    port resp_valid: out Bool;\n    port resp_handle: out UInt<2>;\n",
+    };
+    format!(
+        "linklist L\n  param DEPTH: const = 4;\n  param DATA: type = UInt<8>;\n  port clk: in Clock<SysDomain>;\n  port rst: in Reset<Sync>;\n  kind singly;\n  op {op}\n    latency: {latency};\n    port req_valid: in Bool;\n{ready}{ports}  end op {op}\nend linklist L\n"
+    )
+}
+
+/// An op that changes the list can be refused in any cycle, so it must have
+/// a `req_ready` port.
+#[test]
+fn an_op_that_changes_the_list_must_declare_req_ready() {
+    for (op, latency) in [
+        ("alloc", 1),
+        ("free", 1),
+        ("insert_head", 2),
+        ("insert_tail", 2),
+        ("insert_after", 2),
+        ("delete_head", 2),
+        ("delete", 2),
+    ] {
+        let out = check_errors(&list_with(op, latency, false));
+        assert!(
+            out.contains(&format!(
+                "op `{op}` must declare `port req_ready: out Bool;`"
+            )),
+            "{op}: {out}"
+        );
+        let out = check_errors(&list_with(op, latency, true));
+        assert!(out.starts_with("OK"), "{op}: {out}");
+    }
+}
+
+/// Only the latencies the backends build are accepted.
+#[test]
+fn a_latency_that_is_not_built_is_an_error() {
+    for (op, latency, want) in [
+        ("alloc", 2, "1"),
+        ("free", 2, "1"),
+        ("insert_head", 3, "1 or 2"),
+        ("insert_tail", 3, "1 or 2"),
+        ("delete_head", 3, "1 or 2"),
+        ("insert_after", 1, "2"),
+        ("insert_after", 3, "2"),
+        ("delete", 1, "2"),
+        ("delete", 3, "2"),
+        ("insert_head", 0, "1 or 2"),
+    ] {
+        let out = check_errors(&list_with(op, latency, true));
+        assert!(
+            out.contains(&format!(
+                "op `{op}` has `latency: {latency}`, which is not built; use `latency: {want}`"
+            )),
+            "{op} {latency}: {out}"
+        );
+    }
+    for (op, latency) in [("insert_head", 1), ("insert_tail", 1), ("delete_head", 1)] {
+        let out = check_errors(&list_with(op, latency, true));
+        assert!(out.starts_with("OK"), "{op} {latency}: {out}");
+    }
 }

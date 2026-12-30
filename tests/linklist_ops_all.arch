@@ -37,14 +37,6 @@ linklist LinkOpsAll
     port resp_data:   out DATA;
   end op read_data
 
-  op delete
-    latency: 2;
-    port req_valid:   in Bool;
-    port req_ready:   out Bool;
-    port req_handle:  in UInt<3>;
-    port resp_valid:  out Bool;
-  end op delete
-
   op delete_head
     latency: 2;
     port req_valid:   in Bool;
