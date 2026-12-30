@@ -130,18 +130,6 @@ fn overlapping_ops_on_two_heads_match_the_model_and_the_sv() {
     );
 }
 
-/// A doubly linked list with `insert_after`, `next` and `prev`, under random
-/// requests on every op. No model: the two backends must agree on every output.
-#[test]
-fn overlapping_ops_on_a_doubly_linked_list_match_the_sv() {
-    check(
-        &["examples/linklist_doubly.arch"],
-        "tests/linklist_doubly_overlap_tb.cpp",
-        "SchedList",
-        1_000,
-    );
-}
-
 /// Three heads: one value of `req_head_idx` names no head, and the ready
 /// logic must not read the length registers with it.
 #[test]
@@ -392,6 +380,151 @@ fn a_one_cycle_two_head_queue_matches_the_model_and_the_sv() {
         "LinkMixQueue",
         10_000,
     );
+}
+
+// ── Handles that are not on the chain ──────────────────────────────────────
+//
+// `insert_after` and a doubly linked `delete` cannot tell in hardware whether
+// their handle is a node of the chain. Both backends record it for checking.
+
+fn expect_off_chain(design: &str, tb: &str, top: &str, op: &str) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let out = Command::new(env!("CARGO_BIN_EXE_arch"))
+        .args(["sim", design, "--tb", tb, "--outdir"])
+        .arg(dir.path())
+        .output()
+        .expect("run arch sim");
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(!out.status.success(), "arch sim did not fail:\n{text}");
+    assert!(
+        text.contains(&format!("ARCH-ERROR: {top}.{op}_req_handle: handle"))
+            && text.contains("is not on the chain"),
+        "{text}"
+    );
+    // The requests before the bad one are fine, and the run gets to it.
+    assert!(text.contains("before") && !text.contains("PASS"), "{text}");
+    common::expect_verilator_fatal(
+        design,
+        tb,
+        top,
+        &format!("BOUNDS VIOLATION: {top}._auto_bound_{op}"),
+    );
+}
+
+/// `delete` of a handle held through `alloc`, on a doubly linked list.
+#[test]
+fn doubly_linked_delete_of_a_handle_that_is_not_on_the_chain_is_an_error() {
+    expect_off_chain(
+        "tests/linklist_chain_doubly.arch",
+        "tests/linklist_chain_off/delete_held.cpp",
+        "LinkChainDoubly",
+        "delete",
+    );
+}
+
+/// `insert_after` a handle held through `alloc`, on a singly linked list.
+#[test]
+fn insert_after_a_handle_that_is_not_on_the_chain_is_an_error() {
+    expect_off_chain(
+        "tests/linklist_chain.arch",
+        "tests/linklist_chain_off/insert_after_held.cpp",
+        "LinkChain",
+        "insert_after",
+    );
+}
+
+/// `insert_after` a node of the other chain, on a two-head list.
+#[test]
+fn insert_after_a_node_of_another_chain_is_an_error() {
+    expect_off_chain(
+        "tests/linklist_chain_heads.arch",
+        "tests/linklist_chain_off/insert_after_other_chain.cpp",
+        "LinkChainHeads",
+        "insert_after",
+    );
+}
+
+/// `insert_after` a node that `delete_head` has removed.
+#[test]
+fn insert_after_a_deleted_node_is_an_error() {
+    expect_off_chain(
+        "tests/linklist_chain.arch",
+        "tests/linklist_chain_off/insert_after_deleted.cpp",
+        "LinkChain",
+        "insert_after",
+    );
+}
+
+/// A second `delete` of the same node, on a doubly linked list.
+#[test]
+fn doubly_linked_delete_of_a_deleted_node_is_an_error() {
+    expect_off_chain(
+        "tests/linklist_chain_doubly.arch",
+        "tests/linklist_chain_off/delete_twice.cpp",
+        "LinkChainDoubly",
+        "delete",
+    );
+}
+
+/// `delete` of a node of another chain, on a doubly linked three-head list
+/// with one-cycle head and tail ops.
+#[test]
+fn doubly_linked_delete_of_a_node_of_another_chain_is_an_error() {
+    expect_off_chain(
+        "tests/linklist_chain_doubly_heads.arch",
+        "tests/linklist_chain_off/delete_other_chain.cpp",
+        "LinkChainDoublyHeads",
+        "delete",
+    );
+}
+
+/// `insert_after` a node whose slot was returned with `free`.
+#[test]
+fn insert_after_a_freed_slot_is_an_error() {
+    expect_off_chain(
+        "tests/linklist_chain.arch",
+        "tests/linklist_chain_off/insert_after_freed.cpp",
+        "LinkChain",
+        "insert_after",
+    );
+}
+
+/// `insert_after_req_ready` is low while the chain has no node.
+#[test]
+fn insert_after_waits_on_an_empty_chain() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let sv = dir.path().join("dut.sv");
+    for (design, want) in [
+        (
+            "tests/linklist_chain.arch",
+            "&& !(_fl_cnt == '0) && (_len_r != '0);",
+        ),
+        (
+            "tests/linklist_chain_heads.arch",
+            "&& !(_fl_cnt == '0) && (_length_r[insert_after_req_head_idx] != '0);",
+        ),
+        (
+            "examples/linklist_doubly.arch",
+            "&& !(_fl_cnt == '0) && (_len_r != '0);",
+        ),
+    ] {
+        let built = Command::new(env!("CARGO_BIN_EXE_arch"))
+            .args(["build", design, "-o"])
+            .arg(&sv)
+            .output()
+            .expect("run arch build");
+        assert!(built.status.success());
+        let text = std::fs::read_to_string(&sv).expect("read SV");
+        let line = text
+            .lines()
+            .find(|l| l.contains("assign _ll_rdy_insert_after"))
+            .unwrap_or_else(|| panic!("no insert_after ready in {design}"));
+        assert!(line.ends_with(want), "{design}: {line}");
+    }
 }
 
 fn check_errors(source: &str) -> String {

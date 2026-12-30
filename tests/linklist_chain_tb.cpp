@@ -10,7 +10,8 @@
 //     doubly linked list `prev` of a node that has a predecessor,
 //   - the cycle in which each response arrives, including the walk of a
 //     singly linked `delete`,
-//   - the status outputs, and that one op at most is accepted per cycle.
+//   - the status outputs, that one op at most is accepted per cycle, and
+//     that insert_after waits while its chain has no node.
 //
 // The first part of the run sends one request at a time; the rest sends
 // random requests on every op at once. A wrapper sets the macros below for
@@ -39,7 +40,7 @@ static std::vector<Node> chain[LC_HEADS];
 static std::set<unsigned> held;
 static LC_DUT dut;
 static long cyc, fails;
-static unsigned long n_alloc, n_free, n_ih, n_it, n_ia, n_dh, n_del, n_next, n_prev, n_walk;
+static unsigned long n_alloc, n_free, n_ih, n_it, n_ia, n_dh, n_del, n_next, n_prev, n_walk, n_wait;
 
 static uint32_t seed = 0x1291C0DEu;
 static unsigned rnd() {
@@ -125,8 +126,8 @@ int main() {
             for (unsigned k = pick2 % held.size(); k; k--) ++p;
             h_f = *p;
         }
-        if (chain[c_ia].empty()) ia = false;
-        else h_ia = chain[c_ia][(pick2 >> 4) % chain[c_ia].size()].h;
+        // On an empty chain the request stays up and must wait.
+        if (!chain[c_ia].empty()) h_ia = chain[c_ia][(pick2 >> 4) % chain[c_ia].size()].h;
         if (chain[c_dl].empty()) dl = false;
         else h_dl = chain[c_dl][(pick2 >> 8) % chain[c_dl].size()].h;
         if (chain[c_nx].size() < 2) nx = false;
@@ -192,6 +193,8 @@ int main() {
         if (accepts && flying) bad("an op accepted while one is in flight", accepts, 0);
         if ((go_a || go_ih || go_it || go_ia) && taken == POOL) bad("a slot taken from a full pool", 1, 0);
         if (go_dh && chain[c_dh].empty()) bad("delete_head accepted on an empty chain", 1, 0);
+        if (go_ia && chain[c_ia].empty()) bad("insert_after accepted on an empty chain", 1, 0);
+        if (ia && chain[c_ia].empty()) n_wait++;
 
         const long two = cyc + 1, head_op = LC_FAST ? cyc : cyc + 1;
         if (go_a) p_al = {true, cyc, 0, 0, 0};
@@ -296,7 +299,7 @@ int main() {
            "delete_head=%lu delete=%lu; checked next=%lu prev=%lu; cycles walked=%lu\n",
            n_alloc, n_free, n_ih, n_it, n_ia, n_dh, n_del, n_next, n_prev, n_walk);
     if (n_alloc < 1000 || n_ih < 1000 || n_it < 1000 || n_ia < 1000 || n_dh < 1000 || n_del < 1000 ||
-        n_next < 5000 || (LC_DOUBLY && n_prev < 5000) || (!LC_DOUBLY && n_walk < 500)) {
+        n_next < 5000 || (LC_DOUBLY && n_prev < 5000) || (!LC_DOUBLY && n_walk < 500) || n_wait < 200) {
         printf("FAIL: too few ops were exercised\n");
         return 1;
     }

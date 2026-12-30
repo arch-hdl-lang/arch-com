@@ -30,6 +30,8 @@ impl<'a> SimCodegen<'a> {
         let list_len = crate::typecheck::linklist_counts_nodes(l);
         // `track tail: true`, or an op that needs the last node.
         let keeps_tail = crate::typecheck::linklist_keeps_tail(l);
+        // Lists with an op whose handle is checked against the chain.
+        let checks_handles = crate::typecheck::linklist_checks_handles(l);
         // Head-addressed ops need per-head indexing + latch.
         let is_head_addr = |on: &str| {
             matches!(
@@ -202,6 +204,10 @@ impl<'a> SimCodegen<'a> {
         ));
         h.push_str("    memset(_data_mem, 0, sizeof(_data_mem));\n");
         h.push_str("    memset(_next_mem, 0, sizeof(_next_mem));\n");
+        if checks_handles {
+            h.push_str("    memset(_chk_on, 0, sizeof(_chk_on));\n");
+            h.push_str("    memset(_chk_head, 0, sizeof(_chk_head));\n");
+        }
         if has_doubly {
             h.push_str("    memset(_prev_mem, 0, sizeof(_prev_mem));\n");
         }
@@ -220,6 +226,11 @@ impl<'a> SimCodegen<'a> {
         h.push_str(&format!("  uint8_t _fl_mem[{depth}];\n"));
         h.push_str(&format!("  {data_cpp} _data_mem[{depth}];\n"));
         h.push_str(&format!("  uint8_t _next_mem[{depth}];\n"));
+        if checks_handles {
+            // Which slot is on which chain: kept for checking handles only.
+            h.push_str(&format!("  uint8_t _chk_on[{depth}];\n"));
+            h.push_str(&format!("  uint8_t _chk_head[{depth}];\n"));
+        }
         if has_doubly {
             h.push_str(&format!("  uint8_t _prev_mem[{depth}];\n"));
         }
@@ -393,6 +404,15 @@ impl<'a> SimCodegen<'a> {
                     }
                     "delete_head" | "delete" if list_len => "_len_r != 0".to_string(),
                     "delete_head" | "delete" => format!("_fl_cnt != {depth}"),
+                    // A slot to take, and a node to insert after.
+                    "insert_after" if multi_head && !num_heads.is_power_of_two() => format!(
+                        "_fl_cnt != 0 && {on}_req_head_idx < {num_heads} && _length_r[{on}_req_head_idx] != 0"
+                    ),
+                    "insert_after" if multi_head => {
+                        format!("_fl_cnt != 0 && _length_r[{on}_req_head_idx] != 0")
+                    }
+                    "insert_after" if list_len => "_fl_cnt != 0 && _len_r != 0".to_string(),
+                    "insert_after" => format!("_fl_cnt != 0 && _fl_cnt != {depth}"),
                     _ => "_fl_cnt != 0".to_string(),
                 };
                 let wins = if earlier.is_empty() {
@@ -507,6 +527,9 @@ impl<'a> SimCodegen<'a> {
         ));
         cpp.push_str("    _fl_rdp = 0; _fl_wrp = 0;\n");
         cpp.push_str(&format!("    _fl_cnt = {depth};\n"));
+        if checks_handles {
+            cpp.push_str("    memset(_chk_on, 0, sizeof(_chk_on));\n");
+        }
         if multi_head {
             cpp.push_str(&format!("    for (int _i = 0; _i < {num_heads}; _i++) {{ _head_r[_i] = 0; _tail_r[_i] = 0; _length_r[_i] = 0; }}\n"));
         } else {
@@ -544,6 +567,52 @@ impl<'a> SimCodegen<'a> {
                 .replace("\n  ", "\n    ")
                 .replace("  bool _ll_idle", "    bool _ll_idle"),
         );
+        // `insert_after` and a doubly linked `delete` act on the handle they
+        // are given. A handle that is not a node of the chain is an error of
+        // the caller, reported like an index out of bounds; the SV backend
+        // emits the matching assertions over the same record.
+        {
+            if checks_handles {
+                for op in &l.ops {
+                    let on = op.name.name.as_str();
+                    if on != "insert_after" && !(on == "delete" && has_doubly) {
+                        continue;
+                    }
+                    let same = if multi_head {
+                        format!(" && _chk_head[{on}_req_handle] == {on}_req_head_idx")
+                    } else {
+                        String::new()
+                    };
+                    cpp.push_str(&format!(
+                        "    if (_ll_go_{on} && !(_chk_on[{on}_req_handle]{same})) {{\n      fprintf(stderr, \"ARCH-ERROR: {name}.{on}_req_handle: handle %u is not on the chain\\n\", (unsigned){on}_req_handle);\n      fflush(nullptr);\n      abort();\n    }}\n"
+                    ));
+                }
+                for op in &l.ops {
+                    let on = op.name.name.as_str();
+                    let idx = if multi_head {
+                        format!("{on}_req_head_idx")
+                    } else {
+                        "0".to_string()
+                    };
+                    match on {
+                        "insert_head" | "insert_tail" | "insert_after" => cpp.push_str(&format!(
+                            "    if (_ll_go_{on}) {{ uint8_t _s = _fl_mem[_fl_rdp & {handle_mask:#x}]; _chk_on[_s] = 1; _chk_head[_s] = {idx}; }}\n"
+                        )),
+                        "delete_head" => {
+                            let head = head_r_at(&idx);
+                            cpp.push_str(&format!(
+                                "    if (_ll_go_{on}) _chk_on[{head}] = 0;\n"
+                            ));
+                        }
+                        // A slot returned with `free` is no node either.
+                        "delete" | "free" => cpp.push_str(&format!(
+                            "    if (_ll_go_{on}) _chk_on[{on}_req_handle] = 0;\n"
+                        )),
+                        _ => {}
+                    }
+                }
+            }
+        }
         // The word a delete returns is read before the edge; a `write_data`
         // declared ahead of the delete must not reach it in the same cycle.
         if serial && l.ops.iter().any(|op| op.name.name == "delete_head") {
