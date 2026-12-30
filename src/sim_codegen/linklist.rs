@@ -28,6 +28,8 @@ impl<'a> SimCodegen<'a> {
         // nodes in `_len_r`. Guards read `_len0`, the count sampled at the
         // edge, so an op declared later sees what the SV controllers see.
         let list_len = crate::typecheck::linklist_counts_nodes(l);
+        // `track tail: true`, or an op that needs the last node.
+        let keeps_tail = crate::typecheck::linklist_keeps_tail(l);
         // Head-addressed ops need per-head indexing + latch.
         let is_head_addr = |on: &str| {
             matches!(
@@ -187,6 +189,9 @@ impl<'a> SimCodegen<'a> {
             if on == "insert_after" {
                 ctor_inits.push(format!("_ctrl_{on}_after_handle(0)"));
             }
+            if on == "delete" {
+                ctor_inits.push(format!("_ctrl_{on}_cur(0)"));
+            }
             if multi_head && is_head_addr(on) && op.latency > 1 {
                 ctor_inits.push(format!("_ctrl_{on}_head_idx(0)"));
             }
@@ -254,6 +259,9 @@ impl<'a> SimCodegen<'a> {
             }
             if on == "insert_after" {
                 h.push_str(&format!("  uint8_t _ctrl_{on}_after_handle;\n"));
+            }
+            if on == "delete" {
+                h.push_str(&format!("  uint8_t _ctrl_{on}_cur;\n"));
             }
             if multi_head && is_head_addr(on) && op.latency > 1 {
                 h.push_str(&format!("  uint8_t _ctrl_{on}_head_idx;\n"));
@@ -643,7 +651,7 @@ impl<'a> SimCodegen<'a> {
             // node linking while a delete finishes goes above the node below
             // the deleted one.
             let (first, second) = (depth - 1, depth.saturating_sub(2));
-            let tail = if l.track_tail {
+            let tail = if keeps_tail {
                 format!(
                     "\n      if ((_ll_cnt == {first}) || (_ll_del_busy && _ll_cnt == {second})) _tail_r = _ll_handle;\n"
                 )
@@ -704,6 +712,70 @@ impl<'a> SimCodegen<'a> {
                      \n      _fl_mem[_fl_wrp & {handle_mask:#x}] = {on}_req_handle;\n\
                      \n      _fl_wrp = (uint8_t)((_fl_wrp & {handle_mask:#x}) == {last} ? 0 : _fl_wrp + 1); _fl_cnt++;\n    }}\n"
                 )),
+                "insert_head" | "insert_tail" if op.latency < 2 => {
+                    // One cycle: every write lands at the accept edge.
+                    let head = head_r_at(&format!("{on}_req_head_idx"));
+                    let tail = tail_r_at(&format!("{on}_req_head_idx"));
+                    let empty = if multi_head {
+                        format!("(_length_r[{on}_req_head_idx] == 0)")
+                    } else if list_len {
+                        "(_len0 == 0)".to_string()
+                    } else {
+                        format!("(_fl_cnt == {depth})")
+                    };
+                    let inc_len = if multi_head {
+                        format!(" _length_r[{on}_req_head_idx]++;")
+                    } else {
+                        String::new()
+                    };
+                    let link = if on == "insert_head" {
+                        let prev = if has_doubly {
+                            format!(" if (!_was_empty) _prev_mem[{head}] = _slot;")
+                        } else {
+                            String::new()
+                        };
+                        format!(
+                            "_next_mem[_slot] = {head};{prev} {head} = _slot;\n      if (_was_empty) {tail} = _slot;"
+                        )
+                    } else {
+                        let prev = if has_doubly {
+                            format!(" _prev_mem[_slot] = {tail};")
+                        } else {
+                            String::new()
+                        };
+                        format!(
+                            "if (!_was_empty) _next_mem[{tail}] = _slot;{prev} {tail} = _slot;\n      if (_was_empty) {head} = _slot;"
+                        )
+                    };
+                    cpp.push_str(&format!(
+                        "    if (_ll_go_{on}) {{\n\
+                         \n      uint8_t _slot = _fl_mem[_fl_rdp & {handle_mask:#x}];\n\
+                         \n      bool _was_empty = {empty};\n\
+                         \n      _ctrl_{on}_resp_handle = _slot; _data_mem[_slot] = {on}_req_data;\n\
+                         \n      {link}\n\
+                         \n      _fl_rdp = (uint8_t)((_fl_rdp & {handle_mask:#x}) == {last} ? 0 : _fl_rdp + 1); _fl_cnt--;{len_inc}{inc_len}\n\
+                         \n      _ctrl_{on}_resp_v = 1;\n    }}\n"
+                    ));
+                }
+                "delete_head" if op.latency < 2 => {
+                    // One cycle: the head moves and its slot is freed at the
+                    // accept edge.
+                    let head = head_r_at(&format!("{on}_req_head_idx"));
+                    let dec_len = if multi_head {
+                        format!(" _length_r[{on}_req_head_idx]--;")
+                    } else {
+                        String::new()
+                    };
+                    cpp.push_str(&format!(
+                        "    if (_ll_go_{on}) {{\n\
+                         \n      uint8_t _slot = {head};\n\
+                         \n      _ctrl_{on}_resp_data = _ll_head_word;\n\
+                         \n      _fl_mem[_fl_wrp & {handle_mask:#x}] = _slot;\n\
+                         \n      _fl_wrp = (uint8_t)((_fl_wrp & {handle_mask:#x}) == {last} ? 0 : _fl_wrp + 1); _fl_cnt++;{len_dec}{dec_len}\n\
+                         \n      {head} = _next_mem[_slot];\n\
+                         \n      _ctrl_{on}_resp_v = 1;\n    }}\n"
+                    ));
+                }
                 "insert_tail" => {
                     let head_busy = head_r_at(&format!("_ctrl_{on}_head_idx"));
                     let tail_busy = tail_r_at(&format!("_ctrl_{on}_head_idx"));
@@ -750,7 +822,7 @@ impl<'a> SimCodegen<'a> {
                         format!("_length_r[_ctrl_{on}_head_idx]++; ")
                     } else { String::new() };
                     let doubly_insert_head = if has_doubly {
-                        format!("_prev_mem[{head_busy}] = _ctrl_{on}_resp_handle;\n      ")
+                        format!("if (!_ctrl_{on}_was_empty) _prev_mem[{head_busy}] = _ctrl_{on}_resp_handle;\n      ")
                     } else { String::new() };
                     cpp.push_str(&format!(
                         "    if (_ll_go_{on}) {{\n\
@@ -773,12 +845,21 @@ impl<'a> SimCodegen<'a> {
                     let inc_len = if multi_head {
                         format!("_length_r[_ctrl_{on}_head_idx]++; ")
                     } else { String::new() };
-                    let doubly_insert_after = if has_doubly {
+                    // After the tail there is no successor: the new node is
+                    // the tail, and its `next`, copied from the old tail, is
+                    // stale.
+                    let tail_busy = tail_r_at(&format!("_ctrl_{on}_head_idx"));
+                    let mut doubly_insert_after = if has_doubly {
                         format!(
                             "_prev_mem[_ctrl_{on}_resp_handle] = _after;\n\
-                             \n      _prev_mem[_succ] = _ctrl_{on}_resp_handle;\n      "
+                             \n      if (!_at_tail) _prev_mem[_succ] = _ctrl_{on}_resp_handle;\n      "
                         )
                     } else { String::new() };
+                    if keeps_tail {
+                        doubly_insert_after.push_str(&format!(
+                            "if (_at_tail) {tail_busy} = _ctrl_{on}_resp_handle;\n      "
+                        ));
+                    }
                     cpp.push_str(&format!(
                         "    if (_ll_go_{on}) {{\n\
                          \n      uint8_t _slot = _fl_mem[_fl_rdp & {handle_mask:#x}];\n\
@@ -788,7 +869,8 @@ impl<'a> SimCodegen<'a> {
                          \n      _fl_rdp = (uint8_t)((_fl_rdp & {handle_mask:#x}) == {last} ? 0 : _fl_rdp + 1); _fl_cnt--;{len_inc} _ctrl_{on}_busy = 1;\n\
                          \n    }} else if (_ctrl_{on}_busy) {{\n\
                          \n      uint8_t _after = _ctrl_{on}_after_handle, _succ = _next_mem[_ctrl_{on}_resp_handle];\n\
-                         \n      (void)_succ;\n\
+                         \n      bool _at_tail = (_after == {tail_busy});\n\
+                         \n      (void)_succ; (void)_at_tail;\n\
                          \n      _next_mem[_after] = _ctrl_{on}_resp_handle;\n\
                          \n      {doubly_insert_after}\
                          \n      {inc_len}_ctrl_{on}_resp_v = 1; _ctrl_{on}_busy = 0;\n    }}\n"
@@ -819,20 +901,58 @@ impl<'a> SimCodegen<'a> {
                     ));
                 }
                 "delete" => {
+                    // Unlink the node with the given handle, then free its
+                    // slot. Mirrors the SV: a doubly linked node is unlinked
+                    // in the cycle after the accept; a singly linked one
+                    // after a walk from the head, one node a cycle.
+                    let head_acc = head_r_at(&format!("{on}_req_head_idx"));
+                    let head_busy = head_r_at(&format!("_ctrl_{on}_head_idx"));
+                    let tail_busy = tail_r_at(&format!("_ctrl_{on}_head_idx"));
                     let latch_idx = if multi_head {
                         format!(" _ctrl_{on}_head_idx = {on}_req_head_idx;")
                     } else { String::new() };
                     let dec_len = if multi_head {
                         format!("_length_r[_ctrl_{on}_head_idx]--; ")
                     } else { String::new() };
-                    cpp.push_str(&format!(
-                        "    if (_ll_go_{on}) {{\n\
-                         \n      _ctrl_{on}_slot = {on}_req_handle;{latch_idx} _ctrl_{on}_busy = 1;\n\
-                         \n    }} else if (_ctrl_{on}_busy) {{\n\
-                         \n      _fl_mem[_fl_wrp & {handle_mask:#x}] = _ctrl_{on}_slot;\n\
-                         \n      _fl_wrp = (uint8_t)((_fl_wrp & {handle_mask:#x}) == {last} ? 0 : _fl_wrp + 1); _fl_cnt++;{len_dec}\n\
-                         \n      {dec_len}_ctrl_{on}_resp_v = 1; _ctrl_{on}_busy = 0;\n    }}\n"
-                    ));
+                    let free = format!(
+                        "_fl_mem[_fl_wrp & {handle_mask:#x}] = _slot;\n\
+                         \n        _fl_wrp = (uint8_t)((_fl_wrp & {handle_mask:#x}) == {last} ? 0 : _fl_wrp + 1); _fl_cnt++;{len_dec}\n\
+                         \n        {dec_len}_ctrl_{on}_resp_v = 1; _ctrl_{on}_busy = 0;"
+                    );
+                    if has_doubly {
+                        cpp.push_str(&format!(
+                            "    if (_ll_go_{on}) {{\n\
+                             \n      _ctrl_{on}_slot = {on}_req_handle;{latch_idx} _ctrl_{on}_busy = 1;\n\
+                             \n    }} else if (_ctrl_{on}_busy) {{\n\
+                             \n      {{\n\
+                             \n        uint8_t _slot = _ctrl_{on}_slot, _n = _next_mem[_slot], _p = _prev_mem[_slot];\n\
+                             \n        bool _at_head = (_slot == {head_busy}), _at_tail = (_slot == {tail_busy});\n\
+                             \n        if (_at_head) {head_busy} = _n; else _next_mem[_p] = _n;\n\
+                             \n        if (_at_tail) {tail_busy} = _p; else _prev_mem[_n] = _p;\n\
+                             \n        {free}\n\
+                             \n      }}\n    }}\n"
+                        ));
+                    } else {
+                        cpp.push_str(&format!(
+                            "    if (_ll_go_{on}) {{\n\
+                             \n      _ctrl_{on}_slot = {on}_req_handle;{latch_idx} _ctrl_{on}_cur = {head_acc}; _ctrl_{on}_busy = 1;\n\
+                             \n    }} else if (_ctrl_{on}_busy) {{\n\
+                             \n      uint8_t _slot = _ctrl_{on}_slot, _cur = _ctrl_{on}_cur, _n = _next_mem[_slot];\n\
+                             \n      bool _at_head = (_slot == {head_busy}), _at_tail = (_slot == {tail_busy});\n\
+                             \n      bool _end = (_cur == {tail_busy});\n\
+                             \n      if (_at_head || (!_end && _next_mem[_cur] == _slot)) {{\n\
+                             \n        if (_at_head) {head_busy} = _n;\n\
+                             \n        else {{ _next_mem[_cur] = _n; if (_at_tail) {tail_busy} = _cur; }}\n\
+                             \n        {free}\n\
+                             \n      }} else if (_end) {{\n\
+                             \n        fprintf(stderr, \"ARCH-ERROR: {name}.{on}_req_handle: handle %u is not on the chain\\n\", (unsigned)_slot);\n\
+                             \n        fflush(nullptr);\n\
+                             \n        abort();\n\
+                             \n      }} else {{\n\
+                             \n        _ctrl_{on}_cur = _next_mem[_cur];\n\
+                             \n      }}\n    }}\n"
+                        ));
+                    }
                 }
                 "read_data" => cpp.push_str(&format!(
                     "    if ({on}_req_valid) {{\n\

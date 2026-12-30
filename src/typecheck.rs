@@ -10796,26 +10796,43 @@ impl<'a> TypeChecker<'a> {
                 ));
             }
 
-            if op.latency == 0 {
+            // The latencies the backends build. An op that changes a chain
+            // takes two cycles; the three head and tail ops also have a
+            // one-cycle form. Pool and read ops answer in the next cycle.
+            let on = op.name.name.as_str();
+            let latencies: &[u32] = match on {
+                "insert_head" | "insert_tail" | "delete_head" => &[1, 2],
+                "insert_after" | "delete" => &[2],
+                _ => &[1],
+            };
+            if known_ops.contains(&on) && !latencies.contains(&op.latency) {
+                let want = latencies
+                    .iter()
+                    .map(|n| n.to_string())
+                    .collect::<Vec<_>>()
+                    .join(" or ");
                 self.errors.push(CompileError::general(
                     &format!(
-                        "linklist `{}`: op `{}` latency must be ≥ 1",
-                        l.name.name, op.name.name
+                        "linklist `{}`: op `{}` has `latency: {}`, which is not built; use `latency: {}`",
+                        l.name.name, on, op.latency, want
                     ),
                     op.name.span,
                 ));
             }
-        }
 
-        // Warn about O(N) insert_tail without track tail
-        if l.ops.iter().any(|op| op.name.name == "insert_tail") && !l.track_tail {
-            self.warnings.push(CompileWarning {
-                message: format!(
-                    "linklist `{}`: `op insert_tail` without `track tail: true` requires O(N) traversal",
-                    l.name.name
-                ),
-                span: l.name.span,
-            });
+            // Ops that change the list take turns, so a request can be
+            // refused in any cycle. Without `req_ready` the caller cannot
+            // tell.
+            if linklist_op_changes_state(on) && !op.ports.iter().any(|p| p.name.name == "req_ready")
+            {
+                self.errors.push(CompileError::general(
+                    &format!(
+                        "linklist `{}`: op `{}` must declare `port req_ready: out Bool;` — a request is taken only in a cycle where `req_ready` is high",
+                        l.name.name, on
+                    ),
+                    op.name.span,
+                ));
+            }
         }
 
         // ── Multi-head linklist (NUM_HEADS param) ──────────────────────────
@@ -12283,6 +12300,37 @@ pub fn linklist_queue_pair(l: &crate::ast::LinklistDecl) -> bool {
         && ["insert_tail", "delete_head"]
             .iter()
             .all(|n| l.ops.iter().any(|op| op.name.name == *n && op.latency == 2))
+}
+
+/// The ops that change the free list or a chain. Outside the queue and stack
+/// shapes they run one at a time.
+pub fn linklist_op_changes_state(name: &str) -> bool {
+    matches!(
+        name,
+        "alloc"
+            | "free"
+            | "insert_head"
+            | "insert_tail"
+            | "insert_after"
+            | "delete_head"
+            | "delete"
+    )
+}
+
+/// Whether the backends keep a tail register. `track tail: true` asks for
+/// one; without it the compiler still keeps one for the ops that cannot be
+/// built without knowing the last node: `insert_tail`, `delete` by handle,
+/// and `insert_after` on a list with `prev` links.
+pub fn linklist_keeps_tail(l: &crate::ast::LinklistDecl) -> bool {
+    let has = |n: &str| l.ops.iter().any(|op| op.name.name == n);
+    l.track_tail
+        || has("insert_tail")
+        || has("delete")
+        || (has("insert_after")
+            && matches!(
+                l.kind,
+                crate::ast::LinklistKind::Doubly | crate::ast::LinklistKind::CircularDoubly
+            ))
 }
 
 /// A stack of exactly `insert_head` and `delete_head` on one singly linked

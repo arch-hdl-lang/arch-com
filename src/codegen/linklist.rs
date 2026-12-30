@@ -34,6 +34,8 @@ impl<'a> Codegen<'a> {
         // linked nodes in `_len_r`; `empty`, `length`, the delete ready and
         // the first-node test read that, and `full` stays the pool's.
         let list_len = crate::typecheck::linklist_counts_nodes(l);
+        // `track tail: true`, or an op that needs the last node.
+        let keeps_tail = crate::typecheck::linklist_keeps_tail(l);
         // Every other op set runs one state-changing op at a time: an op is
         // accepted only while none is in flight, and the op declared first
         // wins a tie. Its controllers were written for one op alone, and two
@@ -209,7 +211,7 @@ impl<'a> Codegen<'a> {
         self.line("// Head / tail registers");
         if multi_head {
             self.line("logic [HANDLE_W-1:0] _head_r [NUM_HEADS];");
-            if l.track_tail {
+            if keeps_tail {
                 self.line("logic [HANDLE_W-1:0] _tail_r [NUM_HEADS];");
             }
             // Internal per-head occupancy counter — used for "this head
@@ -219,7 +221,7 @@ impl<'a> Codegen<'a> {
             self.line("logic [CNT_W-1:0]    _length_r [NUM_HEADS];");
         } else {
             self.line("logic [HANDLE_W-1:0] _head_r;");
-            if l.track_tail {
+            if keeps_tail {
                 self.line("logic [HANDLE_W-1:0] _tail_r;");
             }
             if list_len {
@@ -252,10 +254,19 @@ impl<'a> Codegen<'a> {
             }
             // Op-specific internal temporaries
             match on.as_str() {
-                "delete_head" | "delete" => {
+                "delete_head" if op.latency > 1 => {
                     self.line(&format!("logic [HANDLE_W-1:0] _ctrl_{on}_slot;"));
                 }
-                "insert_tail" | "insert_head" if !queue_pair && !multi_queue && !stack_pair => {
+                "delete" => {
+                    self.line(&format!("logic [HANDLE_W-1:0] _ctrl_{on}_slot;"));
+                    if !is_doubly {
+                        // The node the walk from the head has reached.
+                        self.line(&format!("logic [HANDLE_W-1:0] _ctrl_{on}_cur;"));
+                    }
+                }
+                "insert_tail" | "insert_head"
+                    if op.latency > 1 && !queue_pair && !multi_queue && !stack_pair =>
+                {
                     self.line(&format!("logic _ctrl_{on}_was_empty;"));
                 }
                 "insert_after" => {
@@ -420,7 +431,7 @@ impl<'a> Codegen<'a> {
             self.line("assign _ll_ins_take = !_ctrl_insert_head_busy && insert_head_req_valid && !(_fl_cnt == '0);");
             self.line("assign _ll_del_give = _ctrl_delete_head_busy;");
             self.line("assign _ll_head = _ctrl_insert_head_busy ? _ctrl_insert_head_resp_handle : _head_r;");
-            if l.track_tail {
+            if keeps_tail {
                 // As for the queue: no node is linked below the new one.
                 self.line("logic _ll_ins_first;");
                 self.line("assign _ll_ins_first = (_fl_cnt == CNT_W'(DEPTH - 1)) || (_ll_del_give && _fl_cnt == CNT_W'(DEPTH - 2));");
@@ -439,6 +450,43 @@ impl<'a> Codegen<'a> {
             self.line(&format!("assign _ll_ins_first = (_length_r[{ins}] == '0) || (_ll_same && _length_r[{ins}] == CNT_W'(1));"));
             self.line("");
         }
+        if serial && all_ops.iter().any(|op| op.name.name == "delete") {
+            // `delete` by handle. The node is the head or the tail when its
+            // handle is in that register: the links of those two nodes that
+            // point off the chain are never written, so they prove nothing.
+            let (head, tail) = if multi_head {
+                (
+                    "_head_r[_ctrl_delete_head_idx]",
+                    "_tail_r[_ctrl_delete_head_idx]",
+                )
+            } else {
+                ("_head_r", "_tail_r")
+            };
+            self.line("logic _ll_del_at_head, _ll_del_at_tail, _ll_del_hit;");
+            self.line(&format!(
+                "assign _ll_del_at_head = (_ctrl_delete_slot == {head});"
+            ));
+            self.line(&format!(
+                "assign _ll_del_at_tail = (_ctrl_delete_slot == {tail});"
+            ));
+            if is_doubly {
+                self.line("assign _ll_del_hit = _ctrl_delete_busy;");
+            } else {
+                // A singly linked node has no way back, so the controller
+                // walks from the head, one node a cycle, to the node before
+                // it. Reaching the tail first means the handle is not on
+                // this chain: nothing is removed.
+                self.line("logic _ll_del_end, _ll_del_miss;");
+                self.line(&format!(
+                    "assign _ll_del_end  = (_ctrl_delete_cur == {tail});"
+                ));
+                self.line("assign _ll_del_hit  = _ctrl_delete_busy && (_ll_del_at_head || (!_ll_del_end && _next_mem[_ctrl_delete_cur] == _ctrl_delete_slot));");
+                self.line(
+                    "assign _ll_del_miss = _ctrl_delete_busy && !_ll_del_at_head && _ll_del_end;",
+                );
+            }
+            self.line("");
+        }
         if list_len {
             // One update for the node count: an insert counts from the cycle
             // it is accepted and a delete from the cycle it finishes, the
@@ -450,8 +498,14 @@ impl<'a> Codegen<'a> {
                     "insert_head" | "insert_tail" | "insert_after" => {
                         terms.push_str(&format!(" + CNT_W'(_ll_go_{on})"));
                     }
-                    "delete_head" | "delete" => {
+                    "delete_head" if op.latency > 1 => {
                         terms.push_str(&format!(" - CNT_W'(_ctrl_{on}_busy)"));
+                    }
+                    "delete_head" => {
+                        terms.push_str(&format!(" - CNT_W'(_ll_go_{on})"));
+                    }
+                    "delete" => {
+                        terms.push_str(" - CNT_W'(_ll_del_hit)");
                     }
                     _ => {}
                 }
@@ -476,7 +530,7 @@ impl<'a> Codegen<'a> {
             self.line("for (_ll_i = 0; _ll_i < NUM_HEADS; _ll_i++) begin");
             self.indent += 1;
             self.line("_head_r[_ll_i] <= '0;");
-            if l.track_tail {
+            if keeps_tail {
                 self.line("_tail_r[_ll_i] <= '0;");
             }
             self.line("_length_r[_ll_i] <= '0;");
@@ -484,7 +538,7 @@ impl<'a> Codegen<'a> {
             self.line("end");
         } else {
             self.line("_head_r <= '0;");
-            if l.track_tail {
+            if keeps_tail {
                 self.line("_tail_r <= '0;");
             }
             if list_len {
@@ -516,7 +570,7 @@ impl<'a> Codegen<'a> {
         for op in all_ops {
             self.emit_ll_op_controller(
                 op,
-                l.track_tail,
+                keeps_tail,
                 is_doubly,
                 is_circular,
                 num_heads,
@@ -590,6 +644,25 @@ impl<'a> Codegen<'a> {
             }
             self.indent -= 1;
             self.line("end");
+            self.sva_region_end();
+            self.line("");
+        }
+
+        // A singly linked `delete` whose handle is not on the chain removes
+        // nothing. It is an error of the caller, reported like an index out
+        // of bounds; `arch sim` aborts on the same request.
+        if serial && !is_doubly && all_ops.iter().any(|op| op.name.name == "delete") {
+            let rst_active = Codegen::rst_active_from_ports(&l.ports);
+            let disable = rst_active
+                .map(|r| format!(" disable iff ({r})"))
+                .unwrap_or_default();
+            self.sva_region_begin();
+            self.line(&format!(
+                "_auto_bound_delete: assert property (@(posedge {clk_name}){disable} !_ll_del_miss)"
+            ));
+            self.line(&format!(
+                "  else $fatal(1, \"BOUNDS VIOLATION: {n}._auto_bound_delete\");"
+            ));
             self.sva_region_end();
             self.line("");
         }
@@ -674,9 +747,17 @@ impl<'a> Codegen<'a> {
         } else {
             "_head_r".to_string()
         };
-        // _tail_r is only read at the busy cycle (post-accept). The
-        // accept-cycle variant would be `_tail_r[<op>_req_head_idx]`
-        // if an op ever needed it.
+        // The accept-cycle forms are for the one-cycle ops.
+        let tail_r_accept = if multi_head && is_head_addr {
+            format!("_tail_r[{on}_req_head_idx]")
+        } else {
+            "_tail_r".to_string()
+        };
+        let empty_accept = if multi_head && is_head_addr {
+            format!("(_length_r[{on}_req_head_idx] == '0)")
+        } else {
+            chain_empty.to_string()
+        };
         let tail_r_busy = if multi_head && is_head_addr {
             format!("_tail_r[_ctrl_{on}_head_idx]")
         } else {
@@ -686,20 +767,6 @@ impl<'a> Codegen<'a> {
         self.line(&format!(
             "// ── {on} ─────────────────────────────────────────"
         ));
-
-        // Multi-head `insert_head` falls back to a $fatal only on the
-        // latency-1 fast path — that path doesn't carry a busy register,
-        // so per-head bookkeeping has nowhere to land. The latency≥2
-        // path below threads `_ctrl_<op>_head_idx` through normally.
-        if multi_head && on == "insert_head" && op.latency < 2 {
-            self.line(&format!(
-                "// NOTE: latency-1 `insert_head` is not supported for multi-head (NUM_HEADS > 1)."
-            ));
-            self.line(&format!(
-                "initial $fatal(1, \"linklist: latency-1 `{on}` not supported for multi-head\");"
-            ));
-            return;
-        }
 
         match on.as_str() {
             "alloc" => {
@@ -793,9 +860,11 @@ impl<'a> Codegen<'a> {
                         ));
                     }
                     if is_doubly {
-                        // old head.prev = new node; new node.prev = sentinel (0)
+                        // old head.prev = new node. An empty chain has no
+                        // old head: its register holds a slot that may by
+                        // now be a node of another chain.
                         self.line(&format!(
-                            "_prev_mem[{head_r_busy}] <= _ctrl_{on}_resp_handle;"
+                            "if (!_ctrl_{on}_was_empty) _prev_mem[{head_r_busy}] <= _ctrl_{on}_resp_handle;"
                         ));
                     }
                     if !stack_pair {
@@ -821,27 +890,92 @@ impl<'a> Codegen<'a> {
                     self.indent -= 1;
                     self.line("end");
                 } else {
-                    // Latency-1 shortcut (caller's responsibility to allow 2-cycle settling)
+                    // One cycle: every write lands at the accept edge.
                     let slot = "_fl_mem[_fl_rdp[HANDLE_W-1:0]]";
-                    if serial {
-                        self.line(&format!("if (_ll_go_{on}) begin"));
-                    } else {
-                        self.line(&format!("if ({on}_req_valid && !(_fl_cnt == '0)) begin"));
-                    }
+                    self.line(&format!("if (_ll_go_{on}) begin"));
                     self.indent += 1;
+                    self.line(&format!("_ctrl_{on}_resp_handle <= {slot};"));
                     if has_req_data {
                         self.line(&format!("_data_mem[{slot}] <= {on}_req_data;"));
                     }
-                    self.line(&format!("_next_mem[{slot}] <= _head_r;"));
-                    self.line(&format!("_head_r <= {slot};"));
+                    self.line(&format!("_next_mem[{slot}] <= {head_r_accept};"));
+                    if is_doubly {
+                        self.line(&format!(
+                            "if (!{empty_accept}) _prev_mem[{head_r_accept}] <= {slot};"
+                        ));
+                    }
+                    self.line(&format!("{head_r_accept} <= {slot};"));
+                    if track_tail {
+                        self.line(&format!("if ({empty_accept}) {tail_r_accept} <= {slot};"));
+                    }
                     self.line("_fl_rdp <= _fl_rdp_nxt;");
                     self.line("_fl_cnt <= _fl_cnt - 1'b1;");
+                    if multi_head {
+                        self.line(&format!(
+                            "_length_r[{on}_req_head_idx] <= _length_r[{on}_req_head_idx] + 1'b1;"
+                        ));
+                    }
                     if has_resp_valid {
                         self.line(&format!("_ctrl_{on}_resp_v <= 1'b1;"));
                     }
                     self.indent -= 1;
                     self.line("end");
                 }
+            }
+            "insert_tail" if op.latency < 2 => {
+                // One cycle: every write lands at the accept edge.
+                let slot = "_fl_mem[_fl_rdp[HANDLE_W-1:0]]";
+                self.line(&format!("if (_ll_go_{on}) begin"));
+                self.indent += 1;
+                self.line(&format!("_ctrl_{on}_resp_handle <= {slot};"));
+                if has_req_data {
+                    self.line(&format!("_data_mem[{slot}] <= {on}_req_data;"));
+                }
+                self.line(&format!(
+                    "if (!{empty_accept}) _next_mem[{tail_r_accept}] <= {slot};"
+                ));
+                if is_doubly {
+                    self.line(&format!("_prev_mem[{slot}] <= {tail_r_accept};"));
+                }
+                self.line(&format!("{tail_r_accept} <= {slot};"));
+                self.line(&format!("if ({empty_accept}) {head_r_accept} <= {slot};"));
+                self.line("_fl_rdp <= _fl_rdp_nxt;");
+                self.line("_fl_cnt <= _fl_cnt - 1'b1;");
+                if multi_head {
+                    self.line(&format!(
+                        "_length_r[{on}_req_head_idx] <= _length_r[{on}_req_head_idx] + 1'b1;"
+                    ));
+                }
+                if has_resp_valid {
+                    self.line(&format!("_ctrl_{on}_resp_v <= 1'b1;"));
+                }
+                self.indent -= 1;
+                self.line("end");
+            }
+            "delete_head" if op.latency < 2 => {
+                // One cycle: the head moves and its slot is freed at the
+                // accept edge.
+                self.line(&format!("if (_ll_go_{on}) begin"));
+                self.indent += 1;
+                self.line(&format!(
+                    "_ctrl_{on}_resp_data <= _data_mem[{head_r_accept}];"
+                ));
+                self.line(&format!(
+                    "_fl_mem[_fl_wrp[HANDLE_W-1:0]] <= {head_r_accept};"
+                ));
+                self.line("_fl_wrp <= _fl_wrp_nxt;");
+                self.line("_fl_cnt <= _fl_cnt + 1'b1;");
+                self.line(&format!("{head_r_accept} <= _next_mem[{head_r_accept}];"));
+                if multi_head {
+                    self.line(&format!(
+                        "_length_r[{on}_req_head_idx] <= _length_r[{on}_req_head_idx] - 1'b1;"
+                    ));
+                }
+                if has_resp_valid {
+                    self.line(&format!("_ctrl_{on}_resp_v <= 1'b1;"));
+                }
+                self.indent -= 1;
+                self.line("end");
             }
             "insert_tail" => {
                 // Latency-2: alloc, write data, patch tail's next, update tail
@@ -896,10 +1030,7 @@ impl<'a> Codegen<'a> {
                         "if (_ctrl_{on}_was_empty) {head_r_busy} <= _ctrl_{on}_resp_handle;"
                     ));
                 } else {
-                    self.line(&format!("if (!_ctrl_{on}_was_empty) _next_mem[{head_r_busy}] <= _ctrl_{on}_resp_handle;"));
-                    self.line(&format!(
-                        "if (_ctrl_{on}_was_empty) {head_r_busy} <= _ctrl_{on}_resp_handle;"
-                    ));
+                    unreachable!("a list with `insert_tail` keeps a tail register");
                 }
                 if multi_head && !multi_queue {
                     self.line(&format!(
@@ -1080,6 +1211,10 @@ impl<'a> Codegen<'a> {
                 self.line(&format!(
                     "_next_mem[_ctrl_{on}_after_handle] <= _ctrl_{on}_resp_handle;"
                 ));
+                // After the tail there is no successor: the new node is the
+                // tail, and its `next`, copied from the old tail, is stale.
+                let at_tail = format!("_ctrl_{on}_after_handle == {tail_r_busy}");
+                let not_tail = format!("_ctrl_{on}_after_handle != {tail_r_busy}");
                 if is_doubly {
                     // new.prev = after
                     self.line(&format!(
@@ -1087,7 +1222,12 @@ impl<'a> Codegen<'a> {
                     ));
                     // successor.prev = new  (new.next is already committed from cycle 1)
                     self.line(&format!(
-                        "_prev_mem[_next_mem[_ctrl_{on}_resp_handle]] <= _ctrl_{on}_resp_handle;"
+                        "if ({not_tail}) _prev_mem[_next_mem[_ctrl_{on}_resp_handle]] <= _ctrl_{on}_resp_handle;"
+                    ));
+                }
+                if track_tail {
+                    self.line(&format!(
+                        "if ({at_tail}) {tail_r_busy} <= _ctrl_{on}_resp_handle;"
                     ));
                 }
                 if multi_head {
@@ -1103,27 +1243,48 @@ impl<'a> Codegen<'a> {
                 self.line("end");
             }
             "delete" => {
-                // Latency-2 (doubly): unlink by patching prev.next and next.prev
-                let guard = if serial {
-                    format!("_ll_go_{on}")
-                } else {
-                    format!("!_ctrl_{on}_busy && {on}_req_valid")
-                };
-                self.line(&format!("if ({guard}) begin"));
+                // Unlink the node with the given handle, then free its slot.
+                self.line(&format!("if (_ll_go_{on}) begin"));
                 self.indent += 1;
-                if has_req_handle {
-                    self.line(&format!("_ctrl_{on}_slot <= {on}_req_handle;"));
-                }
+                self.line(&format!("_ctrl_{on}_slot <= {on}_req_handle;"));
                 if multi_head {
                     self.line(&format!("_ctrl_{on}_head_idx <= {on}_req_head_idx;"));
                 }
+                if !is_doubly {
+                    self.line(&format!("_ctrl_{on}_cur <= {head_r_accept};"));
+                }
                 self.line(&format!("_ctrl_{on}_busy <= 1'b1;"));
                 self.indent -= 1;
-                self.line(&format!("end else if (_ctrl_{on}_busy) begin"));
+                self.line("end else if (_ll_del_hit) begin");
                 self.indent += 1;
-                self.line(&format!(
-                    "_fl_mem[_fl_wrp[HANDLE_W-1:0]] <= _ctrl_{on}_slot;"
-                ));
+                let slot = format!("_ctrl_{on}_slot");
+                if is_doubly {
+                    self.line(&format!(
+                        "if (_ll_del_at_head) {head_r_busy} <= _next_mem[{slot}];"
+                    ));
+                    self.line(&format!(
+                        "else _next_mem[_prev_mem[{slot}]] <= _next_mem[{slot}];"
+                    ));
+                    self.line(&format!(
+                        "if (_ll_del_at_tail) {tail_r_busy} <= _prev_mem[{slot}];"
+                    ));
+                    self.line(&format!(
+                        "else _prev_mem[_next_mem[{slot}]] <= _prev_mem[{slot}];"
+                    ));
+                } else {
+                    self.line(&format!(
+                        "if (_ll_del_at_head) {head_r_busy} <= _next_mem[{slot}];"
+                    ));
+                    self.line("else begin");
+                    self.indent += 1;
+                    self.line(&format!("_next_mem[_ctrl_{on}_cur] <= _next_mem[{slot}];"));
+                    self.line(&format!(
+                        "if (_ll_del_at_tail) {tail_r_busy} <= _ctrl_{on}_cur;"
+                    ));
+                    self.indent -= 1;
+                    self.line("end");
+                }
+                self.line(&format!("_fl_mem[_fl_wrp[HANDLE_W-1:0]] <= {slot};"));
                 self.line("_fl_wrp <= _fl_wrp_nxt;");
                 self.line("_fl_cnt <= _fl_cnt + 1'b1;");
                 if multi_head {
@@ -1136,6 +1297,19 @@ impl<'a> Codegen<'a> {
                 }
                 self.line(&format!("_ctrl_{on}_busy <= 1'b0;"));
                 self.indent -= 1;
+                if !is_doubly {
+                    self.line("end else if (_ll_del_miss) begin");
+                    self.indent += 1;
+                    if has_resp_valid {
+                        self.line(&format!("_ctrl_{on}_resp_v <= 1'b1;"));
+                    }
+                    self.line(&format!("_ctrl_{on}_busy <= 1'b0;"));
+                    self.indent -= 1;
+                    self.line(&format!("end else if (_ctrl_{on}_busy) begin"));
+                    self.indent += 1;
+                    self.line(&format!("_ctrl_{on}_cur <= _next_mem[_ctrl_{on}_cur];"));
+                    self.indent -= 1;
+                }
                 self.line("end");
             }
             other => {

@@ -3849,45 +3849,47 @@ Current implementation supports `insert_tail` and `delete_head` with `NUM_HEADS 
 
 **12.3 Operation Latency**
 
-Every operation on a linklist has a latency declaration --- the number of clock cycles from request assertion to result valid. The compiler uses this budget to choose an implementation: lower latency requires simpler (potentially slower-clocking) logic; higher latency allows pipelining for higher Fmax.
+Every operation on a linklist has a latency declaration --- the number of clock cycles from the cycle a request is accepted to the cycle `resp_valid` is high. `arch check` accepts the latencies the compiler builds and rejects any other with an error that names them:
 
-  --------------------------------------------------------------------------------------------------------------
-  **Operation**         **Minimum Latency**   **Typical Latency**   **Notes**
-  --------------------- --------------------- --------------------- --------------------------------------------
-  **alloc**             1 cycle               1 cycle               Pop from free-list FIFO --- always O(1)
+  ------------------------------------------------------------------------------------------------------------------
+  **Operation**         **`latency:`**        **Notes**
+  --------------------- --------------------- ------------------------------------------------------------------------
+  **alloc**             1                     Pop from the free list
 
-  **free**              1 cycle               1 cycle               Push to free-list FIFO --- always O(1)
+  **free**              1                     Push to the free list
 
-  **insert_head**       1 cycle               2 cycles              Write node pool, update head register
+  **insert_head**       1 or 2                Write the node, update the head register
 
-  **insert_tail**       1 cycle               2 cycles              Write node pool, update tail register
+  **insert_tail**       1 or 2                Write the node, link it behind the tail, update the tail register
 
-  **insert_after(h)**   1 cycle               2 cycles              Write node, patch next/prev pointers
+  **insert_after(h)**   2                     Write the node, patch the next/prev links
 
-  **delete_head**       1 cycle               2 cycles              Read next, update head, free slot
+  **delete_head**       1 or 2                Read the head word, advance the head, free the slot
 
-  **delete(h)**         1 cycle (doubly)      2--3 cycles           singly: O(N) traverse; doubly: O(1)
+  **delete(h)**         2                     doubly: 2 cycles. singly: 2 cycles or more, see §12.3b
 
-  **next(h)**           1 cycle               1 cycle               One RAM read for next pointer
+  **next(h)**           1                     Read the next link
 
-  **prev(h)**           1 cycle               1 cycle               doubly only; one RAM read for prev pointer
+  **prev(h)**           1                     doubly only; read the prev link
 
-  **read_data(h)**      1 cycle               1--2 cycles           Read payload at slot h
+  **read_data(h)**      1                     Read the payload at slot h
 
-  **write_data(h)**     1 cycle               1--2 cycles           Write payload at slot h
+  **write_data(h)**     1                     Write the payload at slot h
 
-  **search(pred)**      N cycles              N cycles              Worst case: full traversal of N nodes
+  **length**            0                     Status port, not an op
+  ------------------------------------------------------------------------------------------------------------------
 
-  **length**            0 cycles              0 cycles              Combinational from length counter register
-  --------------------------------------------------------------------------------------------------------------
+A one-cycle `insert_head`, `insert_tail` or `delete_head` does all its writes at the clock edge that accepts the request and answers in the next cycle; it reads and writes the link memories in the same cycle. The two-cycle form splits that over two edges and is in flight for the cycle in between (§12.3a). The queue and stack shapes whose ops overlap (§12.3a) need the two-cycle forms.
+
+`alloc`, `free`, `insert_head`, `insert_tail`, `insert_after`, `delete_head` and `delete` **must** declare `port req_ready: out Bool;`. A request is taken only in a cycle where `req_valid` and `req_ready` are both high, and any of these ops can be refused in any cycle (§12.3a).
 
 **12.3a Overlapping Operations**
 
 `alloc`, `free`, `insert_head`, `insert_tail`, `insert_after`, `delete_head` and `delete` change the free list or a chain. A linklist runs **one of them at a time**:
 
-- An op is accepted (`req_valid && req_ready`) only while no such op is in flight. An op with latency 2 is in flight for the cycle after it is accepted.
+- An op is accepted (`req_valid && req_ready`) only while no such op is in flight. A two-cycle op is in flight for the cycle after it is accepted, and a singly linked `delete` for as long as its walk runs (§12.3b); a one-cycle op is never in flight.
 - When several are requested in the same cycle, the op **declared first** in the linklist is accepted and the others see `req_ready` low. `req_ready` of an op therefore depends, in the same cycle, on `req_valid` of the ops declared before it. Declare first the op that must not wait; an op whose request is held high can keep the ops declared after it waiting.
-- A request is acted on only when it is accepted. A state-changing op declared without a `req_ready` port has no way to see that it was not, so declare the port.
+- A request is acted on only when it is accepted, which is why these ops must declare `req_ready` (§12.3).
 - `next`, `prev`, `read_data` and `write_data` are not held back; they read or write the slot they name in any cycle.
 
 A parent cannot close a loop through this path. The compiler already treats every output of a linklist as depending on every input in the same cycle, so parent `comb` logic or a `let` that leads from a list output (such as a `req_ready`) to an input of the same list (such as a `req_valid`) is rejected as a combinational feedback cycle. Register the output first.
@@ -3898,12 +3900,25 @@ Three shapes are exempt because their two ops may overlap in every phase, and th
 - the same queue with `NUM_HEADS` above 1;
 - a stack, `insert_head` and `delete_head`, single-head, whose order for overlapping ops is given in §12.4.
 
+**12.3b Handles: `insert_after` and `delete`**
+
+`insert_after(h)` links a new node behind node `h`, and `delete(h)` unlinks node `h` and returns its slot to the pool. On a multi-head list both take `req_head_idx`, the chain that `h` is on. `h` must be a node of that chain. A handle held through `alloc`, a freed handle or a node of another chain is an error of the caller: `insert_after` with one, and `delete` with one on a doubly linked list, leave the list in an undefined state.
+
+- **`delete` on `kind doubly`** unlinks through the node's `prev` link. The response comes two cycles after the accept.
+- **`delete` on `kind singly`** has no link back, so the controller walks from the head to the node before `h`, one node per cycle. `latency: 2` is the shortest case, the head or the second node; a node further down takes one more cycle for each node between the head and the node before it, up to `DEPTH` cycles. The answer is the `resp_valid` pulse. While the walk runs the op is in flight and no other state-changing op is accepted.
+- **A singly linked `delete` whose handle is not on the chain** reaches the tail without finding it. The list is left unchanged and `resp_valid` still pulses. It is reported like an index out of bounds: `arch sim` aborts with `ARCH-ERROR: <List>.delete_req_handle: handle N is not on the chain`, and the emitted SV carries the assertion `_auto_bound_delete`.
+- `insert_after` on the last node makes the new node the tail.
+
+**The tail register.** `track tail: true` asks for a tail register. The compiler also keeps one, whatever the declaration says, when an op cannot be built without knowing the last node: `insert_tail`, `delete`, and `insert_after` on a list with `prev` links.
+
+**Links that are not defined.** The `next` link of the last node and the `prev` link of the first node are never written; `next(h)` on the tail and `prev(h)` on the head return an unspecified handle.
+
 **12.4 Declaration --- Singly-Linked Queue**
 
 +-----------------------------------------------------------------------------+
 | *linklist_singly.arch*                                                      |
 |                                                                             |
-| // A hardware task queue --- singly linked, 64 nodes, 3-cycle insert/delete |
+| // A hardware task queue --- singly linked, 64 nodes, 2-cycle insert/delete |
 |                                                                             |
 | linklist TaskQueue                                                          |
 |                                                                             |
@@ -4068,7 +4083,7 @@ A list with no `alloc` op, and a list with only `alloc`/`free`, have one populat
 |                                                                                    |
 | op delete                                                                          |
 |                                                                                    |
-| latency: 3; // read prev+next, write two pointer patches                           |
+| latency: 2; // read prev+next, write two pointer patches                           |
 |                                                                                    |
 | **port** req_valid: **in** Bool;                                                   |
 |                                                                                    |
@@ -4217,6 +4232,8 @@ Multiple linklists can share a single physical node pool RAM --- directly analog
 
 **12.7 Latency Contract and Pipelining**
 
+*Not built:* the latencies `arch check` accepts are those of §12.3; a latency of 3 or more and `pipelined: true`, as in the example below, are rejected today. The rest of this section describes the intended contract.
+
 The latency declaration on each op is a binding contract. The compiler selects an implementation that guarantees results arrive within the declared number of cycles. For operations that naturally require multiple RAM accesses, the compiler generates a pipelined controller sub-FSM.
 
 +-------------------------------------------------------------------------------+
@@ -4312,7 +4329,7 @@ For a linklist of kind doubly, depth D, and payload type T, the compiler generat
 
   **Head register**         reg, \$clog2(D) bits               Points to first node
 
-  **Tail register**         reg, \$clog2(D) bits               Points to last node (if track tail: true)
+  **Tail register**         reg, \$clog2(D) bits               Points to last node (track tail: true, or an op that needs it, §12.3b)
 
   **Length counter**        reg, \$clog2(D+1) bits             Current occupancy (if track length: true)
 
