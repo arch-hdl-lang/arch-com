@@ -2549,13 +2549,20 @@ fn power_up_search_reads_ghost_state_in_assumptions() {
     let (ok, text) = variant(rule, "wr |-> written;");
     assert!(!ok && text.contains("dout differs in cycle"), "{text}");
 
-    // A next-cycle implication is refused, not dropped.
-    let (ok, text) = variant(rule, "rd |=> written;");
-    assert!(
-        !ok && text.contains("--power-up cannot use this assumption")
-            && !text.contains("no compared output differs"),
-        "{text}"
-    );
+    // A rule over more than the current cycle is refused, not dropped.
+    for held in [
+        "rd |=> written;",
+        "past(rd, 1) |-> written;",
+        "rose(rd) |-> written;",
+        "fell(rd) |-> written;",
+    ] {
+        let (ok, text) = variant(rule, held);
+        assert!(
+            !ok && text.contains("--power-up cannot use this assumption")
+                && !text.contains("no compared output differs"),
+            "{held}: {text}"
+        );
+    }
 }
 
 #[test]

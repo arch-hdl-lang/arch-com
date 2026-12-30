@@ -42,7 +42,10 @@ fn balanced(text: &str) -> Option<(&str, &str)> {
 /// Rewrite a same-cycle implication as a plain expression. `None` for a
 /// property that needs more than the current cycle.
 fn implication(held: &str) -> Option<String> {
-    if held.contains("|=>") || held.contains("$past") {
+    if ["|=>", "##", "$past", "$rose", "$fell"]
+        .iter()
+        .any(|form| held.contains(form))
+    {
         return None;
     }
     let Some(at) = held.find("|->") else {
@@ -596,6 +599,9 @@ mod tests {
         for held in [
             "rd |=> seen",
             "rd != $past(rd)",
+            "$rose(rd) |-> seen",
+            "$fell(rd) |-> seen",
+            "##1 rd |-> seen",
             "(rd |-> seen) && en",
             "a |-> b |-> c",
         ] {

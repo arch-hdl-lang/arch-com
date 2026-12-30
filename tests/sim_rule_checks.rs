@@ -459,6 +459,9 @@ bus Dat
   data: out UInt<32>;
   valid: out Bool;
   ready: in Bool;
+  assert keep: (past(valid, 1) and not past(ready, 1)) |-> (data == past(data, 1));
+  assert fresh: rose(valid) |-> ready;
+  assume answer: (valid and past(valid, 1) and not past(ready, 1)) |-> ready;
   assert hold: (valid and not ready) |=> valid;
 end bus Dat
 
@@ -509,6 +512,8 @@ int main() {
   if (bad == 4) { d.b16 ^= 0x8000; d.a16 ^= 0x8000; tick(); }
   if (bad == 5) { d.p32 ^= 0x80000000u; tick(); }
   if (bad == 6) { d.tx_ready = 0; tick(); d.en = 0; tick(); }   // valid dropped while not ready
+  if (bad == 7) { d.en = 0; tick(); d.tx_ready = 0; d.en = 1; tick(); }   // valid rises while not ready
+  if (bad == 8) { d.tx_ready = 0; tick(); tick(); }   // not ready for a second cycle
   tick(); printf("PASS\n"); return 0;
 }
 "#;
@@ -558,4 +563,20 @@ fn a_next_cycle_rule_in_a_bus_is_checked_per_port() {
         "{text}"
     );
     assert_eq!(edges(&text), 5, "{text}");
+}
+
+#[test]
+fn past_and_rose_in_a_bus_rule_are_checked_per_port() {
+    for (bad, failed) in [
+        ("7", "ASSERTION FAILED: Wd.tx_fresh"),
+        ("8", "ASSUMPTION FAILED: Wd.tx_answer"),
+    ] {
+        let (ok, text) = wide_run(bad);
+        assert!(!ok, "BAD={bad}: {text}");
+        assert!(
+            text.contains(&format!("ARCH-ERROR: {failed}")),
+            "BAD={bad}: {text}"
+        );
+        assert_eq!(edges(&text), 5, "BAD={bad}: {text}");
+    }
 }
