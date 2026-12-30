@@ -3999,6 +3999,13 @@ Every operation on a linklist has a latency declaration --- the number of clock 
 
 A list with no `alloc` op, and a list with only `alloc`/`free`, have one population, so there `length`, `empty` and `full` all describe it.
 
+**Overlapping `insert_head` and `delete_head` (a stack).** On a single-head `kind singly` list that declares exactly these two ops, each with `latency: 2`, a request of one op may be accepted in any cycle of the other. Each op takes effect in the cycle its request is accepted:
+
+- A delete returns the word of the latest accepted insert that no earlier delete has taken.
+- When an insert and a delete are accepted in the same cycle, the delete goes first: it returns the word that was on top before that cycle, and the inserted word is on top afterwards. This is the rule of a simultaneous push and pop on a `kind lifo` FIFO.
+- A delete accepted one cycle after an insert returns that insert's word.
+- `length`, `empty` and `full` count a word from the cycle after its insert is accepted until the cycle its delete response is valid.
+
 **12.5 Declaration --- Doubly-Linked LRU List**
 
 +------------------------------------------------------------------------------------+

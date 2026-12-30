@@ -846,6 +846,15 @@
       "tb_files": [
         "tests/linklist_multi_queue_tb.cpp"
       ]
+    },
+    {
+      "name": "linklist_stack",
+      "arch_files": [
+        "tests/linklist_stack.arch"
+      ],
+      "tb_files": [
+        "tests/linklist_stack_tb.cpp"
+      ]
     }
   ]
 }

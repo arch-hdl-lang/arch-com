@@ -2090,6 +2090,7 @@ target/debug/arch prove tests/linklist_queue6.arch
 target/debug/arch prove tests/cvdp/hw_task_queue.arch
 target/debug/arch prove examples/pkt_queue.arch --top TaskQueue
 target/debug/arch prove tests/linklist_multi_queue.arch
+target/debug/arch prove tests/linklist_stack.arch
 cargo test --test prove_cli linklist -- --include-ignored
 ```
 
@@ -2101,8 +2102,10 @@ two-cycle ops and the `empty`, `full` and `length` ports. The same queue with
 `op alloc` and `op free` before the two queue ops is proved under a condition
 on its requests, described [below](#queues-that-share-the-pool-with-alloc-and-free).
 With `NUM_HEADS` the op pair is several queues on one pool, described under
-[Several queues on one pool](#several-queues-on-one-pool). Other op sets and
-doubly linked and circular kinds are refused before any tool runs.
+[Several queues on one pool](#several-queues-on-one-pool). Exactly
+`op insert_head` then `op delete_head` is a stack, described under
+[A stack](#a-stack). Other op sets and doubly linked and circular kinds are
+refused before any tool runs.
 
 **What is proved.** An insert is counted in the cycle its request is
 accepted, and a delete in the cycle its response is valid.
@@ -2480,6 +2483,102 @@ one queue being served while another holds every slot. Multi-head lists
 that are doubly linked, have no `track tail`, or declare other ops
 (`insert_head`, `insert_after`, `delete`, `alloc`, `free`) are refused, and
 their emitted RTL keeps the previous controllers.
+
+### A stack
+
+```sh
+target/debug/arch prove tests/linklist_stack.arch --out-dir stack-proof
+cargo test --test prove_cli linklist_stack -- --include-ignored
+```
+
+A single-head `kind singly` linklist with exactly `op insert_head` then
+`op delete_head`, both with `latency: 2`, is a stack. The proof covers a
+literal `DEPTH` from 2 to 128, a `UInt` payload of 1 to 64 bits, a
+synchronous reset and the `empty`, `full` and `length` ports. `track tail`
+may be present or absent; a stack writes its tail register and never reads
+it.
+
+**The order of overlapping ops.** In a queue, every order of an overlapping
+insert and delete gives the same word stream. In a stack it does not, so the
+order is part of the specification (ARCH specification §12.4): each op takes
+effect in the cycle its request is accepted, and when both are accepted in
+one cycle the delete goes first.
+
+**What is proved.**
+
+- **Last in, first out.** `Linklist.model` builds a stack from the port
+  history alone: in each cycle an accepted delete removes the top word, then
+  an accepted insert puts its `req_data` on top. `Linklist.last_in_first_out`
+  states that for a delete accepted in cycle k, that stack is not empty in
+  cycle k and its top word is `delete_head_resp_data` in cycle k+2. No
+  internal signal appears in the statement.
+- **Conservation.** `Linklist.conservation` states that the slots in use are
+  the words of that stack plus the slot of a delete whose response is not out
+  yet.
+- **Status and handshakes.** `Linklist.status` states that at most `DEPTH`
+  slots are in use, `length` equals that number and `full` and `empty` match
+  it. An insert is ready exactly when no insert is busy and a slot is free. A
+  delete is ready exactly when no delete is busy and a slot is in use.
+- **Latency.** `Linklist.responses` states that each accepted request is
+  answered two cycles later.
+
+**How.** The proof text is
+[LinklistStack.lean.in](../proofs/lean_yosys/Prove/LinklistStack.lean.in). It
+has the two parts of the queue proof. `Linklist.transfer` states one step for
+the registers, one arbitrary slot and one arbitrary free-list entry, and the
+solver proves it. The list part is the same text for every depth: the nodes
+are the walk from the head over the link memory, a node that links goes in
+front of that walk, and a finishing delete drops its first node. The stack
+of the statement is the word of an insert not yet linked followed by the
+words of the walk, without the node a busy delete holds.
+
+Measured as for the queues, CPU time and peak memory for the whole
+`arch prove` run:
+
+| `DEPTH` | payload bits | CPU time | peak memory |
+|---|---|---|---|
+| 2 | 1 | 4 s | 1.5 GB |
+| 3 | 8 | 4 s | 1.5 GB |
+| 8 | 8 | 5 s | 1.5 GB |
+| 16 | 32 | 7 s | 1.6 GB |
+| 32 | 8 | 12 s | 1.9 GB |
+| 64 | 64 | 47 s | 2.7 GB |
+| 128 | 8 | 121 s | 5.2 GB |
+| 128 | 64 | 113 s | 5.2 GB |
+
+**Overlap.** Before this proof the emitted RTL for this op pair was wrong in
+three overlaps. A delete accepted in the cycle an insert linked its node read
+the old head; one cycle later it advanced the head past the node below, and
+the new node was no longer in the list. An insert and a delete finishing in
+the same cycle both wrote the head, and the new node was linked above the
+node being freed. Both controllers assigned the free count. `arch sim` ran
+the controllers one after the other and returned other words than the SV. The
+emitted RTL now gives the delete the node that is being linked, links a new
+node above the successor of a node deleted in the same cycle, and writes the
+head and the free count once. `req_ready` is unchanged. `arch sim` applies
+the same handling. [linklist_stack_tb.cpp](../tests/linklist_stack_tb.cpp)
+checks each case and 20,000 random cycles against a reference stack, in
+`arch sim` and in Verilator.
+
+The regression runs twenty-one changes to the emitted RTL at depth 4 and at
+depth 6. It removes each of the three pieces of overlap handling, restores
+the old free-count update, drops one side of the count, breaks the link, the
+head write, the response word, the held slot, the data write and the free
+list pointers, changes each ready and the accept condition, drops the
+response, shifts `empty`, and resets the count or the free list wrongly. Each
+is rejected with a counterexample. The emitted RTL of the compiler before
+this change, taken as a whole, is rejected with a counterexample too; that
+was checked once by hand.
+
+The statement was changed twice by hand as well. With the insert placed
+before the delete of the same cycle, and with the words leaving in arrival
+order, the proof of `Linklist.model_eq` fails. That is a failed proof, not a
+counterexample; the testbench is what shows the order on the RTL.
+
+**Scope.** One proof run per depth. `insert_head` at `latency: 1`, on a
+multi-head or doubly linked list, or next to any other op is refused, and
+that RTL keeps the previous controllers. `prove-equiv` does not compare a
+stack with a FIFO.
 
 ## FIFOs
 

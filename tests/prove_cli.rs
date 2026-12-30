@@ -100,6 +100,31 @@ fn rejects_unsupported_targets_before_starting_tools() {
             "{log}"
         );
     }
+    // A stack is one list, with both ops taking two cycles.
+    for (name, text, reason) in [
+        (
+            "heads",
+            linklist_multi_queue(8, 8, 2).replace("insert_tail", "insert_head"),
+            "`op insert_head` on single-head linklists only",
+        ),
+        (
+            "fast",
+            linklist_stack(8, 8).replacen("latency: 2;", "latency: 1;", 1),
+            "unsupported ports or latency on op insert_head",
+        ),
+        (
+            "tail",
+            include_str!("linklist_queue6.arch").replace("  track tail: true;\n", ""),
+            "a linklist queue with `track tail: true`",
+        ),
+    ] {
+        let file = tmp.path().join(format!("{name}.arch"));
+        std::fs::write(&file, text).unwrap();
+        let out = arch().arg(file).output().unwrap();
+        assert!(!out.status.success());
+        let log = report(out);
+        assert!(log.contains(reason), "{log}");
+    }
     for depth in [1, LINKLIST_MAX_DEPTH + 1] {
         let file = tmp.path().join(format!("queue{depth}.arch"));
         let rtl = linklist_queue(include_str!("linklist_queue6.arch"), depth, 8);
@@ -478,6 +503,191 @@ fn linklist_multi_queue_large_depths() {
             &format!("Multi{depth}_{heads}"),
             shape,
         );
+    }
+}
+
+// A stack: `insert_head` and `delete_head`. The order of overlapping ops is
+// visible in the words returned, so each mutation that moves a request to the
+// other side of an overlapping one must fail, as must the list damage.
+#[test]
+#[ignore = "requires Yosys and the Lean toolchain pinned in proofs/lean_yosys"]
+fn linklist_stack_proofs_and_mutations() {
+    let tmp = tempfile::tempdir().unwrap();
+    prove_linklist_stack(tmp.path(), "tests/linklist_stack.arch", "Fixture", 8, 8);
+    // With a tail register, which a stack writes and never reads.
+    let tail = tmp.path().join("tail.arch");
+    let text = linklist_stack(5, 8).replace("kind singly;", "kind singly;\n  track tail: true;");
+    assert!(text.contains("track tail: true;"));
+    std::fs::write(&tail, text).unwrap();
+    prove_linklist_stack(tmp.path(), tail.to_str().unwrap(), "Tail", 5, 8);
+    // One-bit handles and payload, counts that fill their register (3 and 7)
+    // and a depth that is not a power of two.
+    for (depth, width) in [(2, 1), (3, 8), (4, 8), (6, 8), (7, 8)] {
+        let file = tmp.path().join(format!("stack{depth}.arch"));
+        std::fs::write(&file, linklist_stack(depth, width)).unwrap();
+        prove_linklist_stack(
+            tmp.path(),
+            file.to_str().unwrap(),
+            &format!("Stack{depth}"),
+            depth,
+            width,
+        );
+    }
+    reject_linklist_stack_mutations(&tmp.path().join("Stack4"));
+    let dir = tmp.path().join("Stack6");
+    reject_linklist_stack_mutations(&dir);
+    // Reset fills the free list with distinct handles, two of which (6 and
+    // 7) name no slot.
+    reject_mutation(
+        &dir,
+        "_fl_mem[_ll_i] <= HANDLE_W'(_ll_i);",
+        "_fl_mem[_ll_i] <= HANDLE_W'(_ll_i + 2);",
+    );
+}
+
+// The same proof text at a larger depth that is not a power of two, and at
+// the largest accepted depth. Kept apart because the last one takes minutes.
+#[test]
+#[ignore = "requires Yosys and the Lean toolchain pinned in proofs/lean_yosys"]
+fn linklist_stack_large_depths() {
+    let tmp = tempfile::tempdir().unwrap();
+    for (depth, width) in [(37, 64), (LINKLIST_MAX_DEPTH, 8)] {
+        let file = tmp.path().join(format!("stack{depth}.arch"));
+        std::fs::write(&file, linklist_stack(depth, width)).unwrap();
+        prove_linklist_stack(
+            tmp.path(),
+            file.to_str().unwrap(),
+            &format!("Stack{depth}"),
+            depth,
+            width,
+        );
+    }
+}
+
+fn prove_linklist_stack(tmp: &std::path::Path, source: &str, dir: &str, depth: u32, width: u32) {
+    let out = arch()
+        .args([source, "--out-dir"])
+        .arg(tmp.join(dir))
+        .output()
+        .unwrap();
+    let ok = out.status.success();
+    let log = report(out);
+    assert!(
+        ok && log.contains(&format!("PROVED LinkStack (depth {depth}, width {width})"))
+            && log.contains("last in, first out")
+            && log.contains("Linklist.last_in_first_out")
+            && log.contains("Linklist.conservation")
+            && log.contains("Linklist.status")
+            && log.contains("Linklist.responses")
+            && !log.contains("sorryAx"),
+        "{log}"
+    );
+}
+
+// The stack fixture with another depth and payload width.
+fn linklist_stack(depth: u32, width: u32) -> String {
+    let fixture = include_str!("linklist_stack.arch");
+    let handle = depth.next_power_of_two().ilog2().max(1);
+    let count = (depth + 1).next_power_of_two().ilog2();
+    let text = fixture
+        .replace("DEPTH: const = 8", &format!("DEPTH: const = {depth}"))
+        .replace("UInt<8>", &format!("UInt<{width}>"))
+        .replace(
+            "resp_handle: out UInt<3>",
+            &format!("resp_handle: out UInt<{handle}>"),
+        )
+        .replace("length: out UInt<4>", &format!("length: out UInt<{count}>"));
+    assert!(text.contains(&format!("DEPTH: const = {depth};")));
+    assert!(text.contains(&format!("resp_handle: out UInt<{handle}>;")));
+    text
+}
+
+fn reject_linklist_stack_mutations(dir: &std::path::Path) {
+    let count = "_fl_cnt <= _fl_cnt - CNT_W'(_ll_ins_take) + CNT_W'(_ll_del_give);";
+    let link = "<= _ll_del_give ? _next_mem[_ctrl_delete_head_slot] : _head_r;";
+    let head = "if (_ctrl_insert_head_busy) _head_r <= _ctrl_insert_head_resp_handle;\n      \
+                else if (_ll_del_give) _head_r <= _next_mem[_ctrl_delete_head_slot];";
+    let mutations = [
+        // The three pieces of the overlap handling, each as it was before
+        // the fix. A delete accepted while a node links reads the old head.
+        (
+            "assign _ll_head = _ctrl_insert_head_busy ? _ctrl_insert_head_resp_handle : _head_r;",
+            "assign _ll_head = _head_r;",
+        ),
+        // A node linking while a delete finishes points at the freed node.
+        (link, "<= _head_r;"),
+        // The finishing delete's head write wins over the linking insert's.
+        (
+            head,
+            "if (_ll_del_give) _head_r <= _next_mem[_ctrl_delete_head_slot];\n      \
+             else if (_ctrl_insert_head_busy) _head_r <= _ctrl_insert_head_resp_handle;",
+        ),
+        // The free count: one side's change is lost.
+        (
+            count,
+            "_fl_cnt <= _ll_ins_take ? _fl_cnt - 1'b1 : _fl_cnt + CNT_W'(_ll_del_give);",
+        ),
+        (count, "_fl_cnt <= _fl_cnt - CNT_W'(_ll_ins_take);"),
+        (count, "_fl_cnt <= _fl_cnt + CNT_W'(_ll_del_give);"),
+        // The list itself.
+        (link, "<= _next_mem[_ctrl_delete_head_slot];"),
+        (
+            head,
+            "if (_ll_del_give) _head_r <= _next_mem[_ctrl_delete_head_slot];",
+        ),
+        (
+            "else if (_ll_del_give) _head_r <= _next_mem[_ctrl_delete_head_slot];",
+            "else if (_ll_del_give) _head_r <= _next_mem[_next_mem[_ctrl_delete_head_slot]];",
+        ),
+        // The response word and the held slot come from the stale head.
+        (
+            "_ctrl_delete_head_resp_data <= _data_mem[_ll_head];",
+            "_ctrl_delete_head_resp_data <= _data_mem[_head_r];",
+        ),
+        (
+            "_ctrl_delete_head_slot      <= _ll_head;",
+            "_ctrl_delete_head_slot      <= _head_r;",
+        ),
+        (
+            "_data_mem[_fl_mem[_fl_rdp[HANDLE_W-1:0]]] <= insert_head_req_data;",
+            "_data_mem[_head_r] <= insert_head_req_data;",
+        ),
+        // The free list.
+        ("        _fl_rdp <= _fl_rdp_nxt;\n", ""),
+        ("        _fl_wrp <= _fl_wrp_nxt;\n", ""),
+        // Handshake and status.
+        (
+            "assign delete_head_req_ready = !_ctrl_delete_head_busy && !(_fl_cnt == CNT_W'(DEPTH));",
+            "assign delete_head_req_ready = !(_fl_cnt == CNT_W'(DEPTH));",
+        ),
+        (
+            "assign insert_head_req_ready = !_ctrl_insert_head_busy && !(_fl_cnt == '0);",
+            "assign insert_head_req_ready = !_ctrl_insert_head_busy;",
+        ),
+        (
+            "if (!_ctrl_delete_head_busy && delete_head_req_valid && !(_fl_cnt == CNT_W'(DEPTH))) begin",
+            "if (!_ctrl_delete_head_busy && delete_head_req_valid) begin",
+        ),
+        (
+            "_ctrl_delete_head_resp_v <= 1'b1;",
+            "_ctrl_delete_head_resp_v <= 1'b0;",
+        ),
+        (
+            "assign empty  = (_fl_cnt == CNT_W'(DEPTH));",
+            "assign empty  = (_fl_cnt == CNT_W'(DEPTH - 1));",
+        ),
+        // Reset.
+        (
+            "      _fl_cnt <= CNT_W'(DEPTH);\n      _head_r",
+            "      _fl_cnt <= CNT_W'(DEPTH - 1);\n      _head_r",
+        ),
+        (
+            "_fl_mem[_ll_i] <= HANDLE_W'(_ll_i);",
+            "_fl_mem[_ll_i] <= '0;",
+        ),
+    ];
+    for (original, replacement) in &mutations {
+        reject_mutation(dir, original, replacement);
     }
 }
 

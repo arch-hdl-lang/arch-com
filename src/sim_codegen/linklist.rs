@@ -542,8 +542,49 @@ impl<'a> SimCodegen<'a> {
                  \n    _fl_cnt = (uint8_t)(_ll_cnt - (_ll_ins_take ? 1 : 0) + (_ll_del_busy ? 1 : 0));\n"
             ));
         }
+        let stack_pair = crate::typecheck::linklist_stack_pair(l);
+        if stack_pair {
+            // Mirrors the SV backend on the values sampled at the edge: a
+            // delete accepted while an insert links takes the new node, and a
+            // node linking while a delete finishes goes above the node below
+            // the deleted one.
+            let (first, second) = (depth - 1, depth.saturating_sub(2));
+            let tail = if l.track_tail {
+                format!(
+                    "\n      if ((_ll_cnt == {first}) || (_ll_del_busy && _ll_cnt == {second})) _tail_r = _ll_handle;\n"
+                )
+            } else {
+                "\n".to_string()
+            };
+            cpp.push_str(&format!(
+                "    // ── insert_head and delete_head, overlapping\n\
+                 \n    bool _ll_ins_busy = _ctrl_insert_head_busy, _ll_del_busy = _ctrl_delete_head_busy;\n\
+                 \n    uint8_t _ll_cnt = _fl_cnt, _ll_handle = _ctrl_insert_head_resp_handle;\n\
+                 \n    uint8_t _ll_slot = _ctrl_delete_head_slot, _ll_old = _head_r;\n\
+                 \n    bool _ll_ins_take = !_ll_ins_busy && insert_head_req_valid && _ll_cnt != 0;\n\
+                 \n    bool _ll_del_take = !_ll_del_busy && delete_head_req_valid && _ll_cnt != {depth};\n\
+                 \n    uint8_t _ll_head = _ll_ins_busy ? _ll_handle : _ll_old;\n\
+                 \n    uint8_t _ll_next = _next_mem[_ll_slot];\n\
+                 \n    if (_ll_del_take) {{\n\
+                 \n      _ctrl_delete_head_resp_data = _data_mem[_ll_head]; _ctrl_delete_head_slot = _ll_head; _ctrl_delete_head_busy = 1;\n\
+                 \n    }} else if (_ll_del_busy) {{\n\
+                 \n      _fl_mem[_fl_wrp & {handle_mask:#x}] = _ll_slot;\n\
+                 \n      _fl_wrp = (uint8_t)((_fl_wrp & {handle_mask:#x}) == {last} ? 0 : _fl_wrp + 1);\n\
+                 \n      _ctrl_delete_head_resp_v = 1; _ctrl_delete_head_busy = 0;\n    }}\n\
+                 \n    if (_ll_ins_take) {{\n\
+                 \n      uint8_t _slot = _fl_mem[_fl_rdp & {handle_mask:#x}];\n\
+                 \n      _ctrl_insert_head_resp_handle = _slot; _data_mem[_slot] = insert_head_req_data;\n\
+                 \n      _fl_rdp = (uint8_t)((_fl_rdp & {handle_mask:#x}) == {last} ? 0 : _fl_rdp + 1); _ctrl_insert_head_busy = 1;\n\
+                 \n    }} else if (_ll_ins_busy) {{\n\
+                 \n      _next_mem[_ll_handle] = _ll_del_busy ? _ll_next : _ll_old;{tail}\
+                 \n      _ctrl_insert_head_resp_v = 1; _ctrl_insert_head_busy = 0;\n    }}\n\
+                 \n    if (_ll_ins_busy) _head_r = _ll_handle;\n\
+                 \n    else if (_ll_del_busy) _head_r = _ll_next;\n\
+                 \n    _fl_cnt = (uint8_t)(_ll_cnt - (_ll_ins_take ? 1 : 0) + (_ll_del_busy ? 1 : 0));\n"
+            ));
+        }
         for op in &l.ops {
-            if queue_pair || multi_queue {
+            if queue_pair || multi_queue || stack_pair {
                 break;
             }
             let on = &op.name.name;

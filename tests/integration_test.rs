@@ -7981,6 +7981,39 @@ end linklist MhQ
 }
 
 #[test]
+fn test_linklist_stack_overlap_shape() {
+    // `insert_head` with `delete_head` on one list: both backends take a
+    // delete accepted while a node links from that node, link a node above
+    // the successor of a node deleted in the same cycle, and write the head
+    // and the free count once.
+    let source = include_str!("linklist_stack.arch");
+    let sv = compile_to_sv(source);
+    for line in [
+        "assign _ll_head = _ctrl_insert_head_busy ? _ctrl_insert_head_resp_handle : _head_r;",
+        "_next_mem[_ctrl_insert_head_resp_handle] <= _ll_del_give ? _next_mem[_ctrl_delete_head_slot] : _head_r;",
+        "_ctrl_delete_head_resp_data <= _data_mem[_ll_head];",
+        "if (_ctrl_insert_head_busy) _head_r <= _ctrl_insert_head_resp_handle;",
+        "else if (_ll_del_give) _head_r <= _next_mem[_ctrl_delete_head_slot];",
+        "_fl_cnt <= _fl_cnt - CNT_W'(_ll_ins_take) + CNT_W'(_ll_del_give);",
+    ] {
+        assert!(sv.contains(line), "missing `{line}`:\n{sv}");
+    }
+    assert_eq!(sv.matches("_fl_cnt <=").count(), 2, "{sv}");
+    assert_eq!(sv.matches("_head_r <=").count(), 3, "{sv}");
+    assert!(!sv.contains("was_empty"), "{sv}");
+    let sim = compile_to_sim_h(source, false);
+    for line in [
+        "uint8_t _ll_head = _ll_ins_busy ? _ll_handle : _ll_old;",
+        "_next_mem[_ll_handle] = _ll_del_busy ? _ll_next : _ll_old;",
+        "if (_ll_ins_busy) _head_r = _ll_handle;",
+        "else if (_ll_del_busy) _head_r = _ll_next;",
+        "_fl_cnt = (uint8_t)(_ll_cnt - (_ll_ins_take ? 1 : 0) + (_ll_del_busy ? 1 : 0))",
+    ] {
+        assert!(sim.contains(line), "missing `{line}`:\n{sim}");
+    }
+}
+
+#[test]
 fn test_linklist_multi_head_compiles() {
     // Phase B: multi-head linklist with NUM_HEADS > 1 emits per-head
     // head/tail/length arrays and latches req_head_idx per op.
