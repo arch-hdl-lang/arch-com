@@ -510,6 +510,37 @@ impl<'a> Codegen<'a> {
         self.line("end"); // always_ff
         self.line("");
 
+        // A NUM_HEADS that is not a power of two leaves `req_head_idx` values
+        // that name no head. Indexing the head registers with one is out of
+        // bounds, so each per-head op gets the bounds assertion a `Vec` index
+        // gets. `arch sim` aborts on the same request. The test is on the
+        // parameter, not its default, so an instance override is covered.
+        if multi_head {
+            let rst_active = Codegen::rst_active_from_ports(&l.ports);
+            let disable = rst_active
+                .map(|r| format!(" disable iff ({r})"))
+                .unwrap_or_default();
+            self.sva_region_begin();
+            self.line("if ((NUM_HEADS & (NUM_HEADS - 1)) != 0) begin : _auto_bound_head");
+            self.indent += 1;
+            for op in all_ops {
+                let on = &op.name.name;
+                if !head_addressed_op(on) {
+                    continue;
+                }
+                self.line(&format!(
+                    "{on}: assert property (@(posedge {clk_name}){disable} {on}_req_valid |-> ({on}_req_head_idx) < (NUM_HEADS))"
+                ));
+                self.line(&format!(
+                    "  else $fatal(1, \"BOUNDS VIOLATION: {n}._auto_bound_head.{on}\");"
+                ));
+            }
+            self.indent -= 1;
+            self.line("end");
+            self.sva_region_end();
+            self.line("");
+        }
+
         if !l.asserts.is_empty() {
             let clk = l
                 .ports

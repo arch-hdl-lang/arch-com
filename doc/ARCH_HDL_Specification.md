@@ -3810,6 +3810,7 @@ Every linklist declaration compiles to the following hardware components, genera
 
 - Default is `NUM_HEADS = 1` → single-head behaviour, byte-identical SV emission.
 - `NUM_HEADS > 1` → every head-addressed op (`insert_head`, `insert_tail`, `insert_after`, `delete_head`, `delete`) **must** declare an input port `req_head_idx: in UInt<$clog2(NUM_HEADS)>`. The compiler latches the index at the accept cycle and indexes the per-head head / tail / length registers on subsequent busy cycles. Head-independent ops (`alloc`, `free`, `read_data`, `write_data`, `next`, `prev`) take no `req_head_idx`.
+- A `NUM_HEADS` that is not a power of two leaves `req_head_idx` values that name no head (`NUM_HEADS = 3` has a two-bit index, so 3 is one). A request with `req_valid` high and such an index is out of bounds, like a `Vec` index: `arch sim` aborts with `ARCH-ERROR: <List>.<op>_req_head_idx: index 3 out of bounds [0..3)`, and `arch build` emits one assertion per head-addressed op, `_auto_bound_head.<op>`, inside `synopsys translate_off/on`. The synthesized logic does not check the index, so the caller must keep it below `NUM_HEADS`.
 
 ```
 linklist MshrChains
