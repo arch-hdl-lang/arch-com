@@ -6,7 +6,7 @@
 
 set -euo pipefail
 
-REPO=/Users/shuqingzhao/github/arch-com
+REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 
 # ── 1. Check that the edited file is a compiler source file ──────────────────
 FILE=$(echo "$CLAUDE_TOOL_INPUT" \

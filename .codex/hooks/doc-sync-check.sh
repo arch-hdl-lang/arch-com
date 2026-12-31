@@ -10,7 +10,7 @@
 
 set -euo pipefail
 
-REPO=/Users/shuqingzhao/github/arch-com
+REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$REPO" 2>/dev/null || exit 0
 
 # Check both (a) uncommitted working-tree changes and (b) changes
