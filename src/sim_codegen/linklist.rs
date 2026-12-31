@@ -1023,22 +1023,43 @@ impl<'a> SimCodegen<'a> {
                         ));
                     }
                 }
-                "read_data" => cpp.push_str(&format!(
-                    "    if ({on}_req_valid) {{\n\
-                     \n      _ctrl_{on}_resp_data = _data_mem[{on}_req_handle]; _ctrl_{on}_resp_v = 1;\n    }}\n"
-                )),
-                "write_data" => cpp.push_str(&format!(
-                    "    if ({on}_req_valid) {{\n\
-                     \n      _data_mem[{on}_req_handle] = {on}_req_data; _ctrl_{on}_resp_v = 1;\n    }}\n"
-                )),
-                "next" => cpp.push_str(&format!(
-                    "    if ({on}_req_valid) {{\n\
-                     \n      _ctrl_{on}_resp_handle = _next_mem[{on}_req_handle]; _ctrl_{on}_resp_v = 1;\n    }}\n"
-                )),
-                "prev" if has_doubly => cpp.push_str(&format!(
-                    "    if ({on}_req_valid) {{\n\
-                     \n      _ctrl_{on}_resp_handle = _prev_mem[{on}_req_handle]; _ctrl_{on}_resp_v = 1;\n    }}\n"
-                )),
+                "read_data" | "write_data" | "next" | "prev"
+                    if on.as_str() != "prev" || has_doubly =>
+                {
+                    // `resp_valid` is optional on these read/write ops — a
+                    // `write_data` needs no response at all (spec §12.3), and a
+                    // read op may be declared without the valid pulse. Emit the
+                    // `_ctrl_<op>_resp_v = 1;` assignment only when the port
+                    // exists; otherwise that member is never declared (every
+                    // `_ctrl_<op>_resp_*` field is gated on its port) and the
+                    // generated C++ fails to compile. The SV emitter already
+                    // omits each response signal it has no port for, so this
+                    // keeps the two backends in step.
+                    let set_v = if op.ports.iter().any(|p| p.name.name == "resp_valid") {
+                        format!(" _ctrl_{on}_resp_v = 1;")
+                    } else {
+                        String::new()
+                    };
+                    let body = match on.as_str() {
+                        "read_data" => {
+                            format!("_ctrl_{on}_resp_data = _data_mem[{on}_req_handle];{set_v}")
+                        }
+                        "write_data" => {
+                            format!("_data_mem[{on}_req_handle] = {on}_req_data;{set_v}")
+                        }
+                        "next" => {
+                            format!("_ctrl_{on}_resp_handle = _next_mem[{on}_req_handle];{set_v}")
+                        }
+                        // prev (doubly only, guarded by the arm pattern)
+                        _ => {
+                            format!("_ctrl_{on}_resp_handle = _prev_mem[{on}_req_handle];{set_v}")
+                        }
+                    };
+                    cpp.push_str(&format!(
+                        "    if ({on}_req_valid) {{\n\
+                         \n      {body}\n    }}\n"
+                    ))
+                }
                 _ => {}
             }
         }

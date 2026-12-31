@@ -1,0 +1,57 @@
+// A doubly linked `linklist` whose read/write ops omit the optional
+// `resp_valid` port: `write_data` (no response at all), and `read_data`,
+// `next`, `prev` (a response value but no valid pulse). The SV emitter drives
+// only the response signals each op has a port for; `arch sim` must emit
+// matching, compilable C++. Regression: the sim emitter used to assign
+// `_ctrl_<op>_resp_v` unconditionally, so a model with any response-less
+// read/write op failed to compile.
+linklist Wd
+  param DEPTH: const = 8;
+  param DATA: type = UInt<8>;
+
+  port clk: in Clock<SysDomain>;
+  port rst: in Reset<Sync>;
+
+  kind doubly;
+  track tail: true;
+
+  op alloc
+    latency: 1;
+    port req_valid:   in Bool;
+    port req_ready:   out Bool;
+    port resp_valid:  out Bool;
+    port resp_handle: out UInt<3>;
+  end op alloc
+
+  op write_data
+    latency: 1;
+    port req_valid:  in Bool;
+    port req_handle: in UInt<3>;
+    port req_data:   in DATA;
+  end op write_data
+
+  op read_data
+    latency: 1;
+    port req_valid:  in Bool;
+    port req_handle: in UInt<3>;
+    port resp_data:  out DATA;
+  end op read_data
+
+  op next
+    latency: 1;
+    port req_valid:   in Bool;
+    port req_handle:  in UInt<3>;
+    port resp_handle: out UInt<3>;
+  end op next
+
+  op prev
+    latency: 1;
+    port req_valid:   in Bool;
+    port req_handle:  in UInt<3>;
+    port resp_handle: out UInt<3>;
+  end op prev
+
+  port empty:  out Bool;
+  port full:   out Bool;
+  port length: out UInt<4>;
+end linklist Wd
