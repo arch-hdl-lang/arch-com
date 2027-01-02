@@ -17,7 +17,7 @@
 //!    variant of the instantiated module, and rename the module itself.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
 use crate::ast::*;

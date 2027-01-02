@@ -654,15 +654,14 @@ fn lower_module_threads(
     // This makes the existing `arbiter` construct's full policy support
     // (round_robin / priority / lru / weighted / custom-via-hook) available
     // for `lock`-block arbitration without duplicating arbitration logic.
-    let mut all_resources: HashSet<String> = HashSet::new();
+    // Ordered: several passes below iterate this set straight into emitted
+    // statements, so its iteration order is the output order.
+    let mut all_resources: BTreeSet<String> = BTreeSet::new();
     for (_, t) in &threads {
         all_resources.extend(collect_locked_resources(&t.body));
     }
     let mut synthesized_arbiters: Vec<Item> = Vec::new();
-    // Sort for deterministic output — HashSet iteration order is not stable.
-    let mut sorted_resources: Vec<&String> = all_resources.iter().collect();
-    sorted_resources.sort();
-    for res_name in sorted_resources {
+    for res_name in &all_resources {
         let n_threads = threads.len();
         // Resource kind: `mutex` = 1 slot; `semaphore<N>` = N slots (N is a
         // const expr, module-param references allowed, evaluated here). A
@@ -1219,7 +1218,8 @@ fn lower_module_threads(
         .collect();
 
     // shared signals that are seq-driven need per-thread shadow wires + reduction
-    let shared_seq: HashMap<String, SharedReduction> = shared_signals
+    // (ordered: iterated into emitted wires, resets and reduction statements)
+    let shared_seq: BTreeMap<String, SharedReduction> = shared_signals
         .iter()
         .filter(|(n, _)| all_seq_driven.contains(n.as_str()))
         .map(|(n, r)| (n.clone(), *r))
@@ -1287,9 +1287,7 @@ fn lower_module_threads(
     // Release signals are registered one-cycle events. Clear every event at
     // the start of the merged sequential block; state-specific lock-exit
     // assignments appended below override this default on the firing edge.
-    let mut release_resources: Vec<&String> = all_resources.iter().collect();
-    release_resources.sort();
-    for res_name in release_resources {
+    for res_name in &all_resources {
         for ti in 0..threads.len() {
             all_thread_seq.push(Stmt::Assign(RegAssign {
                 target: Expr::new(ExprKind::Ident(format!("_{}_release_{}", res_name, ti)), sp),
@@ -2633,9 +2631,9 @@ fn lower_module_threads(
     //   port_name="ins_0_r_valid", signal=Index(Ident("ins_r_valid"), 0)
     // emit_expr_str renders this as `ins_r_valid[0]` — which IS a valid
     // SV expression slicing the packed wrapper port.
-    use std::collections::HashMap as _HashMap;
-    let parent_vob: _HashMap<String, (u32, Vec<String>)> = {
-        let mut out = _HashMap::new();
+    // Ordered: the match loop below takes the first hit.
+    let parent_vob: BTreeMap<String, (u32, Vec<String>)> = {
+        let mut out = BTreeMap::new();
         for p in &m.ports {
             let Some(bi) = p.bus_info.as_ref() else {
                 continue;
@@ -5660,10 +5658,8 @@ fn partition_thread_body_impl(
                 // the same critical section simultaneously.  Reject at compile time.
                 let inner_resources = collect_locked_resources(body);
                 if !inner_resources.is_empty() {
-                    // Sort for a deterministic diagnostic — HashSet iteration
-                    // order is not stable.
-                    let mut names: Vec<&str> = inner_resources.iter().map(|s| s.as_str()).collect();
-                    names.sort_unstable();
+                    // `BTreeSet` iterates in sorted order, so the diagnostic is stable.
+                    let names: Vec<&str> = inner_resources.iter().map(|s| s.as_str()).collect();
                     return Err(CompileError::general(
                         &format!(
                             "nested lock blocks are not supported (inner lock(s): {}); \
@@ -6729,8 +6725,8 @@ fn lower_thread_lock(
 }
 
 /// Collect resource names used in `lock` blocks within a thread body.
-fn collect_locked_resources(stmts: &[ThreadStmt]) -> HashSet<String> {
-    let mut resources = HashSet::new();
+fn collect_locked_resources(stmts: &[ThreadStmt]) -> BTreeSet<String> {
+    let mut resources = BTreeSet::new();
     for s in stmts {
         match s {
             ThreadStmt::Lock { resource, body, .. } => {

@@ -1837,8 +1837,9 @@ pub fn lower_tlm_target_threads(ast: SourceFile) -> Result<SourceFile, Vec<Compi
                 // generating private lane endpoints plus one shared mux.
                 // Non-indexed multi-targets still produce multiple drivers.
                 {
-                    let mut counts: HashMap<(String, String), (usize, usize, Span)> =
-                        HashMap::new();
+                    // Ordered: iterated into diagnostics.
+                    let mut counts: BTreeMap<(String, String), (usize, usize, Span)> =
+                        BTreeMap::new();
                     for item in &m.body {
                         if let ModuleBodyItem::Thread(t) = item {
                             let key = if let Some(tb) = &t.tlm_target {
@@ -1887,10 +1888,11 @@ pub fn lower_tlm_target_threads(ast: SourceFile) -> Result<SourceFile, Vec<Compi
                         _ => None,
                     })
                     .collect();
-                let mut indexed_target_groups: HashMap<
+                // Ordered: each group is lowered into emitted items in turn.
+                let mut indexed_target_groups: BTreeMap<
                     (String, String),
                     Vec<(ThreadBlock, TlmTargetBinding, TlmMethodMeta)>,
-                > = HashMap::new();
+                > = BTreeMap::new();
                 for item in std::mem::take(&mut m.body) {
                     if let ModuleBodyItem::Thread(t) = &item {
                         // v1 dotted-name form populates `tlm_target`; v2
@@ -2302,7 +2304,8 @@ pub fn lower_tlm_initiator_calls(ast: SourceFile) -> Result<SourceFile, Vec<Comp
                 // multi-driver error. Emit a targeted diagnostic here
                 // pointing at the lock/resource idiom.
                 {
-                    let mut bare_uses: HashMap<(String, String), Vec<Span>> = HashMap::new();
+                    // Ordered: iterated into diagnostics.
+                    let mut bare_uses: BTreeMap<(String, String), Vec<Span>> = BTreeMap::new();
                     for item in &m.body {
                         if let ModuleBodyItem::Thread(t) = item {
                             if t.tlm_target.is_some() {
@@ -3004,7 +3007,7 @@ fn collect_bare_tlm_calls(
     owner_span: Span,
     port_buses: &std::collections::HashMap<String, String>,
     bus_methods: &std::collections::HashMap<String, Vec<TlmMethodMeta>>,
-    out: &mut std::collections::HashMap<(String, String), Vec<Span>>,
+    out: &mut BTreeMap<(String, String), Vec<Span>>,
 ) {
     for s in stmts {
         match s {
