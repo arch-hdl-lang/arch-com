@@ -121,6 +121,7 @@ pub(in crate::prove) fn verify(
     dir: &Path,
     custom: Option<&Path>,
     design: Option<(&Design, String)>,
+    kept: bool,
 ) -> Result<String> {
     let (module, pipe, ram) = design
         .as_ref()
@@ -270,7 +271,7 @@ endmodule
     } else {
         wrapper
     };
-    fs::write(dir.join("top.sv"), top).into_diagnostic()?;
+    super::super::source(&dir.join("top.sv"), &top, kept)?;
     for pin in [
         "i:clk",
         "i:rst",

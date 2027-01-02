@@ -54,6 +54,10 @@ pub struct Args {
     /// Compare output PORT only while SIGNAL is high (PORT=SIGNAL) or low (PORT=!SIGNAL).
     #[arg(long, value_name = "PORT=SIGNAL", requires = "power_up")]
     valid: Vec<String>,
+    /// For tests of the failure report: check the SystemVerilog already in --out-dir
+    /// instead of the compiler's. The result says nothing about the ARCH source.
+    #[arg(long, hide = true, requires = "out_dir", conflicts_with = "power_up")]
+    reuse_sv: bool,
     #[command(flatten)]
     trace: trace::TraceArgs,
 }
@@ -448,7 +452,14 @@ pub fn run(args: Args) -> Result<()> {
     };
     let project = &args.lean_project;
     let plan = args.trace.plan(&args.out_dir);
-    let (_temp, dir) = output(project, args.out_dir)?;
+    let kept = args.reuse_sv;
+    let (_temp, dir) = output_in(project, args.out_dir, kept)?;
+    if kept {
+        println!(
+            "NOTE: checking the SystemVerilog found in {}, not the ARCH source",
+            dir.display()
+        );
+    }
     let specialize = args.width.map_or_else(String::new, |w| {
         format!("chparam -set DATA_WIDTH {w} {name}\n")
     });
@@ -472,23 +483,24 @@ pub fn run(args: Args) -> Result<()> {
     let proof = dir.join(proof_name);
     let mut lean = lean;
     if banked {
-        export_banked(&dir, stem, &sv)?;
+        export_banked_in(&dir, stem, &sv, kept)?;
     } else {
-        export_model(
+        export_model_in(
             &dir,
             stem,
             &sv,
             &format!(
                 "{specialize}{keep}prep -flatten -top {name}\ncheck -assert\nmemory_map\n{lower}"
             ),
+            kept,
         )?;
     }
     if let Some((declaration, ram)) = memory {
-        fs::write(
-            dir.join("ram.sv"),
-            codegen.generate_items(std::slice::from_ref(declaration)),
-        )
-        .into_diagnostic()?;
+        source(
+            &dir.join("ram.sv"),
+            &codegen.generate_items(std::slice::from_ref(declaration)),
+            kept,
+        )?;
         fs::write(
             dir.join("ram.ys"),
             format!(
@@ -523,6 +535,7 @@ write_smt2 -wires ram.smt2
                     .collect();
                 (d, codegen.generate_items(&items))
             }),
+            kept,
         )?);
     }
     fs::write(&proof, lean).into_diagnostic()?;
@@ -553,7 +566,11 @@ write_smt2 -wires ram.smt2
     } else {
         String::new()
     };
-    println!("PROVED {name} {summary}{scope}");
+    if kept {
+        println!("CHECKED {name} {summary}{scope}, on SystemVerilog kept in the output directory");
+    } else {
+        println!("PROVED {name} {summary}{scope}");
+    }
     Ok(())
 }
 
@@ -561,14 +578,25 @@ fn output(
     project: &Path,
     out_dir: Option<PathBuf>,
 ) -> Result<(Option<tempfile::TempDir>, PathBuf)> {
+    output_in(project, out_dir, false)
+}
+
+// With `kept`, the directory exists and holds the SystemVerilog to check.
+fn output_in(
+    project: &Path,
+    out_dir: Option<PathBuf>,
+    kept: bool,
+) -> Result<(Option<tempfile::TempDir>, PathBuf)> {
     if !project.join("YosysLean.lean").is_file() {
         bail!("YosysLean project not found, pass --lean-project <arch-com>/proofs/lean_yosys");
     }
     let mut temp = None;
     let dir = if let Some(path) = out_dir {
-        fs::create_dir(&path)
-            .into_diagnostic()
-            .wrap_err("expected a new output directory")?;
+        if !kept {
+            fs::create_dir(&path)
+                .into_diagnostic()
+                .wrap_err("expected a new output directory")?;
+        }
         path
     } else {
         temp.insert(tempfile::tempdir().into_diagnostic()?)
@@ -622,14 +650,29 @@ fn lean_output(project: &Path, proof: &Path) -> Result<(std::process::ExitStatus
     ))
 }
 
+// Write generated SystemVerilog, or leave the file a test has altered.
+fn source(path: &Path, sv: &str, kept: bool) -> Result<()> {
+    if kept {
+        if !path.is_file() {
+            bail!("--reuse-sv found no {}", path.display());
+        }
+        return Ok(());
+    }
+    fs::write(path, sv).into_diagnostic()
+}
+
 fn export_model(dir: &Path, stem: &str, sv: &str, commands: &str) -> Result<()> {
+    export_model_in(dir, stem, sv, commands, false)
+}
+
+fn export_model_in(dir: &Path, stem: &str, sv: &str, commands: &str, kept: bool) -> Result<()> {
     let script = format!(
         "read_verilog -sv {stem}.sv
 {commands}
 write_smt2 -wires {stem}.smt2
 "
     );
-    fs::write(dir.join(format!("{stem}.sv")), sv).into_diagnostic()?;
+    source(&dir.join(format!("{stem}.sv")), sv, kept)?;
     let ys = format!("{stem}.ys");
     fs::write(dir.join(&ys), script).into_diagnostic()?;
     execute(dir, "yosys", &["-qs", &ys])?;
@@ -639,7 +682,11 @@ write_smt2 -wires {stem}.smt2
 // Keep the seven large memories as SMT arrays, including the three metadata files.
 // Use the same clock lowering and observable wires for both proof commands.
 fn export_banked(dir: &Path, stem: &str, sv: &str) -> Result<()> {
-    export_model(
+    export_banked_in(dir, stem, sv, false)
+}
+
+fn export_banked_in(dir: &Path, stem: &str, sv: &str, kept: bool) -> Result<()> {
+    export_model_in(
         dir,
         stem,
         sv,
@@ -650,5 +697,6 @@ check -assert
 async2sync
 opt -keepdc
 dffunmap",
+        kept,
     )
 }
